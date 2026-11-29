@@ -1,0 +1,5 @@
+m1-delete-renewal: RED rc=101 failed=[gate::tests::passing_sample_renews_open_lease,gate::tests::renewal_source_pins] log=/Users/shenyiyu/Documents/devin/creance-audit/harness/tools/t2-lease-mutations/results/m1-delete-renewal.log
+m2-errors-renew: GREEN rc=0 failed=[no-per-test-failure-lines] log=/Users/shenyiyu/Documents/devin/creance-audit/harness/tools/t2-lease-mutations/results/m2-errors-renew.log
+m3-conviction-renews: GREEN rc=0 failed=[no-per-test-failure-lines] log=/Users/shenyiyu/Documents/devin/creance-audit/harness/tools/t2-lease-mutations/results/m3-conviction-renews.log
+m4-remove-baseline-gate: GREEN rc=0 failed=[no-per-test-failure-lines] log=/Users/shenyiyu/Documents/devin/creance-audit/harness/tools/t2-lease-mutations/results/m4-remove-baseline-gate.log
+m5-renewal-before-verdict: RED rc=101 failed=[gate::tests::renewal_source_pins] log=/Users/shenyiyu/Documents/devin/creance-audit/harness/tools/t2-lease-mutations/results/m5-renewal-before-verdict.log

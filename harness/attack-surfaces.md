@@ -89,6 +89,16 @@
 | H6 | 进程内核心监督（Linux 侧 service.rs）：relay 分离进程组+env_clear 后靠 pidfile（记的是 relay 的 pid）+控制 socket 活性双判；孤儿收割 `reap_orphan_cores` 的签名匹配（`<dir>/mihomo -d <dir>`）与 ppid==1 判定的误杀/漏杀面（2026-11-21 新代码，理应被审） | creance-proxy/src/service.rs `launch_supervised`/`stop_local`/`reap_orphan_cores` | 已覆盖（R13 实机+静态）：签名 ERE → **F-056 S4**（四场景实锤：漏杀/跨目录误杀/regcomp 静默吞）；ppid==1 → **F-057 S4**（systemd subreaper 恒假，Linux 主战场失效）；裸 pid 无 token TOCTOU 记档（F-056 未验证想法节）；launch_supervised/stop_local 的 token 纪律本体 ✓ |
 | H7 | 镜像供给链：ensure_base_image 从 cloud-images.ubuntu.com 拉 img+SHA256SUMS 校验——SUMS 文件本身的来源信任（同 HTTPS 通道）、部分下载残尸的原子性、release_dir 拼写的路径注入 | qemu/image.rs `ensure_base_image`/`parse_sum`/`fetch` | 已覆盖（R13 静态）：**F-061 S4**（SUMS 同通道取回、.gpg 不拉不验、"signed-by-construction" 注释名不符实；对照 fetch-proxy-core 仓库自录哈希=更强信任根）；残尸原子性 ✓（.part 中转+失败即删+两段 rename）；parse_sum 单字段行整体拒绝=fail-closed ✓；缓存镜像永不复验=自伤面记档 |
 
+## I. 0.10 serve/UI/桌面壳（2026-11-29 夜审新增）
+
+| # | 条目 | 入口 | 状态 |
+|---|---|---|---|
+| A9 | serve 变更端点 + 桌面/noVNC 转发通道的回环 Origin CSRF | crates/creance/src/serve.rs；ui/index.html desktop iframe | **已覆盖（T1/T3）→ FINDING-123 S2、FINDING-126 S2**：guest 控制 6080 后经转发端口以 loopback Origin 打宿主 serve；fetch(no-cors)/sendBeacon/text-plain form 三类实证写 store，终端 WS OPEN；13 个 POST 后果矩阵已枚举。注意：本行使 E3/F2 旧结论「Origin 精确匹配正确」失效 |
+| A10 | 静态 UI 管线：嵌入表、headers/cache、dev/next 资产、CI token 测试 | crates/creance/src/serve.rs；ui/dist；scripts/ci.sh | **已覆盖（T4）→ FINDING-128 S4、FINDING-129 S5**：无 CSP/安全头/cache；next.html 生产 200；query 不剥离；干净 CI 跳过 vitest，真实 vitest token 扫描红 |
+| A11 | Tauri 壳 IPC capability、external URL、单实例、托盘退出生命周期 | app/src/main.rs；app/tauri.conf.json | **已覆盖（T5）→ FINDING-130 S4**：external origin + 空 capabilities 使自定义 IPC 实际拒绝/死代码；CSP 不进 serve 响应；无 single-instance；quit 不清理核心/转发 |
+
+> 2026-11-29 重审标记：E3/F2 的「CSRF Origin 精确匹配」、G3/G4/F-047/STATE-r8 的「renew 零调用者/≤90s lease 封顶」均已被 a9093b5/36622ca 改变；详见 FINDING-131。
+
 > 状态由审查员更新（本文件是 harness 中唯一允许审查员写的非 findings 文件）。
 
 > R18（2026-11-22）：E2 新立 F-068/F-069；harness 声明面计数/H 标题陈旧立 F-070。
