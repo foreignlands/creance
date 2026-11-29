@@ -15,6 +15,13 @@ const MAX_REDIRECTS: usize = 2;
 /// default (FINDING-009).
 const ALLOW_HTTP_ENV: &str = "CREANCE_ALLOW_HTTP_SUB";
 
+/// Airport subscription panels filter by client UA: a curl-shaped fetch is
+/// answered 403 "PLEASE CHANGE CLIENT" even with a valid token. The crowd
+/// to blend into on subscription endpoints is clash clients, not curl —
+/// `clash.meta` is the exact UA real mihomo cores send on external-provider
+/// fetches, so this is honest impersonation of our own data-plane core.
+const SUBSCRIPTION_UA: &str = "clash.meta";
+
 fn http_allowed() -> bool {
     std::env::var(ALLOW_HTTP_ENV).as_deref() == Ok("1")
 }
@@ -56,7 +63,16 @@ pub fn fetch_subscription(config: &Config, url: &str) -> Result<Vec<u8>, String>
 
 pub fn fetch_subscription_through(egress: &Egress, url: &str) -> Result<Vec<u8>, String> {
     fetch_loop(url, |u, deadline| {
-        request_bounded(egress, "GET", u, None, &[], deadline, crate::MAX_IMPORT)
+        request_bounded(
+            egress,
+            "GET",
+            u,
+            None,
+            &[],
+            deadline,
+            crate::MAX_IMPORT,
+            SUBSCRIPTION_UA,
+        )
     })
 }
 
@@ -67,7 +83,7 @@ pub fn fetch_subscription_through(egress: &Egress, url: &str) -> Result<Vec<u8>,
 /// 必须同样拒绝）。
 pub fn fetch_subscription_host(url: &str) -> Result<Vec<u8>, String> {
     fetch_loop(url, |u, deadline| {
-        creance_net::egress::request_direct("GET", u, deadline, crate::MAX_IMPORT)
+        creance_net::egress::request_direct("GET", u, deadline, crate::MAX_IMPORT, SUBSCRIPTION_UA)
     })
 }
 

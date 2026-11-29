@@ -648,6 +648,12 @@ fn tls_wrap(inner: Box<dyn RW>, host: &str) -> Result<Box<TlsStream>, String> {
     Ok(Box::new(rustls::StreamOwned::new(conn, sock)))
 }
 
+/// The fingerprint-blending UA for probes and exit-evidence traces:
+/// curl/8.5.0 is what the Ubuntu 24.04 base image actually sends — exactly
+/// the crowd this traffic should blend into. Subscription fetches must NOT
+/// use this: airport panels reject non-clash UAs outright.
+pub const NEUTRAL_UA: &str = "curl/8.5.0";
+
 /// One HTTP/1.1 request through `egress`'s upstream. No redirects, no
 /// direct fallback. `max_body` bounds the response (64 KiB for DoH and
 /// probes, the 8 MiB import cap for subscriptions).
@@ -667,6 +673,7 @@ pub fn request(
         body,
         deadline,
         MAX_HTTP_BODY,
+        NEUTRAL_UA,
     )
 }
 
@@ -678,6 +685,7 @@ pub fn request_bounded(
     body: &[u8],
     deadline: Instant,
     max_body: usize,
+    user_agent: &str,
 ) -> Result<HttpResponse, String> {
     let u = url::Url::parse(url).map_err(|_| format!("invalid request URL {url}"))?;
     let https = match u.scheme() {
@@ -712,13 +720,11 @@ pub fn request_bounded(
     if let Some(ct) = content_type {
         req.push_str(&format!("Content-Type: {ct}\r\nAccept: {ct}\r\n"));
     }
-    // Neutral UA: this request leaves the machine (exit-evidence trace,
-    // subscription fetches), and a constant product-named UA is a
-    // clustering signal — N identical "cage" clients across IPs is a
-    // fingerprint no privacy tool should ship. curl/8.5.0 is what the
-    // Ubuntu 24.04 base image actually sends, which is exactly the crowd
-    // this traffic should blend into.
-    req.push_str("User-Agent: curl/8.5.0\r\n\r\n");
+    // The UA is caller-chosen: probes pass NEUTRAL_UA (curl/8.5.0 — the
+    // Ubuntu 24.04 crowd, since a constant product-named UA is a clustering
+    // signal), subscription fetches pass a clash-family UA (airport panels
+    // answer non-clash UAs with 403 "PLEASE CHANGE CLIENT").
+    req.push_str(&format!("User-Agent: {user_agent}\r\n\r\n"));
     channel.set_deadline(deadline);
     channel
         .write_all(req.as_bytes())
@@ -768,6 +774,7 @@ pub fn request_direct(
     url: &str,
     deadline: Instant,
     max_body: usize,
+    user_agent: &str,
 ) -> Result<HttpResponse, String> {
     let u = url::Url::parse(url).map_err(|_| format!("invalid request URL {url}"))?;
     let https = match u.scheme() {
@@ -811,7 +818,7 @@ pub fn request_direct(
         join_addr(&host, port)
     };
     let req = format!(
-        "{method} {path} HTTP/1.1\r\nHost: {host_header}\r\nConnection: close\r\nUser-Agent: curl/8.5.0\r\n\r\n"
+        "{method} {path} HTTP/1.1\r\nHost: {host_header}\r\nConnection: close\r\nUser-Agent: {user_agent}\r\n\r\n"
     );
     channel.set_deadline(deadline);
     channel
