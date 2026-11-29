@@ -12,3 +12,6 @@ target/
 .zcode/
 app/target/
 app/gen/
+
+# Frontend toolchain (dist IS committed — pre-baked pipeline decision)
+ui/node_modules/

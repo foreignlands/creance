@@ -2,7 +2,7 @@
 //!
 //! macOS drives the `limactl` binary (Lima, vz) with the same per-profile
 //! state directories and the same instance naming as the Go build; Linux
-//! drives QEMU + cloud-init natively (see [`crate::qemu`]). This module
+//! drives QEMU + cloud-init natively (see the qemu module, Linux-only). This module
 //! owns the shared spine both backends sit on: profile state layout,
 //! instance naming, the stripped environment, and the platform dispatch.
 

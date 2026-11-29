@@ -18,8 +18,11 @@ fn api(eg: &Egress, token: &str, method: &str, body: &[u8]) -> Result<String, St
         eg,
         "POST",
         &format!("https://api.telegram.org/bot{token}/{method}"),
-        Some("application/json"),
-        body,
+        creance_net::egress::HttpOpts {
+            content_type: Some("application/json"),
+            body,
+            user_agent: creance_net::egress::NEUTRAL_UA,
+        },
         Instant::now() + Duration::from_secs(30),
     )?;
     if r.status != 200 {

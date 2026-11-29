@@ -20,8 +20,7 @@ fn get_through(
         egress,
         "GET",
         &format!("http://{target_addr}{path}"),
-        None,
-        &[],
+        creance_net::egress::HttpOpts::get(creance_net::egress::NEUTRAL_UA),
         Instant::now() + Duration::from_secs(10),
     )
 }
@@ -138,8 +137,7 @@ fn online_trace_through_real_proxy() {
         &egress,
         "GET",
         "https://1.1.1.1/cdn-cgi/trace",
-        None,
-        &[],
+        creance_net::egress::HttpOpts::get(creance_net::egress::NEUTRAL_UA),
         Instant::now() + Duration::from_secs(25),
     )
     .expect("trace through real proxy");

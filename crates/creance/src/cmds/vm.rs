@@ -58,8 +58,7 @@ pub(crate) fn cmd_check() -> i32 {
         &egress,
         "GET",
         CHECK_URL,
-        None,
-        &[],
+        creance_net::egress::HttpOpts::get(creance_net::egress::NEUTRAL_UA),
         Instant::now() + CHECK_BUDGET,
     ) {
         Ok(r) if r.status == 200 => {

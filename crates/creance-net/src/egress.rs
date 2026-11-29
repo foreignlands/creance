@@ -469,8 +469,11 @@ impl Egress {
             self,
             "POST",
             &self.dns_url,
-            Some("application/dns-message"),
-            wire,
+            HttpOpts {
+                content_type: Some("application/dns-message"),
+                body: wire,
+                user_agent: NEUTRAL_UA,
+            },
             attempt_deadline,
         )
         .map_err(|_| (true, dns_unavailable()))?;
@@ -648,6 +651,27 @@ fn tls_wrap(inner: Box<dyn RW>, host: &str) -> Result<Box<TlsStream>, String> {
     Ok(Box::new(rustls::StreamOwned::new(conn, sock)))
 }
 
+/// Request options shared by the proxy-path and direct-path HTTP helpers:
+/// the entity body plus content type plus the caller-chosen UA (see
+/// NEUTRAL_UA vs the subscription clash UA for why that choice matters).
+pub struct HttpOpts<'a> {
+    pub content_type: Option<&'a str>,
+    pub body: &'a [u8],
+    pub user_agent: &'a str,
+}
+
+impl<'a> HttpOpts<'a> {
+    /// A headerless GET with the given UA — the shape every probe and
+    /// subscription fetch in the tree actually uses.
+    pub fn get(user_agent: &'a str) -> Self {
+        Self {
+            content_type: None,
+            body: &[],
+            user_agent,
+        }
+    }
+}
+
 /// The fingerprint-blending UA for probes and exit-evidence traces:
 /// curl/8.5.0 is what the Ubuntu 24.04 base image actually sends — exactly
 /// the crowd this traffic should blend into. Subscription fetches must NOT
@@ -661,32 +685,23 @@ pub fn request(
     egress: &Egress,
     method: &str,
     url: &str,
-    content_type: Option<&str>,
-    body: &[u8],
+    opts: HttpOpts<'_>,
     deadline: Instant,
 ) -> Result<HttpResponse, String> {
-    request_bounded(
-        egress,
-        method,
-        url,
-        content_type,
-        body,
-        deadline,
-        MAX_HTTP_BODY,
-        NEUTRAL_UA,
-    )
+    request_bounded(egress, method, url, opts, deadline, MAX_HTTP_BODY)
 }
 
 pub fn request_bounded(
     egress: &Egress,
     method: &str,
     url: &str,
-    content_type: Option<&str>,
-    body: &[u8],
+    opts: HttpOpts<'_>,
     deadline: Instant,
     max_body: usize,
-    user_agent: &str,
 ) -> Result<HttpResponse, String> {
+    let content_type = opts.content_type;
+    let body = opts.body;
+    let user_agent = opts.user_agent;
     let u = url::Url::parse(url).map_err(|_| format!("invalid request URL {url}"))?;
     let https = match u.scheme() {
         "https" => true,
@@ -1243,8 +1258,7 @@ mod tests {
             &egress,
             "GET",
             &format!("http://{addr}/sub"),
-            None,
-            &[],
+            HttpOpts::get(NEUTRAL_UA),
             std::time::Instant::now() + std::time::Duration::from_secs(6),
         )
         .expect("304 must return immediately");

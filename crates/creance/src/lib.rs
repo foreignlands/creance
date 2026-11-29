@@ -10,6 +10,7 @@ pub mod evidence;
 pub mod gateopen;
 pub mod serve;
 pub mod term;
+mod ui_assets;
 pub mod ws;
 
 pub use creance_net;

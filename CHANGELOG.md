@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.10.0-stage0] - 2026-11-29（未发布，阶段 0 工作批）
+
+### 前端管线落地（ADR-2026-11-29，阶段 0）
+
+- **`ui/` 工程建立**：TypeScript strict + React 18（仅核心两包）+ Vite 5，
+  xterm 5.5 经 npm 钉板打包（单轨——`/static/xterm*` vendor 路由与文件删除）。
+- **legacy workbench 原样迁移进管线**：`crates/creance/src/workbench.html`
+  拆解为 `ui/src/legacy/`（css + app.js），ES module 全局桥接内联 onclick；
+  管线实机验证：117 节点渲染、终端 xterm 经 WS 连 guest 成功。
+- **编译期内嵌**：`ui/build-assets-rs.mjs` 生成字面量 `include_bytes!` 路径表
+  `crates/creance/src/ui_assets.rs`（不用 build.rs/OUT_DIR——`concat!` 与
+  `#[path]` 均被标记扫描 pin 禁止）；dist 与表双提交，`cargo build` 零 node 依赖。
+- **`/next.html`**：React 验证组件——状态条经 `useSyncExternalStore` 轮询
+  `/api/status` 渲染真实后端字段（阶段 1 壳种子）。
+- **`scripts/check-ui-dist.sh`**：dist 新鲜度校验（仓库无 CI 配置，先落本地门禁）。
+
+### 修复
+
+- **clippy 回归（自 e4685c8）**：`request_bounded` 8/7 参数触发
+  `too_many_arguments`——`HttpOpts` 参数结构体重构（content_type/body/user_agent
+  三合一），全部调用点迁移；ci.sh `-D warnings` 恢复可过。
+
+### 阶段 0 文档
+
+- `docs/UI-AUDIT-2026-11-29.md` + 6+3 张实机截图：阻塞项 1/2/4/5/6 复现判定
+  （租期 90s 属实铁证；npm 系 agent 安装根断新发现）。
+- `docs/STAGE0-STATE-MACHINE.md`：就绪状态机 + 每指示后端数据来源。
+- `docs/ADR-2026-11-29-frontend.md`：技术选型（待业主确认）。
+
 ## [0.9.4] - 2026-11-28
 
 ### TUN 透明出口——agent 零感知出网（0.8 产品化轮的底层解锁）

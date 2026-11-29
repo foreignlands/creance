@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>creance</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+  <script type="module" crossorigin src="./assets/main-B4cr2ef0.js"></script>
+  <link rel="modulepreload" crossorigin href="./assets/modulepreload-polyfill-B5Qt9EMX.js">
+  <link rel="stylesheet" crossorigin href="./assets/main-B7JdX41V.css">
+</head>
+<body>
+<header>
+  <h1>creance</h1>
+  <span class="sub">contained workspace</span>
+  <span class="live off" id="live">连接中…</span>
+</header>
+
+<div class="wizard-mask" id="wizard" style="display:none">
+  <div class="wizard">
+    <h2 id="wiz-title">欢迎使用 creance</h2>
+    <div class="wiz-sub" id="wiz-sub">三步完成初始配置，之后此向导不再出现。</div>
+    <div class="wiz-steps"><span id="ws1" class="on"></span><span id="ws2"></span><span id="ws3"></span></div>
+    <div id="wiz-body"></div>
+    <div class="err" id="wiz-err"></div>
+    <div class="wiz-actions">
+      <button class="ghost" id="wiz-skip" onclick="closeWizard()">稍后再说</button>
+      <button id="wiz-next" onclick="wizNext()">下一步</button>
+    </div>
+  </div>
+</div>
+
+<div class="shell">
+<nav class="sidebar">
+  <h3>Agents</h3>
+  <div id="agent-list"><div class="empty" style="padding:8px">加载中…</div></div>
+  <h3>系统</h3>
+  <div class="side-item" onclick="document.getElementById('proxy-cards').scrollIntoView({behavior:'smooth'})"><span class="ico" style="background:#0071e3">网</span>节点网络</div>
+</nav>
+<div class="maincol">
+<div class="grid" id="proxy-cards">
+  <div class="card">
+    <h2>状态</h2>
+    <div class="row"><span class="k">实例</span><span class="v mono" id="st-instance">—</span></div>
+    <div class="row"><span class="k">出口配置</span><span class="v" id="st-applied">—</span></div>
+    <div class="row"><span class="k">核心运行</span><span class="v" id="st-core">—</span></div>
+    <div class="row"><span class="k">路由</span><span class="v" id="st-route">—</span></div>
+    <div class="row"><span class="k">节点数</span><span class="v" id="st-nodes">—</span></div>
+    <div class="row"><span class="k">出口指纹</span><span class="v" id="st-tz">—</span></div>
+    <div class="actions">
+      <button id="btn-start" onclick="act(this,'/api/proxy/start','核心已启动')">启动核心</button>
+      <button class="ghost" id="btn-stop" onclick="act(this,'/api/proxy/stop','核心已停止')">停止核心</button>
+      <button class="ghost" id="btn-check" onclick="act(this,'/api/check','出口链路正常','核心不可达或出口异常')">出口检查</button>
+    </div>
+    <div class="err" id="status-err"></div>
+    <div class="hint">出口检查经托管核心请求 1.1.1.1，最长 25 秒。</div>
+  </div>
+
+  <div class="card">
+    <h2>导入 · 订阅链接</h2>
+    <label for="sub-name">来源名称</label>
+    <input id="sub-name" placeholder="我的订阅" autocomplete="off">
+    <label for="sub-url">订阅 URL</label>
+    <input id="sub-url" placeholder="https://example.com/sub" autocomplete="off" spellcheck="false">
+    <label class="ck"><input type="checkbox" id="sub-hostdl"> 通过主机网络下载（首次配置尚无可用代理时勾选）</label>
+    <div class="hint" id="hostdl-hint">勾选后本次下载直连本机网络，仅用于获取订阅文本；下载完成即恢复代理约束。</div>
+    <div class="actions"><button id="btn-import" onclick="importSub(this)">导入</button></div>
+    <div class="err" id="import-err"></div>
+  </div>
+
+  <div class="card">
+    <h2>导入 · 粘贴或文件</h2>
+    <label for="paste-name">来源名称</label>
+    <input id="paste-name" placeholder="手动节点" autocomplete="off">
+    <label for="paste-content">粘贴 Clash YAML 或分享链接（ss://、vmess://、vless://、trojan://、hysteria2://，每行一条）</label>
+    <textarea id="paste-content" rows="4" placeholder="vless://… 或 proxies: 开头 YAML" spellcheck="false"></textarea>
+    <div class="actions">
+      <button id="btn-paste" onclick="importPaste(this)">导入粘贴内容</button>
+      <button class="ghost" onclick="document.getElementById('file-pick').click()">选择文件…</button>
+      <input type="file" id="file-pick" accept=".yaml,.yml,.txt" style="display:none">
+    </div>
+    <div class="err" id="paste-err"></div>
+  </div>
+
+  <div class="card full">
+    <h2>迁移 · 本机已有配置</h2>
+    <div class="hint">自动检测本机 Clash Verge / Mihomo / Clash 的配置文件，一键迁移。</div>
+    <div class="actions"><button class="ghost" id="btn-scan" onclick="scanLocal(this)">扫描本机配置</button></div>
+    <div id="scan-list"></div>
+    <div class="err" id="scan-err"></div>
+  </div>
+
+  <div class="card full">
+    <h2>节点 · 点击应用为出口</h2>
+    <div class="nodes" id="node-list"><div class="empty">暂无节点 — 先在上方导入订阅</div></div>
+  </div>
+
+  <div class="card full" id="desk-card" style="display:none">
+    <h2 id="desk-title">桌面</h2>
+    <div class="hint">guest 内桌面流——直接键鼠交互。应用窗口在 guest 的隔离桌面里运行。</div>
+    <iframe id="desk-frame" style="width:100%;height:560px;border:1px solid var(--line);border-radius:9px;background:#222"></iframe>
+    <div class="actions"><button class="ghost" onclick="closeDesk()">关闭桌面通道</button></div>
+  </div>
+
+  <div class="card full" id="term-card" style="display:none">
+    <h2 id="term-title">终端</h2>
+    <div id="term-box" style="height:380px;background:#000;border-radius:9px;padding:6px"></div>
+    <div class="actions"><button class="ghost" onclick="closeTerm()">关闭终端</button></div>
+  </div>
+
+  <div class="card full">
+    <h2>操作日志</h2>
+    <div id="log"></div>
+  </div>
+</div>
+</div>
+</div>
+</body>
+</html>

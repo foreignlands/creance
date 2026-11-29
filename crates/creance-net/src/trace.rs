@@ -38,7 +38,13 @@ pub fn sample(egress: &Egress, deadline: Instant) -> Result<ExitSample, String> 
 /// silence). `Err` means no evidence at all — or two sources that
 /// DISAGREE, which is evidence of laundering and worse than silence.
 pub fn sample_pair(egress: &Egress, deadline: Instant) -> Result<(ExitSample, bool), String> {
-    let response = egress::request(egress, "GET", TRACE_URL, None, &[], deadline)?;
+    let response = egress::request(
+        egress,
+        "GET",
+        TRACE_URL,
+        egress::HttpOpts::get(egress::NEUTRAL_UA),
+        deadline,
+    )?;
     if response.status != 200 {
         return Err(format!("出口观测返回 HTTP {}", response.status));
     }
@@ -46,8 +52,13 @@ pub fn sample_pair(egress: &Egress, deadline: Instant) -> Result<(ExitSample, bo
     // Second source: corroborates on agreement, convicts on disagreement,
     // says nothing on failure.
     let mut corroborated = false;
-    if let Ok(second) = egress::request(egress, "GET", IPINFO_URL, None, &[], deadline)
-        && second.status == 200
+    if let Ok(second) = egress::request(
+        egress,
+        "GET",
+        IPINFO_URL,
+        egress::HttpOpts::get(egress::NEUTRAL_UA),
+        deadline,
+    ) && second.status == 200
     {
         corroborated = corroborate(&sample, &String::from_utf8_lossy(&second.body))?;
     }
@@ -215,7 +226,13 @@ impl Reputation {
 /// Fetches the reputation of the exit's own IP through `egress`. `Err`
 /// means no evidence — advisory data may never block anything.
 pub fn reputation(egress: &Egress, deadline: Instant) -> Result<Reputation, String> {
-    let response = egress::request(egress, "GET", IPAPI_URL, None, &[], deadline)?;
+    let response = egress::request(
+        egress,
+        "GET",
+        IPAPI_URL,
+        egress::HttpOpts::get(egress::NEUTRAL_UA),
+        deadline,
+    )?;
     if response.status != 200 {
         return Err(format!("信誉观测返回 HTTP {}", response.status));
     }

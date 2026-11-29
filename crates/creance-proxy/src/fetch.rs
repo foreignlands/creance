@@ -67,11 +67,9 @@ pub fn fetch_subscription_through(egress: &Egress, url: &str) -> Result<Vec<u8>,
             egress,
             "GET",
             u,
-            None,
-            &[],
+            creance_net::egress::HttpOpts::get(SUBSCRIPTION_UA),
             deadline,
             crate::MAX_IMPORT,
-            SUBSCRIPTION_UA,
         )
     })
 }
