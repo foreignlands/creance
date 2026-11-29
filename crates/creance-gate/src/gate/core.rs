@@ -390,6 +390,11 @@ impl Gate {
                                 {
                                     inner.close(&reason);
                                 } else {
+                                    // 续约是挣来的：采样通过 verdict（无漂移定罪）
+                                    // 才把租期起点重置到现在。采样失败只计数、
+                                    // 不续约——上游抖动不定罪，但也不构成健康
+                                    // 证据，租期耗尽后死手开关照常收闸。
+                                    inner.opened_at = Some(Instant::now());
                                     let base_ip = inner
                                         .report
                                         .as_ref()

@@ -726,6 +726,217 @@ fn watchdog_fuses_open_gate_when_core_unreachable() {
     fs::remove_dir_all(&profile).unwrap();
 }
 
+/// 租期续约变异钉（阻塞项 1 修复）：Open 态闸的 90s 租期是死手开关，
+/// 续约必须由「通过 verdict 的证据采样」挣来。三枚钉子钉住三个变异：
+/// 删掉续约行（1 失败）、失败采样也续约（2 失败）、定罪后仍续约（3 失败）。
+fn open_gate_with_report(
+    profile: &str,
+    config_path: &str,
+    instance: &str,
+    lease: Duration,
+) -> GateHandle {
+    let instance_dir = creance_vm::paths::join(profile, "qemu/lease-vm");
+    fs::create_dir_all(&instance_dir).unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let live_port = listener.local_addr().unwrap().port();
+    std::mem::forget(listener); // core-liveness probe must keep succeeding
+    let handle = Gate::start(&instance_dir, config_path, profile, instance, live_port).unwrap();
+    {
+        let mut inner = lock_or_recover(&handle.gate.inner);
+        inner.state = GateState::Open;
+        inner.opened_at = Some(Instant::now());
+        inner.lease = lease;
+        let checks = [
+            ("exit_country".to_owned(), "US".to_owned()),
+            ("exit_ip".to_owned(), "1.2.3.4".to_owned()),
+        ]
+        .into_iter()
+        .collect();
+        inner.report = Some(SafetyReport {
+            report_id: "r".to_owned(),
+            run_id: handle.gate.run_id.clone(),
+            created_at: 1,
+            checks,
+        });
+    }
+    handle
+}
+
+fn inject_sample(
+    handle: &GateHandle,
+    result: Result<(creance_net::trace::ExitSample, bool), String>,
+) {
+    lock_or_recover(&handle.gate.evidence).result = Some(result);
+}
+
+fn us_sample() -> Result<(creance_net::trace::ExitSample, bool), String> {
+    Ok((
+        creance_net::trace::ExitSample {
+            ip: "1.2.3.4".to_owned(),
+            country: "US".to_owned(),
+        },
+        true,
+    ))
+}
+
+#[test]
+fn passing_sample_renews_open_lease() {
+    let (profile, config_path) = prepare_profile();
+    // 1.5s lease: without renewal the gate dies ~1.5s in. A passing sample
+    // injected at ~0.6s must reset the clock so the gate outlives 2x lease.
+    let handle = open_gate_with_report(
+        &profile,
+        &config_path,
+        "lease-renew",
+        Duration::from_millis(1500),
+    );
+    std::thread::sleep(Duration::from_millis(600));
+    inject_sample(&handle, us_sample());
+    std::thread::sleep(Duration::from_millis(1200));
+    {
+        let inner = lock_or_recover(&handle.gate.inner);
+        assert_eq!(
+            inner.state,
+            GateState::Open,
+            "passing sample must renew the lease"
+        );
+        assert!(
+            inner.opened_at.unwrap().elapsed() < Duration::from_millis(1300),
+            "opened_at must be reset by the renewal"
+        );
+    }
+    // Renewal is continuous, not one-shot: a second sample keeps it alive
+    // past where even the renewed lease would have died.
+    inject_sample(&handle, us_sample());
+    std::thread::sleep(Duration::from_millis(1200));
+    let inner = lock_or_recover(&handle.gate.inner);
+    assert_eq!(
+        inner.state,
+        GateState::Open,
+        "second sample must renew again"
+    );
+    drop(inner);
+    drop(handle);
+    fs::remove_dir_all(&profile).unwrap();
+}
+
+#[test]
+fn failed_sample_does_not_renew_lease() {
+    let (profile, config_path) = prepare_profile();
+    let handle = open_gate_with_report(
+        &profile,
+        &config_path,
+        "lease-fail",
+        Duration::from_millis(1500),
+    );
+    std::thread::sleep(Duration::from_millis(600));
+    inject_sample(&handle, Err("upstream jitter".to_owned()));
+    // Failure neither convicts nor renews: the dead-man switch fires on time.
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let state = loop {
+        std::thread::sleep(Duration::from_millis(50));
+        let inner = lock_or_recover(&handle.gate.inner);
+        if inner.state == GateState::Closed || Instant::now() > deadline {
+            break inner.state == GateState::Closed;
+        }
+    };
+    assert!(state, "unrenewed lease must expire closed");
+    let inner = lock_or_recover(&handle.gate.inner);
+    assert!(inner.reason.contains("租期"), "{:?}", inner.reason);
+    drop(inner);
+    drop(handle);
+    fs::remove_dir_all(&profile).unwrap();
+}
+
+#[test]
+fn convicting_sample_closes_instead_of_renewing() {
+    let (profile, config_path) = prepare_profile();
+    let handle = open_gate_with_report(
+        &profile,
+        &config_path,
+        "lease-drift",
+        Duration::from_millis(1500),
+    );
+    std::thread::sleep(Duration::from_millis(600));
+    inject_sample(
+        &handle,
+        Ok((
+            creance_net::trace::ExitSample {
+                ip: "9.9.9.9".to_owned(),
+                country: "DE".to_owned(),
+            },
+            true,
+        )),
+    );
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let inner_state = loop {
+        std::thread::sleep(Duration::from_millis(50));
+        let inner = lock_or_recover(&handle.gate.inner);
+        if inner.state == GateState::Closed || Instant::now() > deadline {
+            break (inner.state == GateState::Closed, inner.reason.clone());
+        }
+    };
+    assert!(inner_state.0);
+    assert!(inner_state.1.contains("US → DE"), "{}", inner_state.1);
+    drop(handle);
+    fs::remove_dir_all(&profile).unwrap();
+}
+
+#[test]
+fn no_baseline_means_no_samples_no_renewal() {
+    // 无基线的旧报告：采样循环不开火（has_baseline 门），续约无从挣得，
+    // 90s 死手开关照原样收闸——fail-closed 语义对旧报告不松懈。
+    let (profile, config_path) = prepare_profile();
+    let handle = open_gate_with_report(
+        &profile,
+        &config_path,
+        "lease-nobase",
+        Duration::from_millis(1500),
+    );
+    {
+        let mut inner = lock_or_recover(&handle.gate.inner);
+        inner.report = Some(SafetyReport {
+            report_id: "r".to_owned(),
+            run_id: handle.gate.run_id.clone(),
+            created_at: 1,
+            checks: Default::default(),
+        });
+    }
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let state = loop {
+        std::thread::sleep(Duration::from_millis(50));
+        let inner = lock_or_recover(&handle.gate.inner);
+        if inner.state == GateState::Closed || Instant::now() > deadline {
+            break inner.state == GateState::Closed;
+        }
+    };
+    assert!(state, "baseline-less reports must not renew");
+    drop(handle);
+    fs::remove_dir_all(&profile).unwrap();
+}
+
+#[test]
+fn renewal_source_pins() {
+    // 源码钉：续约行必须在 verdict 判定之后、close 之外的 else 分支里——
+    // 移到判定之前会让定罪样本也续约（3 号变异的行为测试已覆盖，此钉
+    // 防结构漂移）。
+    let prod = include_str!("core.rs");
+    let verdict = prod
+        .find("evidence_verdict(inner.report.as_ref(), &sample)")
+        .expect("verdict call");
+    let renew = prod
+        .find(
+            "inner.opened_at = Some(Instant::now());
+                                    let base_ip",
+        )
+        .expect("renewal line");
+    assert!(renew > verdict, "renewal must follow the verdict");
+    let close_idx = prod[verdict..renew]
+        .find("inner.close(&reason)")
+        .expect("close in verdict branch");
+    assert!(verdict + close_idx < renew, "close must precede renewal");
+}
+
 #[test]
 fn watchdog_does_not_fuse_during_checking() {
     // F-102/NC-WDany: a dead core during the Checking window must
