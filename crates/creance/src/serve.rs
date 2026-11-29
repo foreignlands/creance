@@ -772,7 +772,13 @@ mod tests {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
         let ctx = ServeCtx {
-            profile: "t".into(),
+            // A relative profile would resolve against the crate dir —
+            // route handlers that touch the profile (gate close on
+            // select) then litter the repo tree with t/proxy/.lock.
+            profile: std::env::temp_dir()
+                .join(format!("creance-serve-test-{}", std::process::id()))
+                .to_string_lossy()
+                .into_owned(),
             config_path: "/nonexistent".into(),
         };
         std::thread::spawn(move || {
