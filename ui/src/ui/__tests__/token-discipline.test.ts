@@ -20,8 +20,9 @@ function* walk(dir: string): Generator<string> {
 }
 
 // 颜色字面量形态：hex、rgb()/rgba()、hsl()/hsla()、少量命名色。
+// 命名色后不许跟连字符/词字符——white-space 这类属性名是误报（STRICT-REVIEW §4.2）。
 const COLOR_LITERAL =
-  /#[0-9a-fA-F]{3,8}\b|\brgba?\s*\(|\bhsla?\s*\(|\b(white|black|red|green|blue|yellow|orange|gray|grey)\b/g;
+  /#[0-9a-fA-F]{3,8}\b|\brgba?\s*\(|\bhsla?\s*\(|\b(white|black|red|green|blue|yellow|orange|gray|grey)\b(?![-\w])/g;
 
 const WHITELIST_FILES = new Set(['tokens.css']);
 // legacy/ 是阶段 0 原样迁移的旧界面，已在替换流程上（DESIGN-SPEC §2 的

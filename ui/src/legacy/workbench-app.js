@@ -12,8 +12,13 @@ function log(m, isErr) {
   L.prepend(d);
   while (L.children.length > 200) L.lastChild.remove();
 }
+// 变更请求令牌（STRICT-REVIEW §5.3）：serve 把随机令牌注入页面 meta，
+// 所有 POST 附 x-creance-token。跨域页面读不到 meta，伪造会触发预检。
+function creanceToken() {
+  return document.querySelector('meta[name="creance-token"]')?.getAttribute('content') || '';
+}
 async function j(url, body) {
-  const r = await fetch(url, body ? {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)} : undefined);
+  const r = await fetch(url, body ? {method:'POST', headers:{'Content-Type':'application/json','x-creance-token':creanceToken()}, body: JSON.stringify(body)} : undefined);
   const v = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(v.error || r.statusText);
   return v;
@@ -241,7 +246,7 @@ function openTerm(a) {
   fitObj.fit();
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
   const dims = fitObj.proposeDimensions() || {cols:80, rows:24};
-  termWs = new WebSocket(`${proto}://${location.host}/api/term?agent=${encodeURIComponent(a.id)}&cols=${dims.cols}&rows=${dims.rows}`);
+  termWs = new WebSocket(`${proto}://${location.host}/api/term?agent=${encodeURIComponent(a.id)}&cols=${dims.cols}&rows=${dims.rows}&token=${encodeURIComponent(creanceToken())}`);
   termWs.binaryType = 'arraybuffer';
   termWs.onopen = () => log(a.name + ' 终端已连接（guest 内）');
   termWs.onmessage = e => {

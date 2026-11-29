@@ -39,6 +39,9 @@ pub fn serve(profile: &str, config_path: &str, port: u16) -> Result<(), String> 
     let listener = TcpListener::bind(("127.0.0.1", port)).map_err(|e| e.to_string())?;
     let port = listener.local_addr().map(|a| a.port()).unwrap_or(port);
     eprintln!("creance workbench on http://127.0.0.1:{port} (profile {profile})");
+    // 每次启动重新生成：令牌不跨进程生命期，泄露面随进程死亡。
+    let token = creance_vm::token();
+    persist_token(profile, &token);
     let live = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     for stream in listener.incoming().flatten() {
         // A local process must not be able to thread-flood the workbench.
@@ -52,6 +55,7 @@ pub fn serve(profile: &str, config_path: &str, port: u16) -> Result<(), String> 
         let ctx = ServeCtx {
             profile: profile.to_owned(),
             config_path: config_path.to_owned(),
+            token: token.clone(),
         };
         std::thread::spawn(move || {
             handle(stream, ctx);
@@ -64,6 +68,26 @@ pub fn serve(profile: &str, config_path: &str, port: u16) -> Result<(), String> 
 struct ServeCtx {
     profile: String,
     config_path: String,
+    /// 变更请求令牌：serve 启动时生成的随机值，只注入它自己返回的页面。
+    /// 跨域调用方读不到；带自定义头的跨域请求需预检，serve 不响应预检。
+    /// 背景见 docs/STRICT-REVIEW-2026-11-29-D3.md §5.3——回环 Origin 放宽
+    /// 能被桌面通道利用，因为 guest 提供的网页本身就是一个回环 Origin。
+    token: String,
+}
+
+/// 令牌注入点：HTML 资产在构建期嵌入、内容是静态的，服务时按字节替换
+/// `<head>` 注入 meta。前端 fetch 包装从 meta 读取并附 `x-creance-token`。
+fn inject_token(bytes: &[u8], token: &str) -> Vec<u8> {
+    let html = String::from_utf8_lossy(bytes);
+    let meta = format!("<head><meta name=\"creance-token\" content=\"{token}\">");
+    html.replacen("<head>", &meta, 1).into_bytes()
+}
+
+/// 令牌落盘（0600）：本地脚本和 CLI 与页面同在 uid 信任边界内，可以读；
+/// 跨域网页够不着文件系统。
+fn persist_token(profile: &str, token: &str) {
+    let path = creance_vm::paths::join(profile, "serve-token");
+    let _ = creance_proxy::write_private(&path, token.as_bytes());
 }
 
 fn handle(mut stream: std::net::TcpStream, ctx: ServeCtx) {
@@ -102,21 +126,64 @@ fn handle(mut stream: std::net::TcpStream, ctx: ServeCtx) {
     if body_len > 0 && stream.read_exact(&mut body).is_err() {
         return;
     }
-    // Mutations must come from a loopback origin (the workbench itself)
-    // or carry no Origin at all (curl/CLI); a remote Origin is a CSRF.
-    if method == "POST" && !origin.is_empty() && !loopback_origin(&origin) {
-        return reply(&mut stream, 403, "cross-origin mutation refused");
+    // 变更请求门禁（STRICT-REVIEW §5.3 第一层）：
+    // 主门——自定义令牌头。跨域页面读不到令牌（令牌只注入 serve 自己返回
+    // 的页面），伪造带自定义头的跨域请求又会触发预检，而 serve 不应答
+    // 预检（OPTIONS 直接 405 落空）。
+    // 第二道门——Origin 与 Host 一致：直接访问时两者同端口；经预览代理
+    // 或 ssh -L 转发时两者同步变为转发端口，依然一致；跨站 CSRF 的 Origin
+    // 是远程域名，必不一致。不要求端口与 serve 相同，代理/转发不受影响。
+    let host = fields
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("host"))
+        .map(|(_, v)| v.as_str())
+        .unwrap_or_default();
+    let header_token = fields
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("x-creance-token"))
+        .map(|(_, v)| v.as_str())
+        .unwrap_or_default();
+    if method == "POST" {
+        if header_token != ctx.token {
+            return reply(&mut stream, 403, "missing or invalid mutation token");
+        }
+        if !origin.is_empty() && !origin_host_consistent(&origin, host) {
+            return reply(&mut stream, 403, "cross-origin mutation refused");
+        }
+    }
+    // 预检不应答：带自定义头的跨域请求在浏览器里走不到第二步。
+    if method == "OPTIONS" {
+        return reply(&mut stream, 405, "preflight not supported");
     }
     // WebSocket 终端通道：升级握手在 route 之前接管连接。
     // 浏览器 WebSocket() 不能设自定义头——参数全走 query：
     // /api/term?agent=<id>&cols=<n>&rows=<n>
     if path.starts_with("/api/term") && method == "GET" {
-        // CSRF：跨站 WebSocket 不受同源策略限制，浏览器会带 Origin——
-        // 非本工作台来源的升级请求一律拒。无 Origin=curl/CLI 放行
-        // （与 POST 突变同纪律）。
-        let foreign = fields
-            .iter()
-            .any(|(k, v)| k.eq_ignore_ascii_case("origin") && !v.is_empty() && !loopback_origin(v));
+        // WebSocket 升级与 POST 同门禁。浏览器 WebSocket() 不能设自定义头，
+        // 令牌走 query——与 agent/cols/rows 参数同一通道；loopback 服务不记
+        // 访问日志，query 不产生额外泄露面。无 Origin=curl/CLI 仍须带令牌。
+        let qs0 = path.split_once('?').map(|(_, q)| q).unwrap_or("");
+        let ws_token = qs0
+            .split('&')
+            .find_map(|p| {
+                p.split_once('=')
+                    .filter(|(k, _)| *k == "token")
+                    .map(|(_, v)| v.to_owned())
+            })
+            .unwrap_or_default();
+        if ws_token != ctx.token {
+            return;
+        }
+        let foreign = fields.iter().any(|(k, v)| {
+            k.eq_ignore_ascii_case("origin") && !v.is_empty() && {
+                let host = fields
+                    .iter()
+                    .find(|(hk, _)| hk.eq_ignore_ascii_case("host"))
+                    .map(|(_, hv)| hv.as_str())
+                    .unwrap_or_default();
+                !origin_host_consistent(v, host)
+            }
+        });
         if foreign {
             return;
         }
@@ -348,10 +415,23 @@ fn scan_local_configs() -> Vec<serde_json::Value> {
     out
 }
 
+/// Origin 与 Host 一致性：scheme 剥离后 host[:port] 相等即一致。
+/// 直接访问、预览代理、ssh -L 转发下两者同步变化；跨站 CSRF 必不一致。
+fn origin_host_consistent(origin: &str, host: &str) -> bool {
+    if host.is_empty() {
+        return false;
+    }
+    let stripped = origin
+        .strip_prefix("http://")
+        .or_else(|| origin.strip_prefix("https://"))
+        .unwrap_or(origin);
+    stripped.trim_end_matches('/') == host
+}
+
 fn route(ctx: &ServeCtx, method: &str, path: &str, body: &[u8]) -> (u16, &'static str, Vec<u8>) {
     match (method, path) {
         ("GET", "/") => embedded_asset("index.html")
-            .map(|(m, b)| (200, m, b.to_vec()))
+            .map(|(m, b)| (200, m, inject_token(b, &ctx.token)))
             .unwrap_or((500, "text/plain", b"frontend assets missing".to_vec())),
         // Vite emits content-hashed assets referenced by the html entry points
         // (index.html, next.html) — every non-/api GET path is a lookup into
@@ -360,6 +440,7 @@ fn route(ctx: &ServeCtx, method: &str, path: &str, body: &[u8]) -> (u16, &'stati
         ("GET", p) if !p.starts_with("/api/") && !p.starts_with("/ws") => {
             let rel = p.trim_start_matches('/');
             match embedded_asset(rel) {
+                Some((m, b)) if rel.ends_with(".html") => (200, m, inject_token(b, &ctx.token)),
                 Some((m, b)) => (200, m, b.to_vec()),
                 None => (404, "text/plain", b"not found".to_vec()),
             }
@@ -719,26 +800,6 @@ fn nodes_json(ctx: &ServeCtx) -> serde_json::Value {
     )
 }
 
-/// The CSRF invariant that actually matters: the Origin is a LOOPBACK
-/// page. A browser driven cross-origin by a remote site always carries
-/// the remote origin and is refused; loopback content needs no CSRF
-/// defense at all (local code can POST without any Origin). Exact-port
-/// matching used to break legitimate access through loopback-forwarding
-/// proxies whose listen port differs from ours — ssh -L tunnels and
-/// dev-preview forwarders, both real access forms for this UI.
-fn loopback_origin(origin: &str) -> bool {
-    let rest = origin
-        .strip_prefix("http://")
-        .or_else(|| origin.strip_prefix("https://"))
-        .unwrap_or("");
-    if rest.starts_with("[::1]") {
-        return true;
-    }
-    // 127.0.0.1.evil.com must never pass: the host token ends at the
-    // port separator.
-    rest.split(':').next() == Some("127.0.0.1")
-}
-
 fn reason(status: u16) -> &'static str {
     match status {
         200 => "OK",
@@ -794,6 +855,7 @@ mod tests {
                 .to_string_lossy()
                 .into_owned(),
             config_path: "/nonexistent".into(),
+            token: "test-mutation-token".into(),
         };
         std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
@@ -880,35 +942,80 @@ mod tests {
     }
 
     #[test]
-    fn loopback_origins_pass_and_foreign_origins_are_refused() {
-        // The CSRF invariant is loopback-ness, not exact-port equality:
-        // a loopback proxy/tunnel port (ssh -L, dev preview forwarder)
-        // is legitimate access; a remote origin is always a CSRF.
-        let post = |origin: &str| {
+    fn mutation_token_gate() {
+        // STRICT-REVIEW §5.3 第一层：变更请求必须带 x-creance-token。
+        // 无令牌即 403——包括无 Origin 的 curl 形态；令牌错误同样 403。
+        let post = |token: &str, origin: &str| {
             roundtrip(&format!(
-                "POST /api/proxy/select HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: {origin}\r\nContent-Length: 2\r\n\r\n{{}}"
+                "POST /api/proxy/select HTTP/1.1\r\nHost: 127.0.0.1:9999\r\nOrigin: {origin}\r\nx-creance-token: {token}\r\nContent-Length: 2\r\n\r\n{{}}"
             ))
         };
-        assert!(
-            post("http://evil.example.com").starts_with("HTTP/1.1 403"),
-            "remote origin must be refused"
+        let bare = roundtrip(
+            "POST /api/proxy/select HTTP/1.1\r\nHost: 127.0.0.1:9999\r\nContent-Length: 2\r\n\r\n{}",
         );
         assert!(
-            post("http://127.0.0.1.evil.example.com").starts_with("HTTP/1.1 403"),
-            "suffix-lookalike host must be refused"
+            bare.starts_with("HTTP/1.1 403"),
+            "no-token POST must be refused: {bare}"
         );
-        // Any loopback port passes the origin gate (the request then
-        // fails on its own merits — 409/400, never the CSRF 403).
-        for origin in [
+        assert!(
+            post("wrong-token", "http://127.0.0.1:9999").starts_with("HTTP/1.1 403"),
+            "wrong token must be refused"
+        );
+        // 正确令牌 + Origin/Host 一致 → 过门禁（落在业务校验上，非 403）。
+        let pass = post("test-mutation-token", "http://127.0.0.1:9999");
+        assert!(
+            !pass.starts_with("HTTP/1.1 403"),
+            "valid token + consistent origin must pass the gate: {pass}"
+        );
+        // 正确令牌但 Origin 远程 → 第二道门拒绝（跨站 CSRF 形态）。
+        assert!(
+            post("test-mutation-token", "http://evil.example.com").starts_with("HTTP/1.1 403"),
+            "remote origin must be refused even with a valid token"
+        );
+        // 后缀伪装域名。
+        assert!(
+            post("test-mutation-token", "http://127.0.0.1.evil.example.com")
+                .starts_with("HTTP/1.1 403"),
+            "suffix-lookalike must be refused"
+        );
+    }
+
+    #[test]
+    fn origin_host_consistency_unit() {
+        // 直接访问、预览代理、ssh -L 转发：Origin 与 Host 同步变化 → 一致。
+        assert!(origin_host_consistent(
             "http://127.0.0.1:9999",
-            "http://127.0.0.1",
-            "https://127.0.0.1:8443",
-        ] {
-            assert!(
-                !post(origin).starts_with("HTTP/1.1 403"),
-                "loopback origin {origin} must pass the CSRF gate"
-            );
-        }
+            "127.0.0.1:9999"
+        ));
+        assert!(origin_host_consistent(
+            "http://127.0.0.1:61012",
+            "127.0.0.1:61012"
+        ));
+        // 跨站 CSRF：必不一致。
+        assert!(!origin_host_consistent(
+            "http://evil.example.com",
+            "127.0.0.1:9999"
+        ));
+        // 转发错位：页面来自 61012 但请求打到 9999——不一致是正确拒绝，
+        // 因为这不是合法访问形态（合法转发两端同端口）。
+        assert!(!origin_host_consistent(
+            "http://127.0.0.1:61012",
+            "127.0.0.1:9999"
+        ));
+        assert!(!origin_host_consistent("http://127.0.0.1:9999", ""));
+    }
+
+    #[test]
+    fn options_preflight_is_not_answered() {
+        // 带自定义头的跨域请求在浏览器里先发预检；serve 不应答预检，
+        // 跨域伪造在浏览器侧就走不到真实请求。
+        let r = roundtrip(
+            "OPTIONS /api/proxy/select HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n",
+        );
+        assert!(
+            r.starts_with("HTTP/1.1 405"),
+            "preflight must not be answered: {r}"
+        );
     }
 
     #[test]

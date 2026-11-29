@@ -58,11 +58,26 @@ fn raw(port: u16, request: &str) -> (String, String) {
     (status, body)
 }
 
-fn post(port: u16, path: &str, body: &str) -> (String, String) {
+/// 变更令牌（STRICT-REVIEW §5.3）：serve 启动即持久化到 <profile>/serve-token，
+/// CLI/脚本/测试从此读——这也是真实调用方的集成形态，顺带钉住 0600 持久化路径。
+fn mutation_token(profile: &str) -> String {
+    for _ in 0..100 {
+        if let Ok(t) = std::fs::read_to_string(format!("{profile}/serve-token")) {
+            let t = t.trim().to_owned();
+            if !t.is_empty() {
+                return t;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    panic!("serve-token never materialized");
+}
+
+fn post(port: u16, path: &str, body: &str, token: &str) -> (String, String) {
     raw(
         port,
         &format!(
-            "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\n\r\n{body}",
+            "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nx-creance-token: {token}\r\nContent-Length: {}\r\n\r\n{body}",
             body.len()
         ),
     )
@@ -85,6 +100,7 @@ fn workbench_end_to_end() {
     closed_port.proxy_url = "socks5://127.0.0.1:1".to_owned();
     creance_vm::config::write_private_config(&config_path, &closed_port).unwrap();
     let port = start_server(&profile, &config_path);
+    let token = mutation_token(&profile);
 
     // ---- routing ----
     let (status, body) = raw(port, "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
@@ -96,17 +112,33 @@ fn workbench_end_to_end() {
     let (status, _) = raw(port, "GET /api/none HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
     assert!(status.contains("404"), "{status}");
 
-    // ---- CSRF guard ----
-    let (status, _) = post(port, "/api/proxy/stop", "{}");
-    assert!(status.contains("200"), "no Origin header: allowed {status}");
+    // ---- mutation token gate + CSRF guard (STRICT-REVIEW §5.3) ----
+    // 有令牌、无 Origin（curl/CLI 形态）：放行。
+    let (status, _) = post(port, "/api/proxy/stop", "{}", &token);
+    assert!(
+        status.contains("200"),
+        "valid token, no Origin: allowed {status}"
+    );
+    // 无令牌：403——无论有无 Origin。
     let (status, body) = raw(
         port,
-        "POST /api/proxy/stop HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: http://evil.example\r\nContent-Length: 2\r\n\r\n{}",
+        "POST /api/proxy/stop HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 2\r\n\r\n{}",
+    );
+    assert!(
+        status.contains("403"),
+        "no token must be refused {status}: {body}"
+    );
+    // 有令牌但 Origin 为远程站：403（跨站 CSRF 形态）。
+    let (status, body) = raw(
+        port,
+        &format!(
+            "POST /api/proxy/stop HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: http://evil.example\r\nx-creance-token: {token}\r\nContent-Length: 2\r\n\r\n{{}}"
+        ),
     );
     assert!(status.contains("403"), "{status}: {body}");
 
     // Oversized bodies are rejected before parsing.
-    let (status, _) = post(port, "/api/check", "x");
+    let (status, _) = post(port, "/api/check", "x", &token);
     // (small body passes the size guard and reaches the handler; the check
     // itself fails closed against a dead proxy)
     assert!(status.contains("409"), "{status}");
@@ -122,12 +154,12 @@ fn workbench_end_to_end() {
     creance_vm::config::write_private_config(&config_path, &config).unwrap();
 
     let import = format!("{{\"name\":\"wb\",\"url\":\"http://{}/sub\"}}", target.addr);
-    let (status, body) = post(port, "/api/proxy/import", &import);
+    let (status, body) = post(port, "/api/proxy/import", &import, &token);
     assert!(status.contains("200"), "{status}: {body}");
     assert!(body.contains("\"nodes\":1"), "{body}");
 
     let select = "{\"node\":\"US-Exit\"}";
-    let (status, _) = post(port, "/api/proxy/select", select);
+    let (status, _) = post(port, "/api/proxy/select", select, &token);
     assert!(status.contains("200"), "{status}");
 
     let (status, body) = raw(port, "GET /api/status HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
