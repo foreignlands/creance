@@ -29,6 +29,14 @@ if [ -n "$MSRV" ]; then
     fi
 fi
 echo "== rustdoc =="; RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps --workspace
+echo "== ui tests =="
+# 前端单测（对比度、token 扫描）。node 不在 PATH 时跳过并明示——
+# 夜审环境无 node 是既定决策，本地与推送前门禁必须跑。
+if command -v node >/dev/null 2>&1 && [ -d ui/node_modules ]; then
+    (cd ui && npx vitest run)
+else
+    echo "node or ui/node_modules unavailable — ui tests skipped (install and run locally before pushing)"
+fi
 echo "== semver =="
 # cargo-semver-checks compares the public API of HEAD against the
 # previous tag — a silent breaking change to a lib crate fails here.

@@ -1,0 +1,12 @@
+/* IconButton — 28×28，点击区不小于 28。 */
+.c-icon-button {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 28px; height: 28px; padding: 0;
+  color: var(--text-2); background: transparent; border: none;
+  border-radius: var(--radius-sm); cursor: pointer;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+.c-icon-button:hover { background: var(--bg-hover); color: var(--text); }
+.c-icon-button:active { background: var(--bg-active); }
+.c-icon-button:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+.c-icon-button:disabled { opacity: .45; cursor: default; pointer-events: none; }

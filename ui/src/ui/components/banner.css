@@ -1,0 +1,15 @@
+/* Banner — 工作区顶部高 40：图标、原因、一个动作、「详情」。不遮挡工作区。 */
+.c-banner {
+  display: flex; align-items: center; gap: var(--sp-2);
+  height: 40px; padding: 0 var(--sp-3); flex: none;
+  font-size: var(--text-sm); line-height: var(--text-sm-lh);
+  border-bottom: 1px solid var(--border);
+}
+.c-banner--warn { background: var(--warn-bg); color: var(--text); border-bottom-color: var(--warn-border); }
+.c-banner--bad { background: var(--bad-bg); color: var(--text); border-bottom-color: var(--bad-border); }
+.c-banner__icon { flex: none; display: flex; }
+.c-banner--warn .c-banner__icon { color: var(--warn); }
+.c-banner--bad .c-banner__icon { color: var(--bad); }
+.c-banner__text { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.c-banner__action { font-weight: 500; color: var(--accent-text); background: none; border: none; cursor: pointer; font: inherit; font-weight: 500; padding: 0 var(--sp-1); }
+.c-banner__detail { color: var(--text-2); background: none; border: none; cursor: pointer; font: inherit; font-size: var(--text-xs); padding: 0 var(--sp-1); }

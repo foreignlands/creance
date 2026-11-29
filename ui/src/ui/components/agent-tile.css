@@ -1,0 +1,18 @@
+/* AgentTile — 图标 24 加名称加状态文字；整块可点。 */
+.c-agent-tile {
+  display: flex; align-items: center; gap: var(--sp-3);
+  height: var(--h-control); padding: 0 var(--sp-2); width: 100%;
+  background: transparent; border: none; border-radius: var(--radius-sm);
+  color: var(--text); font-size: var(--text-sm); line-height: var(--text-sm-lh);
+  cursor: pointer; text-align: left;
+  transition: background var(--dur-fast) var(--ease);
+}
+.c-agent-tile:hover { background: var(--bg-hover); }
+.c-agent-tile:active { background: var(--bg-active); }
+.c-agent-tile:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+.c-agent-tile__icon { color: var(--text-2); flex: none; display: flex; }
+.c-agent-tile__name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.c-agent-tile__state { font-size: var(--text-xs); line-height: var(--text-xs-lh); color: var(--text-3); flex: none; }
+.c-agent-tile__state--ok { color: var(--ok); }
+.c-agent-tile__state--busy { color: var(--warn); }
+.c-agent-tile--unavailable { opacity: .5; }

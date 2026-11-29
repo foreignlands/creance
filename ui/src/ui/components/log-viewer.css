@@ -1,0 +1,10 @@
+/* LogViewer — mono 12px，时间戳对齐，错误行用 --bad。 */
+.c-log-viewer {
+  font-family: var(--font-mono); font-size: var(--text-xs); line-height: 18px;
+  color: var(--text-2); padding: var(--sp-2) var(--sp-3);
+  overflow-y: auto; height: 100%;
+}
+.c-log-viewer__line { display: flex; gap: var(--sp-2); white-space: nowrap; }
+.c-log-viewer__ts { color: var(--text-3); flex: none; font-variant-numeric: tabular-nums; }
+.c-log-viewer__line--error { color: var(--bad); }
+.c-log-viewer__empty { color: var(--text-3); padding: var(--sp-4); text-align: center; }

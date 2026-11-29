@@ -1,0 +1,18 @@
+/* 基础 reset + 全局滚动条主题化（DESIGN-SPEC §4：8px 浮层式）。 */
+*, *::before, *::after { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; height: 100%; }
+body {
+  font-family: var(--font-ui); font-size: var(--text-base); line-height: var(--text-base-lh);
+  color: var(--text); background: var(--bg-window);
+  -webkit-font-smoothing: antialiased;
+}
+#root { height: 100%; }
+* { scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
+*::-webkit-scrollbar { width: 8px; height: 8px; }
+*::-webkit-scrollbar-track { background: transparent; }
+*::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: var(--radius-full); }
+*::-webkit-scrollbar-thumb:hover { background: var(--text-3); }
+h1,h2,h3,h4,p { margin: 0; }
+button { font-family: inherit; }
+input,select,textarea { font-family: inherit; }
+:focus-visible { outline: none; }

@@ -1,0 +1,28 @@
+/* Button — DESIGN-SPEC §5。变体 primary/secondary/ghost/danger，每屏只有一个 primary。 */
+.c-button {
+  display: inline-flex; align-items: center; justify-content: center; gap: var(--sp-2);
+  height: var(--h-control); padding: 0 var(--sp-3);
+  font: inherit; font-size: var(--text-base); line-height: var(--text-base-lh);
+  font-weight: 500; color: var(--text);
+  background: var(--bg-elevated); border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm); cursor: pointer;
+  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+  white-space: nowrap; user-select: none;
+}
+.c-button:hover { background: var(--bg-hover); }
+.c-button:active { background: var(--bg-active); }
+.c-button:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+.c-button--sm { height: var(--h-control-sm); font-size: var(--text-sm); line-height: var(--text-sm-lh); padding: 0 var(--sp-2); }
+.c-button--lg { height: var(--h-control-lg); padding: 0 var(--sp-5); font-size: var(--text-base); }
+.c-button--primary { background: var(--accent); border-color: transparent; color: var(--on-accent); }
+.c-button--primary:hover { background: var(--accent); filter: brightness(1.12); }
+.c-button--primary:active { filter: brightness(0.94); }
+.c-button--ghost { background: transparent; border-color: transparent; color: var(--text-2); }
+.c-button--ghost:hover { background: var(--bg-hover); color: var(--text); }
+.c-button--danger { background: var(--bad); border-color: transparent; color: var(--on-accent); }
+.c-button--danger:hover { filter: brightness(1.1); }
+.c-button:disabled, .c-button--disabled {
+  opacity: .45; cursor: default; pointer-events: none;
+}
+.c-button--busy { pointer-events: none; }
+.c-button--busy .c-spinner { display: inline-block; }

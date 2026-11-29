@@ -1,0 +1,14 @@
+/* SegmentedControl — 高 32。 */
+.c-segmented {
+  display: inline-flex; padding: 2px; gap: 0;
+  background: var(--bg-active); border-radius: var(--radius-sm);
+}
+.c-segmented__item {
+  height: 28px; padding: 0 var(--sp-3); display: inline-flex; align-items: center;
+  font-size: var(--text-sm); line-height: var(--text-sm-lh); color: var(--text-2);
+  background: transparent; border: none; border-radius: 5px; cursor: pointer;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+  white-space: nowrap;
+}
+.c-segmented__item:hover { color: var(--text); }
+.c-segmented__item--active { background: var(--bg-panel); color: var(--text); font-weight: 500; box-shadow: 0 1px 3px rgba(0,0,0,.18); /* token-ok 微阴影非颜色表意 */ }

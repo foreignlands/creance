@@ -1,0 +1,23 @@
+/* NodeTable — 行高 36，顶部搜索，选中行左侧 2px 强调线。 */
+.c-node-table { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: var(--radius-md); overflow: hidden; background: var(--bg-panel); }
+.c-node-table__search { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-2) var(--sp-3); border-bottom: 1px solid var(--border); color: var(--text-3); }
+.c-node-table__search input { flex: 1; border: none; background: transparent; color: var(--text); font-size: var(--text-sm); height: 24px; }
+.c-node-table__search input:focus { outline: none; }
+.c-node-table__search input::placeholder { color: var(--text-3); }
+.c-node-table__head, .c-node-table__row {
+  display: grid; grid-template-columns: 1fr 64px 72px 96px 88px;
+  align-items: center; gap: var(--sp-3); padding: 0 var(--sp-3);
+}
+.c-node-table__head { height: 32px; font-size: var(--text-xs); line-height: var(--text-xs-lh); color: var(--text-3); border-bottom: 1px solid var(--border); font-weight: 500; }
+.c-node-table__row {
+  height: var(--h-row); font-size: var(--text-sm); line-height: var(--text-sm-lh);
+  cursor: pointer; position: relative; border-bottom: 1px solid var(--border);
+  transition: background var(--dur-fast) var(--ease);
+}
+.c-node-table__row:last-child { border-bottom: none; }
+.c-node-table__row:hover { background: var(--bg-hover); }
+.c-node-table__row--selected { background: var(--bg-selected); }
+.c-node-table__row--selected::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 2px; background: var(--accent); }
+.c-node-table__name { color: var(--text); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.c-node-table__state { display: inline-flex; align-items: center; gap: var(--sp-1); font-size: var(--text-xs); color: var(--text-2); }
+.c-node-table__state--current { color: var(--ok); }

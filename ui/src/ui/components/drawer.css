@@ -1,0 +1,10 @@
+/* 底部抽屉标题行。 */
+.c-drawer__header {
+  display: flex; align-items: center; gap: var(--sp-3);
+  height: var(--h-drawer-collapsed); padding: 0 var(--sp-3); flex: none;
+  cursor: pointer; user-select: none;
+  font-size: var(--text-xs); line-height: var(--text-xs-lh); color: var(--text-2);
+}
+.c-drawer__header:hover { background: var(--bg-hover); }
+.c-drawer__body { flex: 1; overflow-y: auto; border-top: 1px solid var(--border); }
+.c-drawer__count { font-variant-numeric: tabular-nums; }

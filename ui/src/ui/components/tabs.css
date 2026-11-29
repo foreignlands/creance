@@ -1,0 +1,33 @@
+/* TabBar/Tab — 激活页签底色同工作区，顶部 2px 强调线；溢出横向滚动。 */
+.c-tabbar {
+  display: flex; align-items: flex-end; height: var(--h-tabs);
+  background: var(--bg-bar); border-bottom: 1px solid var(--border);
+  padding: 0 var(--sp-2); gap: 2px; overflow-x: auto; overflow-y: hidden;
+}
+.c-tab {
+  position: relative; display: flex; align-items: center; gap: var(--sp-2);
+  height: 32px; padding: 0 var(--sp-3); max-width: 200px; min-width: 0;
+  font-size: var(--text-sm); line-height: var(--text-sm-lh); color: var(--text-2);
+  background: transparent; border: none; cursor: pointer;
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+  white-space: nowrap; flex: none;
+}
+.c-tab:hover { background: var(--bg-hover); color: var(--text); }
+.c-tab--active { background: var(--bg-panel); color: var(--text); }
+.c-tab--active::before {
+  content: ''; position: absolute; top: 0; left: 0; right: 0; height: 2px;
+  background: var(--accent);
+}
+.c-tab__label { overflow: hidden; text-overflow: ellipsis; }
+.c-tab__close {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 18px; height: 18px; padding: 0; border: none; border-radius: var(--radius-sm);
+  background: transparent; color: var(--text-3); cursor: pointer; flex: none;
+}
+.c-tab__close:hover { background: var(--bg-active); color: var(--text); }
+.c-tab__dot {
+  width: 6px; height: 6px; border-radius: var(--radius-full);
+  background: var(--accent-text); flex: none;
+}
+.c-tab--closing { opacity: .4; }

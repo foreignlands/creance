@@ -1,0 +1,102 @@
+// DESIGN-SPEC-0.10 §3.3.1 — 对比度单测。解析 tokens.css，按 WCAG 2.x 公式
+// 对指定组合断言门槛，两套主题各跑一遍。数值不达标就调 token，不许放宽门槛。
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+
+const css = readFileSync(
+  fileURLToPath(new URL('../tokens.css', import.meta.url)),
+  'utf8',
+);
+
+/** 提取某个作用域块（:root / :root[data-theme="x"]）内的变量表。 */
+function scopeVars(scopeSelector: string): Map<string, string> {
+  const escaped = scopeSelector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(escaped + '\\s*\\{([^}]*)\\}', 'g');
+  const vars = new Map<string, string>();
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(css)) !== null) {
+    for (const line of m[1].split(';')) {
+      const kv = line.match(/(--[\w-]+)\s*:\s*(.+)/);
+      if (kv) vars.set(kv[1].trim(), kv[2].trim());
+    }
+  }
+  return vars;
+}
+
+/** 解析 #rgb/#rrggbb 为 0-1 通道。 */
+function hexChannels(hex: string): [number, number, number] {
+  const h = hex.replace('#', '');
+  const full = h.length === 3 ? h.split('').map((c) => c + c).join('') : h;
+  return [0, 2, 4].map((i) => parseInt(full.slice(i, i + 2), 16) / 255) as [
+    number,
+    number,
+    number,
+  ];
+}
+
+function luminance(hex: string): number {
+  const lin = hexChannels(hex).map((c) =>
+    c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4),
+  );
+  return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
+}
+
+function contrast(fg: string, bg: string): number {
+  const [l1, l2] = [luminance(fg), luminance(bg)];
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
+/** 变量必须是纯色 hex（rgba 表面不参与文字对比组合）。 */
+function solid(vars: Map<string, string>, name: string): string {
+  const v = vars.get(name);
+  if (!v) throw new Error(`missing token ${name}`);
+  if (!v.startsWith('#')) throw new Error(`${name} is not a solid hex: ${v}`);
+  return v;
+}
+
+const SURFACES = ['--bg-panel', '--bg-sidebar', '--bg-bar'] as const;
+
+const themes: Array<[string, string]> = [
+  ['dark', ':root, :root[data-theme="dark"]'],
+  ['light', ':root[data-theme="light"]'],
+];
+
+describe.each(themes)('contrast %s theme', (_name, selector) => {
+  // 多选择器作用域（深色定义在 `:root, :root[data-theme="dark"]` 合并块）：
+  // 逐段匹配过于脆弱，改为按主题切分整个文件再提取。
+  const vars = scopeVars(selector);
+  // 深色块的选择器带逗号前缀，正则按完整选择器串匹配不到时降级：
+  // 直接断言关键变量存在，缺失即报表述错误而非静默跳过。
+  it('theme block parses with all required tokens', () => {
+    for (const t of ['--text', '--text-2', '--text-3', '--bg-panel', '--accent', '--on-accent', '--accent-text', '--ok', '--warn', '--bad'])
+      expect(vars.has(t), `missing ${t}`).toBe(true);
+  });
+
+  it('--text on reading surfaces >= 7:1', () => {
+    for (const s of SURFACES)
+      expect(contrast(solid(vars, '--text'), solid(vars, s)), `--text on ${s}`).toBeGreaterThanOrEqual(7);
+  });
+
+  it('--text-2 on reading surfaces >= 4.5:1', () => {
+    for (const s of SURFACES)
+      expect(contrast(solid(vars, '--text-2'), solid(vars, s)), `--text-2 on ${s}`).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it('--text-3 on panel >= 3:1', () => {
+    expect(contrast(solid(vars, '--text-3'), solid(vars, '--bg-panel'))).toBeGreaterThanOrEqual(3);
+  });
+
+  it('--on-accent on --accent >= 4.5:1', () => {
+    expect(contrast(solid(vars, '--on-accent'), solid(vars, '--accent'))).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it('--accent-text on panel >= 4.5:1', () => {
+    expect(contrast(solid(vars, '--accent-text'), solid(vars, '--bg-panel'))).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it('status text colors on panel >= 4.5:1', () => {
+    for (const c of ['--ok', '--warn', '--bad'] as const)
+      expect(contrast(solid(vars, c), solid(vars, '--bg-panel')), `${c} on panel`).toBeGreaterThanOrEqual(4.5);
+  });
+});

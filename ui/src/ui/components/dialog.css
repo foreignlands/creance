@@ -1,0 +1,14 @@
+/* Dialog — 焦点锁定，Esc 关闭；破坏性操作主按钮用 danger 写明后果。 */
+.c-dialog-scrim {
+  position: fixed; inset: 0; background: var(--scrim);
+  display: flex; align-items: center; justify-content: center; z-index: 50;
+}
+.c-dialog {
+  width: 400px; max-width: calc(100vw - 64px);
+  background: var(--bg-elevated); border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-modal); padding: var(--sp-6);
+  display: flex; flex-direction: column; gap: var(--sp-3);
+}
+.c-dialog__title { font-size: var(--text-lg); line-height: var(--text-lg-lh); font-weight: 600; color: var(--text); }
+.c-dialog__body { font-size: var(--text-base); line-height: var(--text-base-lh); color: var(--text-2); }
+.c-dialog__actions { display: flex; justify-content: flex-end; gap: var(--sp-2); margin-top: var(--sp-2); }

@@ -1,0 +1,19 @@
+/* EnvListItem — 名称 14/500，第二行盾牌点加地区，右侧资源小字。 */
+.c-env-item {
+  display: flex; align-items: center; gap: var(--sp-2); width: 100%;
+  padding: var(--sp-2) var(--sp-3); background: transparent; border: none;
+  cursor: pointer; text-align: left;
+  transition: background var(--dur-fast) var(--ease);
+}
+.c-env-item:hover { background: var(--bg-hover); }
+.c-env-item--selected { background: var(--bg-selected); }
+.c-env-item:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+.c-env-item__main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.c-env-item__name { font-size: var(--text-base); line-height: var(--text-base-lh); font-weight: 500; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.c-env-item__sub { display: flex; align-items: center; gap: var(--sp-1); font-size: var(--text-xs); line-height: var(--text-xs-lh); color: var(--text-2); }
+.c-env-item__dot { width: 6px; height: 6px; border-radius: var(--radius-full); flex: none; }
+.c-env-item__dot--ok { background: var(--ok-dot); }
+.c-env-item__dot--off { background: var(--text-3); }
+.c-env-item__dot--warn { background: var(--warn-dot); }
+.c-env-item__dot--bad { background: var(--bad-dot); }
+.c-env-item__meta { font-size: var(--text-xs); line-height: var(--text-xs-lh); color: var(--text-3); font-variant-numeric: tabular-nums; flex: none; }

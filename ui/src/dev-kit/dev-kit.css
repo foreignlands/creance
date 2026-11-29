@@ -1,0 +1,25 @@
+/* dev-kit 陈列页自身的排版（不属于产品 UI）。 */
+.kit-page {
+  background: var(--bg-window); color: var(--text);
+  min-height: 100vh; padding: var(--sp-6);
+  font-family: var(--font-ui);
+}
+.kit-theme-label {
+  font-size: var(--text-lg); font-weight: 600; margin-bottom: var(--sp-5);
+  color: var(--text);
+}
+.kit-section { margin-bottom: var(--sp-8); }
+.kit-heading {
+  font-size: var(--text-base); font-weight: 600; color: var(--text-2);
+  margin-bottom: var(--sp-3); padding-bottom: var(--sp-2);
+  border-bottom: 1px solid var(--border);
+}
+.kit-body { display: flex; flex-direction: column; gap: var(--sp-4); }
+.kit-row { display: flex; gap: var(--sp-4); align-items: flex-start; }
+.kit-label {
+  width: 140px; flex: none; font-size: var(--text-xs); color: var(--text-3);
+  padding-top: 8px; font-family: var(--font-mono);
+}
+.kit-cells { display: flex; gap: var(--sp-3); flex-wrap: wrap; align-items: center; }
+.c-spin { animation: c-rotate 1s linear infinite; }
+@keyframes c-rotate { to { transform: rotate(360deg); } }

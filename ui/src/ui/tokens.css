@@ -1,0 +1,111 @@
+/* creance design tokens — DESIGN-SPEC-0.10 §3 的落库形态。
+   组件只许引用变量；token 之外的颜色字面量由扫描单测拦截。 */
+
+/* ---- 排版（主题无关） ---- */
+:root {
+  --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC",
+             "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
+  --font-mono: "SF Mono", ui-monospace, Menlo, "Cascadia Code", monospace;
+
+  --text-xs: 12px;   --text-xs-lh: 18px;
+  --text-sm: 13px;   --text-sm-lh: 20px;
+  --text-base: 14px; --text-base-lh: 22px;
+  --text-lg: 16px;   --text-lg-lh: 24px;
+  --text-xl: 20px;   --text-xl-lh: 28px;
+  --text-2xl: 28px;  --text-2xl-lh: 36px;
+
+  --sp-1: 4px;  --sp-2: 8px;  --sp-3: 12px; --sp-4: 16px;
+  --sp-5: 20px; --sp-6: 24px; --sp-8: 32px; --sp-10: 40px;
+
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-full: 999px;
+
+  --dur-fast: 110ms;
+  --dur-med: 180ms;
+  --dur-slow: 240ms;
+  --ease: ease-out;
+
+  /* 控件高度 */
+  --h-control-sm: 28px;
+  --h-control: 32px;
+  --h-row: 36px;
+  --h-control-lg: 40px;
+
+  /* 壳几何 */
+  --w-activity: 48px;
+  --w-sidebar: 240px;
+  --h-tabs: 40px;
+  --h-statusbar: 30px;
+  --h-drawer: 280px;
+  --h-drawer-collapsed: 36px;
+}
+
+/* ---- 深色（默认） ---- */
+:root, :root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-window:   #131316;
+  --bg-bar:      #18181b;
+  --bg-sidebar:  #1b1b1f;
+  --bg-panel:    #1e1e22;
+  --bg-elevated: #26262b;
+  --bg-hover:    rgba(255,255,255,.06);
+  --bg-active:   rgba(255,255,255,.10);
+  --bg-selected: rgba(76,141,255,.16);
+  --border:        rgba(255,255,255,.08);
+  --border-strong: rgba(255,255,255,.16);
+  --text:   #f2f2f4;
+  --text-2: #a9a9b2;
+  --text-3: #85858f;
+  --accent:      #1a6fe0;
+  --accent-text: #7bb2ff;
+  --on-accent:   #ffffff;
+  --ok:   #32d583;  --warn: #ffb224;  --bad: #ff5d5d;
+  --ok-dot:   #32d583;  --warn-dot: #ffb224;  --bad-dot: #ff5d5d;
+  --ok-bg:   rgba(50,213,131,.13);  --ok-border:   rgba(50,213,131,.42);
+  --warn-bg: rgba(255,178,36,.13);  --warn-border: rgba(255,178,36,.42);
+  --bad-bg:  rgba(255,93,93,.13);   --bad-border:  rgba(255,93,93,.42);
+  --focus-ring: 0 0 0 2px rgba(76,141,255,.55);
+  --shadow-pop:   0 8px 24px rgba(0,0,0,.45), 0 0 0 1px rgba(255,255,255,.06);
+  --shadow-modal: 0 24px 64px rgba(0,0,0,.60);
+  --scrim: rgba(0,0,0,.55);
+}
+
+/* ---- 浅色 ---- */
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg-window:   #ececf0;
+  --bg-bar:      #f4f4f7;
+  --bg-sidebar:  #f0f0f4;
+  --bg-panel:    #ffffff;
+  --bg-elevated: #ffffff;
+  --bg-hover:    rgba(0,0,0,.05);
+  --bg-active:   rgba(0,0,0,.08);
+  --bg-selected: rgba(0,113,227,.10);
+  --border:        rgba(0,0,0,.09);
+  --border-strong: rgba(0,0,0,.18);
+  --text:   #1d1d1f;
+  --text-2: #55555c;
+  --text-3: #82828a;
+  --accent:      #0071e3;
+  --accent-text: #0064ca;
+  --on-accent:   #ffffff;
+  --ok:   #1a7f35;  --warn: #b25000;  --bad: #d70015;
+  --ok-dot:   #34c759;  --warn-dot: #ff9500;  --bad-dot: #ff3b30;
+  --ok-bg:   rgba(26,127,53,.10);   --ok-border:   rgba(26,127,53,.40);
+  --warn-bg: rgba(178,80,0,.10);    --warn-border: rgba(178,80,0,.40);
+  --bad-bg:  rgba(215,0,21,.08);    --bad-border:  rgba(215,0,21,.38);
+  --focus-ring: 0 0 0 3px rgba(0,113,227,.28);
+  --shadow-pop:   0 6px 20px rgba(0,0,0,.12), 0 0 0 1px rgba(0,0,0,.06);
+  --shadow-modal: 0 24px 64px rgba(0,0,0,.22);
+  --scrim: rgba(0,0,0,.35);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-fast: 0ms;
+    --dur-med: 0ms;
+    --dur-slow: 0ms;
+  }
+}

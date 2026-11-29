@@ -13,6 +13,9 @@ export default defineConfig({
       input: {
         main: 'index.html',
         next: 'next.html',
+        // dev-kit 是开发期组件陈列（DESIGN-SPEC §8 D2）——只在显式
+        // BUILD_DEVKIT=1 时进产物，生产 dist 不带它（spec：仅开发模式可达）。
+        ...(process.env.BUILD_DEVKIT === '1' ? { 'dev-kit': 'dev-kit.html', 'design-mock': 'design-mock.html' } : {}),
       },
     },
   },

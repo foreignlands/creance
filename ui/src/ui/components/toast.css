@@ -1,0 +1,15 @@
+/* Toast — 右下角状态栏上方，4 秒消失，可带一个动作。 */
+.c-toast {
+  display: flex; align-items: center; gap: var(--sp-2);
+  min-width: 240px; max-width: 380px; padding: var(--sp-2) var(--sp-3);
+  background: var(--bg-elevated); border-radius: var(--radius-md);
+  box-shadow: var(--shadow-pop);
+  font-size: var(--text-sm); line-height: var(--text-sm-lh); color: var(--text);
+}
+.c-toast__icon { flex: none; display: flex; }
+.c-toast--ok .c-toast__icon { color: var(--ok); }
+.c-toast--warn .c-toast__icon { color: var(--warn); }
+.c-toast--bad .c-toast__icon { color: var(--bad); }
+.c-toast--info .c-toast__icon { color: var(--accent-text); }
+.c-toast__text { flex: 1; }
+.c-toast__action { color: var(--accent-text); font-weight: 500; background: none; border: none; cursor: pointer; font: inherit; font-weight: 500; padding: 0; }

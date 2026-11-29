@@ -1,0 +1,9 @@
+/* EmptyState — 居中：图标 24、标题 16/500、一句说明、一个主按钮。 */
+.c-empty {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: var(--sp-2); padding: var(--sp-8); text-align: center; height: 100%;
+}
+.c-empty__icon { color: var(--text-3); margin-bottom: var(--sp-1); }
+.c-empty__title { font-size: var(--text-lg); line-height: var(--text-lg-lh); font-weight: 500; color: var(--text); }
+.c-empty__desc { font-size: var(--text-base); line-height: var(--text-base-lh); color: var(--text-2); max-width: 340px; }
+.c-empty__actions { display: flex; gap: var(--sp-2); margin-top: var(--sp-3); }

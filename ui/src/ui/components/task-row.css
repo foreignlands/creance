@@ -1,0 +1,17 @@
+/* TaskRow — 抽屉里的长操作：名称、阶段步进器、已用时、最近一行日志、取消。不做假进度条。 */
+.c-task-row {
+  display: flex; align-items: center; gap: var(--sp-3);
+  height: 40px; padding: 0 var(--sp-3);
+  border-bottom: 1px solid var(--border);
+  font-size: var(--text-sm); line-height: var(--text-sm-lh);
+}
+.c-task-row__name { font-weight: 500; color: var(--text); flex: none; }
+.c-task-row__steps { display: flex; align-items: center; gap: var(--sp-1); flex: none; }
+.c-task-row__step { width: 16px; height: 3px; border-radius: var(--radius-full); background: var(--bg-active); }
+.c-task-row__step--done { background: var(--ok); }
+.c-task-row__step--current { background: var(--accent-text); }
+.c-task-row__elapsed { color: var(--text-2); font-size: var(--text-xs); font-variant-numeric: tabular-nums; flex: none; }
+.c-task-row__log { flex: 1; min-width: 0; font-family: var(--font-mono); font-size: var(--text-xs); color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.c-task-row--done .c-task-row__name { color: var(--ok); }
+.c-task-row--failed .c-task-row__name { color: var(--bad); }
+.c-task-row--cancelled { opacity: .55; }

@@ -1,0 +1,9 @@
+/* 侧栏内部结构：分组头 + 列表。 */
+.c-sidebar__section { display: flex; flex-direction: column; padding: var(--sp-2) 0; }
+.c-sidebar__heading {
+  padding: 0 var(--sp-3); height: 24px; display: flex; align-items: center;
+  font-size: var(--text-xs); line-height: var(--text-xs-lh); font-weight: 500;
+  color: var(--text-3);
+}
+.c-sidebar__scroll { flex: 1; overflow-y: auto; }
+.c-sidebar__footer { border-top: 1px solid var(--border); padding: var(--sp-2); }

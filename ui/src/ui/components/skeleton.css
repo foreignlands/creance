@@ -1,0 +1,12 @@
+/* Skeleton — 形状对应真实内容，不引起版面跳动。 */
+.c-skeleton {
+  background: var(--bg-active); border-radius: var(--radius-sm);
+  animation: c-skeleton-pulse 1.6s var(--ease) infinite;
+}
+@keyframes c-skeleton-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: .45; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .c-skeleton { animation: none; opacity: .7; }
+}

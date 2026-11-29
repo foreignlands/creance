@@ -1,0 +1,24 @@
+/* Popover/Menu/Tooltip — 深色主题用 --bg-elevated 加 --shadow-pop；tooltip 延迟 400ms（行为层，样式只做表面）。 */
+.c-popover {
+  background: var(--bg-elevated); border-radius: var(--radius-md);
+  box-shadow: var(--shadow-pop); padding: var(--sp-2);
+  min-width: 180px; z-index: 30;
+}
+.c-menu { display: flex; flex-direction: column; }
+.c-menu__item {
+  display: flex; align-items: center; gap: var(--sp-2);
+  height: 28px; padding: 0 var(--sp-2); width: 100%;
+  font-size: var(--text-sm); line-height: var(--text-sm-lh); color: var(--text);
+  background: transparent; border: none; border-radius: var(--radius-sm);
+  cursor: pointer; text-align: left;
+}
+.c-menu__item:hover { background: var(--bg-hover); }
+.c-menu__item--danger { color: var(--bad); }
+.c-menu__sep { height: 1px; background: var(--border); margin: var(--sp-1) 0; }
+.c-tooltip {
+  padding: var(--sp-1) var(--sp-2);
+  background: var(--bg-elevated); border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-pop);
+  font-size: var(--text-xs); line-height: var(--text-xs-lh); color: var(--text);
+  max-width: 260px; z-index: 40;
+}

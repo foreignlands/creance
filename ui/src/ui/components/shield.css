@@ -1,0 +1,15 @@
+/* Shield 盾牌 — 图标加文字，永远可点。三态：就绪/提醒/故障。 */
+.c-shield {
+  display: inline-flex; align-items: center; gap: var(--sp-1);
+  height: 22px; padding: 0 var(--sp-2);
+  font-size: var(--text-xs); line-height: var(--text-xs-lh); font-weight: 500;
+  background: transparent; border: none; border-radius: var(--radius-sm);
+  cursor: pointer; color: var(--text);
+  transition: background var(--dur-fast) var(--ease);
+}
+.c-shield:hover { background: var(--bg-hover); }
+.c-shield:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+.c-shield--ok { color: var(--ok); }
+.c-shield--warn { color: var(--warn); }
+.c-shield--bad { color: var(--bad); }
+.c-shield--off { color: var(--text-3); }
