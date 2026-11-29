@@ -264,7 +264,9 @@ async function openDesk(a) {
     const r = await j('/api/desktop/open', {});
     $('desk-card').style.display = '';
     $('desk-title').textContent = (a ? a.name : '桌面') + ' · guest 桌面';
-    $('desk-frame').src = `http://127.0.0.1:${r.port}/vnc.html?autoconnect=true&resize=scale`;
+    // noVNC 宿主内嵌（STRICT-REVIEW §5.3）：同源 desktop.html，
+    // 令牌经 meta 注入，WS 桥接由 serve 完成——不再有转发端口。
+    $('desk-frame').src = 'desktop.html';
     log('桌面通道已开——' + (a ? a.name + ' 在桌面中' : ''));
     $('desk-card').scrollIntoView({behavior:'smooth'});
     // desktop/web 类 agent：通道开了之后在 X 会话里启动应用

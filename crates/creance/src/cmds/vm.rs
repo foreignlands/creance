@@ -389,15 +389,18 @@ pub(crate) fn cmd_up() -> i32 {
 pub(crate) fn cmd_oauth() -> i32 {
     let profile = profile();
     let instance = instance();
-    // The channel is an ssh -L forward into the guest's loopback noVNC
+    // The channel is an ssh -L forward into the guest's loopback Xvnc
     // plus the ephemeral display stack `creance-oauth` runs. Everything
     // tears down when this command exits — nothing outlives the session.
+    // STRICT-REVIEW §5.3: websockify/noVNC web 面已移除——CLI 路径用裸
+    // RFB 转发，配原生 VNC 客户端（macOS: open vnc://…）；浏览器内嵌
+    // 桌面走 serve 的 Rust WS 桥。
     let target = match creance_vm::vm::ssh_target(&profile, &instance) {
         Ok(t) => t,
         Err(e) => return fail(e),
     };
-    // Guest side is fixed 127.0.0.1:6080; the HOST side takes any free
-    // loopback port — a fixed one collides with unrelated listeners.
+    // Guest side is fixed 127.0.0.1:5900 (Xvnc RFB); the HOST side takes
+    // any free loopback port — a fixed one collides with unrelated listeners.
     let local_port = match std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)) {
         Ok(l) => l.local_addr().map(|a| a.port()).unwrap_or(0),
         Err(e) => return fail(format!("cannot allocate a local port: {e}")),
@@ -411,7 +414,7 @@ pub(crate) fn cmd_oauth() -> i32 {
         .arg("ExitOnForwardFailure=yes")
         .arg("-N")
         .arg("-L")
-        .arg(format!("127.0.0.1:{local_port}:127.0.0.1:6080"))
+        .arg(format!("127.0.0.1:{local_port}:127.0.0.1:5900"))
         .arg("127.0.0.1")
         .stdin(std::process::Stdio::null())
         .spawn()
@@ -431,8 +434,10 @@ pub(crate) fn cmd_oauth() -> i32 {
         let _ = child.kill();
         return fail(e);
     }
-    println!("OAuth 通道已开：在宿主浏览器打开 http://127.0.0.1:{local_port}/vnc.html");
-    println!("完成验证后回车，通道即销毁（X 桌面、浏览器、noVNC 全部回收）");
+    println!(
+        "OAuth 通道已开：用 VNC 客户端连接 vnc://127.0.0.1:{local_port}（macOS 可直接 open vnc://127.0.0.1:{local_port}）；浏览器内嵌桌面请用 creance serve 的工作台"
+    );
+    println!("完成验证后回车，通道即销毁（X 桌面、浏览器全部回收）");
     let mut line = String::new();
     let _ = std::io::stdin().read_line(&mut line);
     let _ =

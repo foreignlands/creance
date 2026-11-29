@@ -112,12 +112,11 @@ case "${{1:-start}}" in
       /usr/local/bin/creance-browser --no-sandbox --lang="$SESSION_LANGUAGE" \
       --load-extension=/usr/local/share/creance-fp \
       --start-maximized about:blank >>"$TL" 2>&1 &
-    setsid websockify --web=/usr/share/novnc 127.0.0.1:6080 127.0.0.1:5900 >>"$TL" 2>&1 &
-    sleep 1
-    echo 'oauth channel up on 127.0.0.1:6080'
+    # STRICT-REVIEW §5.3 第二层：guest 不再有 websockify/Python 串流面——
+    # Xvnc:5900 由宿主 Rust 桥经 ssh -W 直抵，noVNC 资产宿主内嵌。
+    echo 'oauth channel up (Xvnc :99 rfb 5900, host-bridged)'
     ;;
   stop)
-    pkill -f 'websockify' 2>/dev/null
     pkill -f 'creance-chrome' 2>/dev/null
     pkill -f 'openbox' 2>/dev/null
     pkill -f 'Xvnc :99' 2>/dev/null
@@ -387,8 +386,8 @@ timeout "$TOOLCHAIN_BUDGET" sh -c '
       && ln -sf /usr/local/lib/creance-chrome/chrome /usr/local/bin/creance-browser 2>> /var/log/creance-toolchain.log \
       || rm -rf "/tmp/chrome-$CREANCE_CFT_DIR" /tmp/creance-chrome.zip
     apt-get install '"$APT_OPTS"' -y -qq libnss3 libnspr4 libasound2t64 libatk-bridge2.0-0 libatk1.0-0 libcups2 libdrm2 libgbm1 libgtk-3-0 libxcomposite1 libxdamage1 libxkbcommon0 libxrandr2 libxfixes3 libpango-1.0-0 libcairo2 xdg-utils fonts-liberation >> /var/log/creance-toolchain.log 2>&1 || true
-    apt-get install '"$APT_OPTS"' -y -qq tigervnc-standalone-server novnc websockify openbox >> /var/log/creance-toolchain.log 2>&1 || true
-    echo "chrome install rc=$? browser=$(command -v creance-browser || echo missing) vnc=$(command -v Xvnc || echo missing) novnc=$(command -v websockify || echo missing)" >> /var/log/creance-toolchain.log
+    apt-get install '"$APT_OPTS"' -y -qq tigervnc-standalone-server openbox >> /var/log/creance-toolchain.log 2>&1 || true
+    echo "chrome install rc=$? browser=$(command -v creance-browser || echo missing) vnc=$(command -v Xvnc || echo missing)" >> /var/log/creance-toolchain.log
   fi
   apt-get install '"$APT_OPTS"' -y -qq git socat xz-utils >> /var/log/creance-toolchain.log 2>&1 || true
   echo "toolchain end node=$(/usr/local/bin/node -v 2>/dev/null || command -v node || echo missing) claude=$(command -v claude || echo missing)" >> /var/log/creance-toolchain.log

@@ -158,6 +158,42 @@ fn handle(mut stream: std::net::TcpStream, ctx: ServeCtx) {
     // WebSocket 终端通道：升级握手在 route 之前接管连接。
     // 浏览器 WebSocket() 不能设自定义头——参数全走 query：
     // /api/term?agent=<id>&cols=<n>&rows=<n>
+    // 桌面串流桥（STRICT-REVIEW §5.3 第二层）：浏览器 WS ↔ Rust 桥 ↔
+    // ssh -W 标准输入输出隧道 ↔ guest Xvnc:5900。guest 不再有 websockify/
+    // Python 面；宿主也不再起 ssh -L 监听端口。与 term 同一门禁。
+    if path.starts_with("/api/desktop-ws") && method == "GET" {
+        let qs0 = path.split_once('?').map(|(_, q)| q).unwrap_or("");
+        let ws_token = qs0
+            .split('&')
+            .find_map(|p| {
+                p.split_once('=')
+                    .filter(|(k, _)| *k == "token")
+                    .map(|(_, v)| v.to_owned())
+            })
+            .unwrap_or_default();
+        if ws_token != ctx.token {
+            return;
+        }
+        let foreign = fields.iter().any(|(k, v)| {
+            k.eq_ignore_ascii_case("origin") && !v.is_empty() && {
+                let host = fields
+                    .iter()
+                    .find(|(hk, _)| hk.eq_ignore_ascii_case("host"))
+                    .map(|(_, hv)| hv.as_str())
+                    .unwrap_or_default();
+                !origin_host_consistent(v, host)
+            }
+        });
+        if foreign {
+            return;
+        }
+        if let Some(key) = crate::term::handshake_key(&fields)
+            && let Some(raw) = ws_clone
+        {
+            let _ = crate::desktop::run_bridge(raw, &key, &ctx.profile);
+        }
+        return;
+    }
     if path.starts_with("/api/term") && method == "GET" {
         // WebSocket 升级与 POST 同门禁。浏览器 WebSocket() 不能设自定义头，
         // 令牌走 query——与 agent/cols/rows 参数同一通道；loopback 服务不记
@@ -263,51 +299,13 @@ fn guest_exec(ctx: &ServeCtx, script: &str) -> Result<std::process::Output, Stri
 /// noVNC + creance-oauth 的 Xvnc/openbox 栈。open 幂等（已开则复用
 /// 端口）；close 杀转发+guest stop；serve 退出即子进程孤死（ssh 本身
 /// 随父退出，无清理债务）。
-static DESKTOP: std::sync::Mutex<Option<(u16, std::process::Child)>> = std::sync::Mutex::new(None);
-
-fn desktop_port() -> Option<u16> {
-    DESKTOP.lock().ok()?.as_ref().map(|(p, _)| *p)
-}
+// 桌面栈打开标记（STRICT-REVIEW §5.3 第二层后不再持有 ssh -L 子进程——
+// 桥接按需建立）。标记语义是"本会话 open 过且未 close"；guest 死亡造成
+// 的漂移由桥接失败自然呈现，status 不作健康断言。
+static DESKTOP_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn desktop_open(ctx: &ServeCtx) -> Result<u16, String> {
-    // 已开且转发进程活着→直接复用
-    if let Ok(mut guard) = DESKTOP.lock()
-        && let Some((port, child)) = guard.as_mut()
-    {
-        // try_wait 顺带收割僵尸——活着则复用，死了则清空重开
-        match child.try_wait() {
-            Ok(None) => return Ok(*port),
-            _ => {
-                *guard = None;
-            }
-        }
-    }
     let instance = running_instance(&ctx.profile)?;
-    let target = creance_vm::vm::ssh_target(&ctx.profile, &instance)?;
-    let local_port = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
-        .and_then(|l| l.local_addr())
-        .map_err(|e| format!("无法分配本地端口：{e}"))?
-        .port();
-    let mut fwd = std::process::Command::new("ssh");
-    creance_vm::vm::apply_ssh_options(&mut fwd, &target);
-    let mut child = fwd
-        .arg("-o")
-        .arg("StrictHostKeyChecking=yes")
-        .arg("-o")
-        .arg("ExitOnForwardFailure=yes")
-        .arg("-N")
-        .arg("-L")
-        .arg(format!("127.0.0.1:{local_port}:127.0.0.1:6080"))
-        .arg("127.0.0.1")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map_err(|e| format!("ssh 转发失败：{e}"))?;
-    std::thread::sleep(std::time::Duration::from_millis(600));
-    if let Ok(Some(_)) = child.try_wait() {
-        return Err("ssh 转发立即退出——环境在运行吗？".to_owned());
-    }
     // guest 侧 X 栈拉起（幂等——已开直接返回）。
     // 诚实验证（0.8.8 实测）：guest_script 不看远端退出码——脚本缺失
     // 时 stdout 为空也算"成功"。start 后必须 status 验证确实 up，
@@ -324,26 +322,19 @@ fn desktop_open(ctx: &ServeCtx) -> Result<u16, String> {
     )
     .unwrap_or_else(|_| "missing".to_owned());
     if !status.trim().ends_with("up") {
-        let _ = child.kill();
-        let _ = child.wait();
         return Err(
-            "guest 缺少桌面串流资产（creance-oauth/Xvnc/noVNC）——该环境是旧版 provision，请重建环境（creance up 全新实例）后重试"
+            "guest 缺少桌面串流资产（creance-oauth/Xvnc）——该环境是旧版 provision，请重建环境（creance up 全新实例）后重试"
                 .to_owned(),
         );
     }
-    if let Ok(mut guard) = DESKTOP.lock() {
-        *guard = Some((local_port, child));
-    }
-    Ok(local_port)
+    DESKTOP_OPEN.store(true, std::sync::atomic::Ordering::Relaxed);
+    // 返回伪端口 0：不再有 ssh -L 监听端口——桌面经 /api/desktop-ws 桥接，
+    // 调用方只需要知道"栈已 up"。返回值保持数字形态兼容现有调用点。
+    Ok(0)
 }
 
 fn desktop_close(ctx: &ServeCtx) {
-    if let Ok(mut guard) = DESKTOP.lock()
-        && let Some((_, mut child)) = guard.take()
-    {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
+    DESKTOP_OPEN.store(false, std::sync::atomic::Ordering::Relaxed);
     if let Ok(instance) = running_instance(&ctx.profile) {
         let _ = creance_vm::vm::guest_script(
             &ctx.profile,
@@ -513,16 +504,13 @@ fn route(ctx: &ServeCtx, method: &str, path: &str, body: &[u8]) -> (u16, &'stati
             desktop_close(ctx);
             (200, json!({"ok": true}))
         }),
-        ("GET", "/api/desktop/status") => {
-            let port = desktop_port();
-            (
-                200,
-                "application/json",
-                json!({"open": port.is_some(), "port": port})
-                    .to_string()
-                    .into_bytes(),
-            )
-        }
+        ("GET", "/api/desktop/status") => (
+            200,
+            "application/json",
+            json!({"open": DESKTOP_OPEN.load(std::sync::atomic::Ordering::Relaxed)})
+                .to_string()
+                .into_bytes(),
+        ),
         ("GET", "/api/agents") => (
             200,
             "application/json",
