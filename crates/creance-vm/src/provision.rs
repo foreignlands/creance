@@ -486,7 +486,11 @@ cat > /usr/local/bin/creance-egress-run <<'EGRESSRUN'
 #!/bin/sh
 # 从 daemon 推送的 wire 材料渲染运行配置并 exec 出口核心。材料缺失
 # = 闸从未开 = 按设计无出口；非零退出交给 Restart=always  retry。
-WIREFILE=/home/{username}/.creance-wire
+# $HOME 而非 /home/<user> 字面量：Lima 的真实家目录带 .guest 后缀
+# （passwd 权威），字面拼法在 Lima 上指向不存在的路径（M-094 实机
+# 抓到：path 单元盯死径、egress 永远 inactive）。systemd 按 passwd
+# 为 User= 服务正确设置 HOME。
+WIREFILE="$HOME/.creance-wire"
 [ -f "$WIREFILE" ] || exit 1
 . "$WIREFILE"
 [ -n "$PORT" ] && [ -n "$AUTH" ] || exit 1
@@ -532,6 +536,17 @@ Unit=creance-egress.service
 [Install]
 WantedBy=multi-user.target
 EGRESSPATH
+# M-094: the watcher unit needs the LITERAL home path, and Lima's real
+# home carries a .guest suffix (/home/<user>.guest — passwd is the
+# authority; a .linux symlink also exists but the bare spelling does
+# not). Resolve once here and rewrite the unit BEFORE daemon-reload so
+# the first activation already watches the right path. QEMU's standard
+# /home/<user> is a no-op replacement. -i.bak is the one in-place form
+# BOTH GNU and BSD sed parse identically (bare -i means backup-suffix
+# to BSD); production guests are GNU, the host-executed stub is not.
+GUEST_HOME=$(getent passwd {username} | cut -d: -f6)
+EGRESSPATH_UNIT=/etc/systemd/system/creance-egress.path
+[ -n "$GUEST_HOME" ] && sed -i.bak "s|/home/{username}|$GUEST_HOME|g" "$EGRESSPATH_UNIT" && rm -f "$EGRESSPATH_UNIT.bak" || true
 systemctl daemon-reload
 systemctl enable --now creance-egress.path >/dev/null
 
@@ -897,8 +912,8 @@ mod tests {
         }
         assert_eq!(
             norm.matches("systemd/").count(),
-            11,
-            "DNS drop-in adds /run+mkdir+cat three systemd/ paths (0.9.4 TUN 接管)—{s}"
+            12,
+            "DNS drop-in adds /run+mkdir+cat three systemd/ paths (0.9.4 TUN 接管); M-094 adds one (EGRESSPATH_UNIT var)—{s}"
         );
         // F-096/F-098: the rules.v4 heredoc is checked STRUCTURALLY AND
         // EXECUTED. Structure: the `cat >` line is exactly the literal
@@ -1250,6 +1265,38 @@ mod tests {
             wire.contains("ConditionPathExists=%h/.creance-wire"),
             "{wire}"
         );
+    }
+
+    #[test]
+    fn egress_paths_resolve_the_real_home_not_a_literal() {
+        // M-094 (live catch on Lima): the real guest home on Lima is
+        // /home/<user>.guest — the bare /home/<user> spelling does not
+        // exist, so a hardcoded watcher path never fires and the egress
+        // core stays inactive forever. QEMU has the standard layout,
+        // which is why the Linux CI chain looked green. Both consumers
+        // must resolve the passwd-authoritative home: the runner via
+        // $HOME (systemd sets it for User= units), the system-level
+        // .path unit via the getent+sed rewrite BEFORE daemon-reload.
+        let s = script();
+        assert!(
+            s.contains("WIREFILE=\"$HOME/.creance-wire\""),
+            "runner must use $HOME, not a literal: {s}"
+        );
+        assert!(
+            !s.contains("WIREFILE=/home/"),
+            "literal home path in the runner: {s}"
+        );
+        assert!(
+            s.contains("sed -i.bak \"s|/home/dev0123abcd|$GUEST_HOME|g\" \"$EGRESSPATH_UNIT\""),
+            "watcher unit must be rewritten to the resolved home: {s}"
+        );
+        // Ordering: the rewrite lands before the reload that first
+        // activates the path unit — after it, boot one watches dead air.
+        let sed = s.find("sed -i.bak \"s|/home/dev0123abcd").unwrap();
+        let reload = s
+            .find("systemctl daemon-reload\nsystemctl enable --now creance-egress.path")
+            .unwrap();
+        assert!(sed < reload, "rewrite must precede activation: {s}");
     }
 
     #[test]
