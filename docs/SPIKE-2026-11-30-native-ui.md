@@ -1,7 +1,7 @@
 # 路线 spike：不用 webview 的原生 Rust 界面
 
 完成日期：2026-11-30。工作分支：`spike/native-ui`；代码：`spike/native-ui/`。
-scratch profile：`/tmp/crsui`；未修改 `crates/`、`app/`、`ui/`、`scripts/`，未推送、未合并。
+scratch profile：实验期间为 `/tmp/crsui`，结束后已按隔离红线删除；未修改 `crates/`、`app/`、`ui/`、`scripts/`，未推送、未合并。
 
 ## 结论
 
