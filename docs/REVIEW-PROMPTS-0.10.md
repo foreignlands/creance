@@ -17,7 +17,8 @@
 
 ## 甲、夜审任务书
 
-> 用法：新开一个 swe-2.1 会话，工作目录指向仓库根。第一条消息发
+> 用法：新开一个 swe-2.1 会话，工作目录指向 `../creance-audit`。那是为夜审
+> 建好的独立 git worktree，分支 `audit/2026-11-29`。第一条消息发
 > `harness/OPERATOR-PROMPT.md` 全文，第二条消息发下面这一段的全文。
 
 今晚是**定向审计**，不是全图扫荡。OPERATOR-PROMPT 的铁律、记录协议、压缩协议
@@ -25,6 +26,8 @@
 
 ### 开工前
 
+0. 所有命令都在 `../creance-audit` 里跑。不要进主工作区 `../creance`，那里有
+   执行者正在改代码，你看到的东西随时在变，也会干扰它。
 1. 声明执行平台。读 `docs/PRODUCT-PROMPT-0.10.md` 的 0.3 节并严格遵守：所有
    `creance` 命令显式带 scratch 的 `CREANCE_CONFIG`，不碰 `~/.creance`，端口
    用非默认值，用完即删。
@@ -116,6 +119,9 @@
 - 结束时写 `harness/state/STATE.md`，并另写一页
   `harness/state/SUMMARY-2026-11-29.md` 给业主：按严重度排序的发现清单，每条
   一句话加复现命令；证实不了的想法单列。
+- 你写的 `harness/tools/`、`harness/findings/`、`harness/state/`，以及对
+  `attack-surfaces.md` 的追加，提交到当前分支 `audit/2026-11-29`，只提交
+  `harness/` 下的文件。不推送。
 
 ### 不做
 

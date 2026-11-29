@@ -15,7 +15,9 @@
 
 ## 隔离
 
-- 新开分支 `spike/native-ui`，从 `main` 的当前提交拉出。
+- 工作目录是一个独立的 git worktree：`../creance-spike`。分支 `spike/native-ui`
+  已经从 `main` 拉出，并在那里检出。所有工作都在那个目录里做。不要进主工作区
+  （`../creance`）做任何 git 操作，那里有别的会话在跑。
 - 代码只放 `spike/native-ui/`，是一个独立的 Cargo workspace，不进主
   workspace。不修改 `crates/`、`app/`、`ui/`、`scripts/`。
 - 可以把 `creance-vm` 作为路径依赖引进来，用它拿 ssh 的目标地址和连接选项。
