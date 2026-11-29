@@ -28,8 +28,8 @@ const XTERM_FIT: &str = include_str!("static/xterm-addon-fit.js");
 /// Serves the workbench on `127.0.0.1:port` until the process is stopped.
 pub fn serve(profile: &str, config_path: &str, port: u16) -> Result<(), String> {
     let listener = TcpListener::bind(("127.0.0.1", port)).map_err(|e| e.to_string())?;
-    eprintln!("creance workbench on http://127.0.0.1:{port} (profile {profile})");
     let port = listener.local_addr().map(|a| a.port()).unwrap_or(port);
+    eprintln!("creance workbench on http://127.0.0.1:{port} (profile {profile})");
     let live = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     for stream in listener.incoming().flatten() {
         // A local process must not be able to thread-flood the workbench.
@@ -45,7 +45,7 @@ pub fn serve(profile: &str, config_path: &str, port: u16) -> Result<(), String> 
             config_path: config_path.to_owned(),
         };
         std::thread::spawn(move || {
-            handle(stream, port, ctx);
+            handle(stream, ctx);
             live.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
         });
     }
@@ -57,7 +57,7 @@ struct ServeCtx {
     config_path: String,
 }
 
-fn handle(mut stream: std::net::TcpStream, port: u16, ctx: ServeCtx) {
+fn handle(mut stream: std::net::TcpStream, ctx: ServeCtx) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
     // WS 终端通道升级时需要原始 TcpStream（read_header_block 之后
@@ -93,13 +93,10 @@ fn handle(mut stream: std::net::TcpStream, port: u16, ctx: ServeCtx) {
     if body_len > 0 && stream.read_exact(&mut body).is_err() {
         return;
     }
-    // Mutations must come from the same origin (the workbench itself) or
-    // from no Origin at all (curl/CLI); a foreign Origin is a CSRF.
-    if method == "POST" && !origin.is_empty() {
-        let allowed = format!("http://127.0.0.1:{port}");
-        if origin != allowed {
-            return reply(&mut stream, 403, "cross-origin mutation refused");
-        }
+    // Mutations must come from a loopback origin (the workbench itself)
+    // or carry no Origin at all (curl/CLI); a remote Origin is a CSRF.
+    if method == "POST" && !origin.is_empty() && !loopback_origin(&origin) {
+        return reply(&mut stream, 403, "cross-origin mutation refused");
     }
     // WebSocket 终端通道：升级握手在 route 之前接管连接。
     // 浏览器 WebSocket() 不能设自定义头——参数全走 query：
@@ -108,11 +105,9 @@ fn handle(mut stream: std::net::TcpStream, port: u16, ctx: ServeCtx) {
         // CSRF：跨站 WebSocket 不受同源策略限制，浏览器会带 Origin——
         // 非本工作台来源的升级请求一律拒。无 Origin=curl/CLI 放行
         // （与 POST 突变同纪律）。
-        let foreign = fields.iter().any(|(k, v)| {
-            k.eq_ignore_ascii_case("origin")
-                && !v.is_empty()
-                && v != &format!("http://127.0.0.1:{port}")
-        });
+        let foreign = fields
+            .iter()
+            .any(|(k, v)| k.eq_ignore_ascii_case("origin") && !v.is_empty() && !loopback_origin(v));
         if foreign {
             return;
         }
@@ -714,6 +709,26 @@ fn nodes_json(ctx: &ServeCtx) -> serde_json::Value {
     )
 }
 
+/// The CSRF invariant that actually matters: the Origin is a LOOPBACK
+/// page. A browser driven cross-origin by a remote site always carries
+/// the remote origin and is refused; loopback content needs no CSRF
+/// defense at all (local code can POST without any Origin). Exact-port
+/// matching used to break legitimate access through loopback-forwarding
+/// proxies whose listen port differs from ours — ssh -L tunnels and
+/// dev-preview forwarders, both real access forms for this UI.
+fn loopback_origin(origin: &str) -> bool {
+    let rest = origin
+        .strip_prefix("http://")
+        .or_else(|| origin.strip_prefix("https://"))
+        .unwrap_or("");
+    if rest.starts_with("[::1]") {
+        return true;
+    }
+    // 127.0.0.1.evil.com must never pass: the host token ends at the
+    // port separator.
+    rest.split(':').next() == Some("127.0.0.1")
+}
+
 fn reason(status: u16) -> &'static str {
     match status {
         200 => "OK",
@@ -762,7 +777,7 @@ mod tests {
         };
         std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
-            handle(stream, port, ctx);
+            handle(stream, ctx);
         });
         let mut c = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
         c.write_all(request.as_bytes()).unwrap();
@@ -840,6 +855,38 @@ mod tests {
             assert!(
                 !WORKBENCH_HTML.contains(&format!("innerHTML = s.{f}")),
                 "status field {f} rendered via innerHTML"
+            );
+        }
+    }
+
+    #[test]
+    fn loopback_origins_pass_and_foreign_origins_are_refused() {
+        // The CSRF invariant is loopback-ness, not exact-port equality:
+        // a loopback proxy/tunnel port (ssh -L, dev preview forwarder)
+        // is legitimate access; a remote origin is always a CSRF.
+        let post = |origin: &str| {
+            roundtrip(&format!(
+                "POST /api/proxy/select HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: {origin}\r\nContent-Length: 2\r\n\r\n{{}}"
+            ))
+        };
+        assert!(
+            post("http://evil.example.com").starts_with("HTTP/1.1 403"),
+            "remote origin must be refused"
+        );
+        assert!(
+            post("http://127.0.0.1.evil.example.com").starts_with("HTTP/1.1 403"),
+            "suffix-lookalike host must be refused"
+        );
+        // Any loopback port passes the origin gate (the request then
+        // fails on its own merits — 409/400, never the CSRF 403).
+        for origin in [
+            "http://127.0.0.1:9999",
+            "http://127.0.0.1",
+            "https://127.0.0.1:8443",
+        ] {
+            assert!(
+                !post(origin).starts_with("HTTP/1.1 403"),
+                "loopback origin {origin} must pass the CSRF gate"
             );
         }
     }
