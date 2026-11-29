@@ -252,9 +252,10 @@ fn handle(mut stream: std::net::TcpStream, ctx: ServeCtx) {
         return;
     }
     let (status, content_type, payload) = route(&ctx, &method, &path, &body);
+    let sec = security_headers(content_type);
     let _ = stream.write_all(
         format!(
-            "HTTP/1.1 {} {}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 {} {}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n{sec}\r\n",
             status,
             reason(status),
             payload.len()
@@ -802,11 +803,27 @@ fn reason(status: u16) -> &'static str {
     }
 }
 
+/// 安全响应头（STRICT-REVIEW §5.3 第三层）。CSP 只对 HTML 载荷下发；
+/// legacy 冻结 UI 依赖内联事件处理（在替换流程上——DESIGN-SPEC §2 的
+/// 反模式清单即其罪状），unsafe-inline 是显式过渡形态，React 工作台
+/// 接管后移除。frame-ancestors 'self'：工作台自身 iframe 内嵌 desktop.html
+/// 是同源框架，跨站框架嵌入（clickjacking）被拒绝。
+fn security_headers(content_type: &str) -> String {
+    let mut out =
+        String::from("X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n");
+    if content_type.starts_with("text/html") {
+        out.push_str(
+            "Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'\r\n",
+        );
+    }
+    out
+}
+
 fn reply<W: std::io::Write>(stream: &mut W, status: u16, message: &str) {
     let payload = json!({"error": message}).to_string();
     let _ = stream.write_all(
         format!(
-            "HTTP/1.1 {status} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+            "HTTP/1.1 {status} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n\r\n{payload}",
             reason(status),
             payload.len()
         )
@@ -991,6 +1008,32 @@ mod tests {
             "127.0.0.1:9999"
         ));
         assert!(!origin_host_consistent("http://127.0.0.1:9999", ""));
+    }
+
+    #[test]
+    fn html_responses_carry_security_headers() {
+        // STRICT-REVIEW §5.3 第三层：HTML 载荷必须带 CSP + nosniff +
+        // Referrer-Policy + frame-ancestors。钉住的是出站字节流，
+        // 不是实现细节。
+        let r = roundtrip("GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+        for needle in [
+            "x-content-type-options: nosniff",
+            "referrer-policy: no-referrer",
+            "content-security-policy:",
+            "frame-ancestors 'self'",
+        ] {
+            assert!(
+                r.to_ascii_lowercase().contains(needle),
+                "missing security header {needle} in {r}"
+            );
+        }
+        // JSON 载荷不纳 CSP，但 nosniff 与 referrer 必须在。
+        let j = roundtrip("GET /api/status HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+        assert!(
+            j.to_ascii_lowercase()
+                .contains("x-content-type-options: nosniff")
+        );
+        assert!(!j.to_ascii_lowercase().contains("content-security-policy"));
     }
 
     #[test]
