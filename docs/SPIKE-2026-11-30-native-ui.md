@@ -20,7 +20,7 @@ VNC 桌面。它不应现在直接替换 Tauri 界面；进入正式选型评估
    `footprint` 明显高于 Tauri。基线 iced 空窗口已有很高 GPU/驱动 footprint，需专项
    弄清计量口径和真实内存成本。
 4. **VNC 是最小可用实现**：点击、键盘、拖动事件链路已打通，尺寸/坐标/像素长度有边界
-   检查；但未做 hostile server fuzz、未覆盖全部 keysym/IME 到 guest 的语义。
+   检查；但每个 dirty frame 仍会 clone 全量 RGBA 帧，且未做 hostile server fuzz、未覆盖全部 keysym/IME 到 guest 的语义。
 5. **Linux 未判定**。本结论只覆盖 macOS spike。
 
 如果继续做，估计把现有 macOS 壳替换到「可给业主日常使用」需要 **5–8 个工程师周**：
@@ -53,7 +53,7 @@ Slint、Dioxus/Blitz、拷贝 Zed 终端按任务书排除，未投入时间。
 | no-op release 构建 | **0.217 s** | **6.35–6.46 s**（`creance-app` 每次仍重编译） | 只表示缓存/构建脚本现状，不代表增量编译体验 |
 | 启动到窗口出现 | 2.48–3.27 s，最终多次约 **3.07 s** | 0.63–1.23 s | native 启动慢；它在窗口前同步建立 SSH/VNC 通道，可优化 |
 | 空闲 RSS | native 123.5 MB + ssh 4.6 MB ≈ **128 MB** | main 165.8 + GPU 45.5 + Networking 21.9 + WebContent 45.6 ≈ **279 MB** | RSS 口径 native 占优，但含共享页误差 |
-| 空闲 `footprint` | **约 577 MB**；空 iced debug 冒烟窗口也约 419 MB | 66 + 15 + 6.4 + 34 ≈ **121 MB** | footprint 口径 Tauri 占优；native 高值疑似 wgpu/Metal/纹理/驱动分配，需专项 |
+| 空闲 `footprint` | **约 575–577 MB**；空 iced debug 冒烟窗口也约 419 MB | 66 + 15 + 6.4 + 34 ≈ **121 MB** | footprint 口径 Tauri 占优；native 高值疑似 wgpu/Metal/纹理/驱动分配，需专项 |
 | 空闲 CPU（10 秒采样） | 最终 release **1.7%** | main **0.8%** + WebContent **0.2%** + GPU **0.2%** ≈ **1.2%** | native 低但不是零，主要来自 UI tick、终端光标/PTY 与 VNC 通道；产品化应事件化 |
 | `seq 1 1000000` | guest `time`：约 0.227 s，正确滚动到 1000000 | 同口径约 0.207 s | 常规大输出两者都很快 |
 | `timeout 3 yes ...` 压力 | native-shell **28.2%** + ssh **6.3%**；RSS 基本稳定 | main **15.4%** + WebContent **103.0%** + GPU **4.6%**；WebContent RSS +48 MB | native CPU/内存明显更稳，但极端洪水后有追平/不响应保留 |
@@ -127,5 +127,5 @@ Slint、Dioxus/Blitz、拷贝 Zed 终端按任务书排除，未投入时间。
 1. 修 iced_term 背压/批量渲染/滚动缓冲，重跑 `yes` 洪水；
 2. 用 release 空窗口、无终端、无 VNC、有终端、有 VNC 四组实验拆清 native footprint；
 3. 把 UI tick 和 VNC refresh 改为事件驱动/自适应，重测 10 秒空闲 CPU；
-4. 对 VNC 输入做 keysym 覆盖、drag 实机、hostile rectangle fuzz；
+4. 对 VNC 输入做 keysym 覆盖、hostile rectangle fuzz，并消除全量 RGBA clone/纹理重建；
 5. 再决定 iced 是否值得承接，或是否以更高成本转向 GPUI。
