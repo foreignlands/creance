@@ -52,6 +52,10 @@ pub fn serve(profile: &str, config_path: &str, port: u16) -> Result<(), String> 
         creance_vm::paths::join(profile, &format!("serve-token-{port}"))
     );
     let live = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    // One event ring for the whole serve (each connection used to get its
+    // own, so /api/events only ever saw its own "serve" event).
+    let events = std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new()));
+    push_event(&events, "serve", 0, serde_json::Value::Null);
     for stream in listener.incoming().flatten() {
         // A local process must not be able to thread-flood the workbench.
         if live.load(std::sync::atomic::Ordering::Relaxed) >= MAX_CONNECTIONS {
@@ -64,10 +68,9 @@ pub fn serve(profile: &str, config_path: &str, port: u16) -> Result<(), String> 
         let ctx = ServeCtx {
             profile: profile.to_owned(),
             config_path: config_path.to_owned(),
-            events: std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
+            events: events.clone(),
             token: token.clone(),
         };
-        ctx.push_event("serve", 200, &json!({}));
         std::thread::spawn(move || {
             handle(stream, ctx);
             live.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
@@ -488,9 +491,18 @@ fn origin_is_loopback(origin: &str) -> bool {
 
 fn route(ctx: &ServeCtx, method: &str, path: &str, body: &[u8]) -> (u16, &'static str, Vec<u8>) {
     match (method, path) {
-        ("GET", "/") => embedded_asset("index.html")
-            .map(|(m, b)| (200, m, inject_token(b, &ctx.token)))
-            .unwrap_or((500, "text/plain", b"frontend assets missing".to_vec())),
+        ("GET", "/") => {
+            // D5: an unconfigured profile lands on the first-run wizard at
+            // the root; configured profiles keep the legacy workbench.
+            let asset = if config::load(&ctx.config_path).is_ok() {
+                "index.html"
+            } else {
+                "next.html"
+            };
+            embedded_asset(asset)
+                .map(|(m, b)| (200, m, inject_token(b, &ctx.token)))
+                .unwrap_or((500, "text/plain", b"frontend assets missing".to_vec()))
+        }
         // Vite emits content-hashed assets referenced by the html entry points
         // (index.html, next.html) — every non-/api GET path is a lookup into
         // the embedded table, never the filesystem. xterm is bundled into the

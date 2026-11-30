@@ -7,7 +7,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::time::Duration;
 
@@ -121,10 +121,10 @@ fn main() {
     // D3/dev: a WKWebView window can point at the Vite design server so the
     // design gate is reviewed in the shipping renderer. Production keeps the
     // embedded serve URL.
-    // D5: the first-run wizard lives on the next shell; the workbench UI
-    // stays reachable at / for existing profiles.
+    // D5: the serve root decides between first-run (next shell) and the
+    // legacy workbench from the profile state.
     let web_url = std::env::var("CREANCE_WEB_URL")
-        .unwrap_or_else(|_| format!("http://127.0.0.1:{port}/next.html"));
+        .unwrap_or_else(|_| format!("http://127.0.0.1:{port}"));
     {
         let (profile, config_path) = (profile.clone(), config_path.clone());
         std::thread::spawn(move || {
@@ -134,9 +134,14 @@ fn main() {
         });
     }
 
+    // The window must not navigate before the serve listener accepts; the
+    // earlier "blank WKWebView" was this race, not the page.
+    wait_for_serve(port);
+
     tauri::Builder::default()
         .setup(move |app| {
             let url: tauri::Url = web_url.parse().unwrap();
+            eprintln!("creance window url: {url}");
             let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
                 .title("creance")
                 .inner_size(1280.0, 800.0)
@@ -201,4 +206,15 @@ fn main() {
         .invoke_handler(tauri::generate_handler![creance_up, creance_stop, proxy_start])
         .run(tauri::generate_context!())
         .expect("error while running creance desktop");
+}
+
+fn wait_for_serve(port: u16) {
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    for _ in 0..200 {
+        if TcpStream::connect_timeout(&addr, Duration::from_millis(100)).is_ok() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    eprintln!("creance serve did not bind on {port}");
 }
