@@ -86,8 +86,10 @@ fn main() {
     // D3/dev: a WKWebView window can point at the Vite design server so the
     // design gate is reviewed in the shipping renderer. Production keeps the
     // embedded serve URL.
+    // D5: the first-run wizard lives on the next shell; the workbench UI
+    // stays reachable at / for existing profiles.
     let web_url = std::env::var("CREANCE_WEB_URL")
-        .unwrap_or_else(|_| format!("http://127.0.0.1:{port}"));
+        .unwrap_or_else(|_| format!("http://127.0.0.1:{port}/next.html"));
     {
         let (profile, config_path) = (profile.clone(), config_path.clone());
         std::thread::spawn(move || {
