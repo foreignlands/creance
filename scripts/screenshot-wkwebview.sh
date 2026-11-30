@@ -36,4 +36,16 @@ snap w4-dark-1440x900 'w4&theme=dark' 1440 900
 snap w5-dark-1440x900 'w5&theme=dark' 1440 900
 snap login-dark-1440x900 'login&theme=dark' 1440 900
 snap first-dark-1440x900 'first&theme=dark' 1440 900
+snap s1a-light-1440x900 's1&theme=light' 1440 900
+snap s1b-light-1440x900 's1b&theme=light' 1440 900
+snap w2-light-1440x900 'w&theme=light' 1440 900
+snap w3-light-1440x900 'w3&theme=light' 1440 900
+snap w4-light-1440x900 'w4&theme=light' 1440 900
+snap w5-light-1440x900 'w5&theme=light' 1440 900
+snap login-light-1440x900 'login&theme=light' 1440 900
+snap first-light-1440x900 'first&theme=light' 1440 900
+snap s1a-dark-1024x680 's1&theme=dark' 1024 680
+snap w2-dark-1024x680 'w&theme=dark' 1024 680
+snap login-dark-1024x680 'login&theme=dark' 1024 680
+snap first-dark-1024x680 'first&theme=dark' 1024 680
 echo "wrote $OUT"

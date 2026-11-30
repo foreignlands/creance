@@ -16,3 +16,5 @@
 .c-statusbar__item:hover { background: var(--bg-hover); color: var(--text); }
 .c-statusbar__sep { width: 1px; height: 14px; background: var(--border); flex: none; }
 .c-statusbar__spacer { flex: 1; }
+
+.c-statusbar__item:focus-visible { outline: none; box-shadow: var(--focus-ring); }

@@ -36,3 +36,6 @@
    otherwise light mode shows a white tab over a dark terminal. */
 .c-tabbar--terminal .c-tab--active { background: var(--term-bg); color: var(--term-fg); }
 .c-tabbar--terminal .c-tab--active .c-tab__close { color: var(--term-dim); }
+
+.c-tab:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+.c-tab__close:focus-visible { outline: none; box-shadow: var(--focus-ring); border-radius: var(--radius-sm); }

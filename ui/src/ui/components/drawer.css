@@ -9,3 +9,5 @@
 .c-drawer__header:hover { background: var(--bg-hover); }
 .c-drawer__body { flex: 1; overflow-y: auto; border-top: 1px solid var(--border); }
 .c-drawer__count { font-variant-numeric: tabular-nums; }
+
+.c-drawer__header:focus-visible { outline: none; box-shadow: var(--focus-ring); }

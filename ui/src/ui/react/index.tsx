@@ -89,7 +89,20 @@ export function Tab({ label, icon, active, hasOutput, closing, onClose }: {
       <span className="c-tab__label">{label}</span>
       {hasOutput && <span className="c-tab__dot" />}
       {onClose && (
-        <span className="c-tab__close" onClick={(e) => { e.stopPropagation(); onClose(); }}>
+        <span
+          className="c-tab__close"
+          role="button"
+          tabIndex={0}
+          aria-label={`关闭 ${label}`}
+          onClick={(e) => { e.stopPropagation(); onClose(); }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              e.stopPropagation();
+              onClose();
+            }
+          }}
+        >
           <X size={12} />
         </span>
       )}

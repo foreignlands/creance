@@ -22,3 +22,5 @@
   font-size: var(--text-xs); line-height: var(--text-xs-lh); color: var(--text);
   max-width: 260px; z-index: 40;
 }
+
+.c-popover__item:focus-visible, .c-menu__item:focus-visible { outline: none; box-shadow: var(--focus-ring); }

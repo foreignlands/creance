@@ -15,3 +15,5 @@
 .c-task-row--done .c-task-row__name { color: var(--ok); }
 .c-task-row--failed .c-task-row__name { color: var(--bad); }
 .c-task-row--cancelled { opacity: .55; }
+
+.c-task-row__cancel:focus-visible { outline: none; box-shadow: var(--focus-ring); }

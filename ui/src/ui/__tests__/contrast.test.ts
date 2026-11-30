@@ -55,6 +55,23 @@ function solid(vars: Map<string, string>, name: string): string {
   return v;
 }
 
+/** Parse rgba()/rgb() channels (0-1) and alpha. */
+function rgbaChannels(v: string): [number, number, number, number] {
+  const m = v.match(/rgba?\(([^)]+)\)/);
+  if (!m) throw new Error(`not a rgba(): ${v}`);
+  const parts = m[1].split(',').map((x) => Number(x.trim()));
+  return [parts[0] / 255, parts[1] / 255, parts[2] / 255, parts[3] ?? 1];
+}
+
+/** Blend a translucent token over an opaque surface, returning hex. */
+function blend(fg: string, bg: string): string {
+  if (fg.startsWith('#')) return fg;
+  const [r, g, b, a] = rgbaChannels(fg);
+  const [br, bgc, bb] = hexChannels(bg);
+  const c = [r * a + br * (1 - a), g * a + bgc * (1 - a), b * a + bb * (1 - a)];
+  return '#' + c.map((x) => Math.round(x * 255).toString(16).padStart(2, '0')).join('');
+}
+
 const SURFACES = ['--bg-panel', '--bg-sidebar', '--bg-bar'] as const;
 
 const themes: Array<[string, string]> = [
@@ -69,7 +86,7 @@ describe.each(themes)('contrast %s theme', (_name, selector) => {
   // 深色块的选择器带逗号前缀，正则按完整选择器串匹配不到时降级：
   // 直接断言关键变量存在，缺失即报表述错误而非静默跳过。
   it('theme block parses with all required tokens', () => {
-    for (const t of ['--text', '--text-2', '--text-3', '--bg-panel', '--accent', '--on-accent', '--accent-text', '--ok', '--warn', '--bad'])
+    for (const t of ['--text', '--text-2', '--text-3', '--bg-panel', '--accent', '--on-accent', '--accent-text', '--danger-fill', '--ok', '--warn', '--bad'])
       expect(vars.has(t), `missing ${t}`).toBe(true);
   });
 
@@ -98,5 +115,29 @@ describe.each(themes)('contrast %s theme', (_name, selector) => {
   it('status text colors on panel >= 4.5:1', () => {
     for (const c of ['--ok', '--warn', '--bad'] as const)
       expect(contrast(solid(vars, c), solid(vars, '--bg-panel')), `${c} on panel`).toBeGreaterThanOrEqual(4.5);
+  });
+
+  // Component-level combinations (DESIGN-SPEC §3.3.1): token-vs-token can be
+  // green while the actual painted pair fails. These are the pairs the UI
+  // really paints.
+  it('danger button: white on --danger-fill >= 4.5:1', () => {
+    expect(contrast(solid(vars, '--on-accent'), solid(vars, '--danger-fill'))).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it('selected row: --text on --bg-selected over panel >= 4.5:1', () => {
+    const bg = blend(vars.get('--bg-selected')!, solid(vars, '--bg-panel'));
+    expect(contrast(solid(vars, '--text'), bg)).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it('status text on its translucent background over panel >= 4.5:1', () => {
+    for (const [fg, bg] of [['--ok', '--ok-bg'], ['--warn', '--warn-bg'], ['--bad', '--bad-bg']] as const) {
+      const surface = blend(vars.get(bg)!, solid(vars, '--bg-panel'));
+      expect(contrast(solid(vars, fg), surface), `${fg} on ${bg}`).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  it('--accent-text on sidebar and --text-2 on elevated >= 4.5:1', () => {
+    expect(contrast(solid(vars, '--accent-text'), solid(vars, '--bg-sidebar'))).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(solid(vars, '--text-2'), solid(vars, '--bg-elevated'))).toBeGreaterThanOrEqual(4.5);
   });
 });
