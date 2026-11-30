@@ -1,0 +1,57 @@
+=== serve HTML/JSON headers observed (full) ===
+see evidence-headers.txt (live matrix)
+
+=== tauri.conf.json: window list is empty; app.security.csp ===
+app.windows = []
+app.security.csp = default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: http://127.0.0.1:*; connect-src 'self' http://127.0.0.1:* ws://127.0.0.1:*; frame-src 'self' http://127.0.0.1:*; object-src 'none'; base-uri 'none'; form-action 'none'
+
+=== Tauri 2.12.7: CSP is injected ONLY into embedded-asset HTML (tauri:// protocol) ===
+   416	      .ok_or_else(|| {
+   417	        let error = crate::Error::AssetNotFound(path.clone());
+   418	        log::error!("{error}");
+   419	        error
+   420	      })?;
+   421	
+   422	    let mut csp_header = None;
+   423	    let is_html = asset_path.as_ref().ends_with(".html");
+   424	
+   425	    let final_data = if is_html {
+   426	      let mut asset = String::from_utf8_lossy(&asset_response).into_owned();
+   427	      if let Some(csp) = self.csp() {
+   428	        #[allow(unused_mut)]
+   429	        let mut csp_map = set_csp(&mut asset, &self.assets, &asset_path, self, csp);
+   430	        #[cfg(feature = "isolation")]
+   431	        if let Pattern::Isolation { schema, .. } = &*self.pattern {
+   432	          let default_src = csp_map.entry("default-src".to_owned()).or_default();
+   433	          default_src.push(crate::pattern::format_real_schema(
+   434	            schema,
+   435	            _use_https_schema,
+   436	          ));
+   437	        }
+   438	
+   439	        csp_header.replace(Csp::DirectiveMap(csp_map).to_string());
+   440	      }
+   441	
+   442	      asset.into_bytes()
+   443	    } else {
+   444	      asset_response.into_owned()
+   445	    };
+   446	    let mime_type = tauri_utils::mime_type::MimeType::parse(&final_data, &path);
+   447	    Ok(Asset {
+   448	      bytes: final_data,
+
+=== The only window is WebviewUrl::External(http://127.0.0.1:<random>) -> no tauri asset response -> no Tauri CSP ===
+    95	    tauri::Builder::default()
+    96	        .setup(move |app| {
+    97	            let url: tauri::Url = format!("http://127.0.0.1:{port}").parse().unwrap();
+    98	            let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
+    99	                .title("creance")
+   100	                .inner_size(1024.0, 720.0)
+   101	                .min_inner_size(720.0, 480.0)
+   102	                .build()?;
+   103	
+
+=== capabilities are empty: no ACL grant for creance_up/creance_stop/proxy_start ===
+{}
+=== UI sources embed no invoke() calls (commands are dead code) ===
+no invoke() in ui sources

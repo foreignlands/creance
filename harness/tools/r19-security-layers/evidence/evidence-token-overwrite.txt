@@ -1,0 +1,10 @@
+serve1 (:5173) page token: 1a96f3c4191e…
+profile token file before : 1a96f3c4191e938e9ff2e872bc5c7c791a6644badf4d835f
+serve2 (:5174) pid=11878 log=creance workbench on http://127.0.0.1:5174 (profile /tmp/creance-r19.Q6NnYr/p1)
+serve2 page token: fab367ff6bc6…
+profile token file after  : fab367ff6bc6…
+PASS token file overwritten by second serve
+PASS? file token vs serve1 (expect 403): 403
+serve1 page token vs serve1 (expect 404 business): 404
+token file after serve2 exited: fab367ff6bc6… (stale for the still-running serve1)
+PASS? stale file token vs serve1 still running (expect 403): 403

@@ -1,0 +1,8 @@
+--- desktop.html DOM (status line; token was injected)
+id="desktop-status">连接中断——桌面未在运行？
+creance-token" content="1a96f3c4191e938e9ff2e872bc5c7c791a6644badf4d835f
+--- console lines mentioning the WebSocket
+[11842:19336299:1130/085449.608524:INFO:CONSOLE:7] "WebSocket on-error event", source: http://127.0.0.1:5173/assets/desktop-D-4RjDCF.js (7)
+[11842:19336299:1130/085449.612127:INFO:CONSOLE:7] "Failed when connecting: Connection closed (code: 1006)", source: http://127.0.0.1:5173/assets/desktop-D-4RjDCF.js (7)
+--- netlog handshake error (authoritative: Chrome's own message)
+NETLOG: Error during WebSocket handshake: Response must not include 'Sec-WebSocket-Protocol' header if not present in request: binary

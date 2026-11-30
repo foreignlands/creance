@@ -1,0 +1,142 @@
+=== gate crate untouched between 5d9b129 (previous audit pin) and ecea357 ===
+$ git diff --stat 5d9b129..ecea357 -- crates/creance-gate/
+(empty output = no change)
+
+=== F-124: renewal evidence is country-only, no grant epoch/age, no absolute cap ===
+   262	
+   263	/// Conviction rule for a sampled exit against the grant-time baseline:
+   264	/// only a country change proves divergence. An IP-only drift is counted
+   265	/// (relay pools can rotate same-country exits legitimately) and a
+   266	/// missing baseline skips the verdict entirely.
+   267	fn evidence_verdict(
+   268	    report: Option<&SafetyReport>,
+   269	    sample: &creance_net::trace::ExitSample,
+   270	) -> Option<String> {
+   271	    let baseline = report.and_then(|r| r.checks.get("exit_country"))?;
+   272	    if !baseline.is_empty() && sample.country != *baseline {
+   273	        Some(format!("出口证据漂移：{baseline} → {}", sample.country))
+   274	    } else {
+   275	        None
+   276	    }
+   277	}
+   380	                if open {
+   381	                    evidence_ticks += 1;
+   382	                    let mut ev = lock_or_recover(&watchdog.evidence);
+   383	                    if let Some(result) = ev.result.take() {
+   384	                        ev.in_flight = false;
+   385	                        let mut inner = lock_or_recover(&watchdog.inner);
+   386	                        match result {
+   387	                            Ok((sample, corroborated)) => {
+   388	                                if let Some(reason) =
+   389	                                    evidence_verdict(inner.report.as_ref(), &sample)
+   390	                                {
+   391	                                    inner.close(&reason);
+   392	                                } else {
+   393	                                    // 续约是挣来的：采样通过 verdict（无漂移定罪）
+   394	                                    // 才把租期起点重置到现在。采样失败只计数、
+   395	                                    // 不续约——上游抖动不定罪，但也不构成健康
+   396	                                    // 证据，租期耗尽后死手开关照常收闸。
+   397	                                    inner.opened_at = Some(Instant::now());
+   398	                                    let base_ip = inner
+   399	                                        .report
+   400	                                        .as_ref()
+   401	                                        .and_then(|r| r.checks.get("exit_ip"))
+   402	                                        .cloned()
+   403	                                        .unwrap_or_default();
+   404	                                    if !base_ip.is_empty() && sample.ip != base_ip {
+   405	                                        *inner
+   406	                                            .counts
+   407	                                            .entry("exit_ip_drift".to_owned())
+   408	                                            .or_default() += 1;
+   409	                                    }
+   410	                                    // F-038 narrowing in the verdict path:
+   411	                                    // the grant-time baseline corroborated
+   412	                                    // but the live sample does not — the
+   413	                                    // second source going silent (or
+   414	                                    // starting to disagree) is counted,
+   415	                                    // never convicted: ipinfo availability
+   416	                                    // is not evidence of laundering.
+   417	                                    let base_corrob = inner
+   418	                                        .report
+   419	                                        .as_ref()
+   420	                                        .and_then(|r| r.checks.get("exit_corroborated"))
+   421	                                        .map(String::as_str)
+   422	                                        .unwrap_or_default();
+   423	                                    if base_corrob == "yes" && !corroborated {
+   424	                                        *inner
+   425	                                            .counts
+   426	                                            .entry("exit_corrob_lost".to_owned())
+   427	                                            .or_default() += 1;
+   428	                                    }
+   429	                                }
+   430	                            }
+   431	                            Err(_) => {
+   432	                                *inner
+   433	                                    .counts
+   434	                                    .entry("exit_sample_failed".to_owned())
+   435	                                    .or_default() += 1;
+   436	                            }
+   437	                        }
+   438	                    }
+   439	                    let has_baseline = lock_or_recover(&watchdog.inner)
+   440	                        .report
+
+=== F-124: control-plane 'renew' takes zero fresh evidence (only report_id match) ===
+   783	            "renew" => {
+   784	                let matches_report = inner
+   785	                    .report
+   786	                    .as_ref()
+   787	                    .map(|r| r.report_id == command.report_id)
+   788	                    .unwrap_or(false);
+   789	                if inner.state == GateState::Open && matches_report {
+   790	                    inner.opened_at = Some(Instant::now());
+   791	                    (200, status_json(&inner.status(&self.run_id)))
+   792	                } else {
+   793	                    inner.close("续期与当前检测不匹配，外网保持关闭");
+   794	                    (409, error_json("续期与当前检测不匹配"))
+   795	                }
+   796	            }
+
+=== F-125: close() clears opened_at/report/check_id but NOT EvidenceState.result/in_flight; evidence_ticks is watchdog-local ===
+   175	    fn close(&mut self, reason: &str) {
+   176	        self.state = GateState::Closed;
+   177	        self.reason = truncate_utf8(reason, 200).to_owned();
+   178	        self.epoch += 1;
+   179	        self.opened_at = None;
+   180	        self.report = None;
+   181	        self.check_id.clear();
+   182	        *self.counts.entry("closed".to_owned()).or_default() += 1;
+   183	    }
+   184	}
+   110	            let mut core_down_ticks = 0u32;
+   111	            // ~30s at the 500ms tick: interval between exit-evidence
+   112	            // samples while the gate is Open.
+   113	            let mut evidence_ticks = 0u32;
+   114	            let mut gate_sync_ticks = 0u32;
+   115	            let mut wire_sync_ticks = 0u32;
+   116	            loop {
+   117	                std::thread::sleep(Duration::from_millis(500));
+   118	                let Some(watchdog) = watchdog.upgrade() else {
+   119	                    return;
+   120	                };
+   121	                if watchdog.shutdown.load(Ordering::Relaxed) {
+   122	                    return;
+   123	                }
+   124	                let mut inner = lock_or_recover(&watchdog.inner);
+   125	                if let (Some(opened), lease) = (inner.opened_at, inner.lease)
+   126	                    && opened.elapsed() > lease
+   127	                {
+   128	                    inner.close("检测租期到期，等待重新检查");
+   129	                }
+   257	#[derive(Default)]
+   258	struct EvidenceState {
+   259	    in_flight: bool,
+   260	    result: Option<Result<(creance_net::trace::ExitSample, bool), String>>,
+   261	}
+
+=== F-127: 36622ca test/pins untouched (same tree as previous audit) ===
+(empty = unchanged; the previous audit's mutation matrix results still apply)
+
+=== current gate test suite result (green does not contradict F-127) ===
+test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.50s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s

@@ -1,0 +1,65 @@
+=== pinned copy: /tmp/creance-r2 ===
+
+=== cargo fmt --check ===
+fmt rc=0
+
+=== cargo test -p creance --test workbench ===
+
+running 1 test
+test workbench_end_to_end ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+
+=== cargo test -p creance --lib serve:: (unit pins) ===
+test serve::tests::html_responses_carry_security_headers ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 24 filtered out; finished in 0.01s
+
+=== cargo test -p creance-gate (lease tests) ===
+test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.52s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+=== ui tests: npm test (node and node_modules present) ===
+
+
+ RUN  v2.1.8 /private/tmp/creance-r2/ui
+
+ ✓ src/ui/__tests__/contrast.test.ts (14 tests) 2ms
+ ✓ src/ui/__tests__/token-discipline.test.ts (1 test) 1ms
+
+ Test Files  2 passed (2)
+      Tests  15 passed (15)
+   Start at  08:55:37
+   Duration  210ms (transform 27ms, setup 0ms, collect 33ms, tests 3ms, environment 0ms, prepare 62ms)
+
+npm test rc=0
+
+=== typecheck: npx tsc --noEmit (NOT wired into build or scripts/ci.sh) ===
+src/design-mock/shell.tsx(86,33): error TS2322: Type '{ size: number; style: { transform: string; transition: string; }; }' is not assignable to type 'IntrinsicAttributes & { size?: number | undefined; className?: string | undefined; }'.
+  Property 'style' does not exist on type 'IntrinsicAttributes & { size?: number | undefined; className?: string | undefined; }'.
+src/desktop.ts(4,17): error TS7016: Could not find a declaration file for module '@novnc/novnc/lib/rfb.js'. '/private/tmp/creance-r2/ui/node_modules/@novnc/novnc/lib/rfb.js' implicitly has an 'any' type.
+  Try `npm i --save-dev @types/novnc__novnc` if it exists or add a new declaration (.d.ts) file containing `declare module '@novnc/novnc/lib/rfb.js';`
+src/ui/__tests__/contrast.test.ts(3,30): error TS2307: Cannot find module 'node:fs' or its corresponding type declarations.
+src/ui/__tests__/contrast.test.ts(4,31): error TS2307: Cannot find module 'node:url' or its corresponding type declarations.
+src/ui/__tests__/token-discipline.test.ts(4,53): error TS2307: Cannot find module 'node:fs' or its corresponding type declarations.
+src/ui/__tests__/token-discipline.test.ts(5,32): error TS2307: Cannot find module 'node:path' or its corresponding type declarations.
+src/ui/__tests__/token-discipline.test.ts(6,31): error TS2307: Cannot find module 'node:url' or its corresponding type declarations.
+src/ui/__tests__/token-discipline.test.ts(40,20): error TS7006: Parameter 'line' implicitly has an 'any' type.
+src/ui/__tests__/token-discipline.test.ts(40,26): error TS7006: Parameter 'i' implicitly has an 'any' type.
+tsc rc=2 (non-zero = typecheck red at this commit)
+
+=== ui/dist freshness: rebuild and diff against committed artifacts ===
+build rc=0
+ui/dist: FRESH (rebuild byte-identical)
+ui_assets.rs: FRESH
+
+=== scripts/check-ui-dist.sh wired into CI? ===
+NO — freshness gate exists but ci.sh never calls it
+
+=== scripts/ci.sh UI gate on a clean checkout (node present, node_modules absent) ===
+node or ui/node_modules unavailable — ui tests skipped (install and run locally before pushing)
+ci.sh would continue and print OK
+
+=== tsc/typecheck references in build/test/CI ===
+package.json build script: "build": "vite build && node build-assets-rs.mjs"
+ci.sh tsc references: 0

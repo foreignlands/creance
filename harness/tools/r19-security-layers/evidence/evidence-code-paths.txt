@@ -1,0 +1,463 @@
+=== pinned commit ===
+b35217afb308c8c8b2d861e51fc05898a0db1c6b
+b35217a docs: WKWebView frontend audit and D3 round-2 brief
+ecea357 security: CSP + security headers + tightened Tauri CSP (layer 3/3)
+7f1569f security: host-embedded noVNC + Rust WebSocket↔TCP desktop bridge (layer 2/3)
+
+=== serve.rs: token injection + persistence (78-91) ===
+    78	/// 令牌注入点：HTML 资产在构建期嵌入、内容是静态的，服务时按字节替换
+    79	/// `<head>` 注入 meta。前端 fetch 包装从 meta 读取并附 `x-creance-token`。
+    80	fn inject_token(bytes: &[u8], token: &str) -> Vec<u8> {
+    81	    let html = String::from_utf8_lossy(bytes);
+    82	    let meta = format!("<head><meta name=\"creance-token\" content=\"{token}\">");
+    83	    html.replacen("<head>", &meta, 1).into_bytes()
+    84	}
+    85	
+    86	/// 令牌落盘（0600）：本地脚本和 CLI 与页面同在 uid 信任边界内，可以读；
+    87	/// 跨域网页够不着文件系统。
+    88	fn persist_token(profile: &str, token: &str) {
+    89	    let path = creance_vm::paths::join(profile, "serve-token");
+    90	    let _ = creance_proxy::write_private(&path, token.as_bytes());
+    91	}
+
+=== serve.rs: second gate Origin==Host (129-156) ===
+   129	    // 变更请求门禁（STRICT-REVIEW §5.3 第一层）：
+   130	    // 主门——自定义令牌头。跨域页面读不到令牌（令牌只注入 serve 自己返回
+   131	    // 的页面），伪造带自定义头的跨域请求又会触发预检，而 serve 不应答
+   132	    // 预检（OPTIONS 直接 405 落空）。
+   133	    // 第二道门——Origin 与 Host 一致：直接访问时两者同端口；经预览代理
+   134	    // 或 ssh -L 转发时两者同步变为转发端口，依然一致；跨站 CSRF 的 Origin
+   135	    // 是远程域名，必不一致。不要求端口与 serve 相同，代理/转发不受影响。
+   136	    let host = fields
+   137	        .iter()
+   138	        .find(|(k, _)| k.eq_ignore_ascii_case("host"))
+   139	        .map(|(_, v)| v.as_str())
+   140	        .unwrap_or_default();
+   141	    let header_token = fields
+   142	        .iter()
+   143	        .find(|(k, _)| k.eq_ignore_ascii_case("x-creance-token"))
+   144	        .map(|(_, v)| v.as_str())
+   145	        .unwrap_or_default();
+   146	    if method == "POST" {
+   147	        if header_token != ctx.token {
+   148	            return reply(&mut stream, 403, "missing or invalid mutation token");
+   149	        }
+   150	        if !origin.is_empty() && !origin_host_consistent(&origin, host) {
+   151	            return reply(&mut stream, 403, "cross-origin mutation refused");
+   152	        }
+   153	    }
+   154	    // 预检不应答：带自定义头的跨域请求在浏览器里走不到第二步。
+   155	    if method == "OPTIONS" {
+   156	        return reply(&mut stream, 405, "preflight not supported");
+
+=== serve.rs: desktop-ws + term WS gate (158-196) ===
+   158	    // WebSocket 终端通道：升级握手在 route 之前接管连接。
+   159	    // 浏览器 WebSocket() 不能设自定义头——参数全走 query：
+   160	    // /api/term?agent=<id>&cols=<n>&rows=<n>
+   161	    // 桌面串流桥（STRICT-REVIEW §5.3 第二层）：浏览器 WS ↔ Rust 桥 ↔
+   162	    // ssh -W 标准输入输出隧道 ↔ guest Xvnc:5900。guest 不再有 websockify/
+   163	    // Python 面；宿主也不再起 ssh -L 监听端口。与 term 同一门禁。
+   164	    if path.starts_with("/api/desktop-ws") && method == "GET" {
+   165	        let qs0 = path.split_once('?').map(|(_, q)| q).unwrap_or("");
+   166	        let ws_token = qs0
+   167	            .split('&')
+   168	            .find_map(|p| {
+   169	                p.split_once('=')
+   170	                    .filter(|(k, _)| *k == "token")
+   171	                    .map(|(_, v)| v.to_owned())
+   172	            })
+   173	            .unwrap_or_default();
+   174	        if ws_token != ctx.token {
+   175	            return;
+   176	        }
+   177	        let foreign = fields.iter().any(|(k, v)| {
+   178	            k.eq_ignore_ascii_case("origin") && !v.is_empty() && {
+   179	                let host = fields
+   180	                    .iter()
+   181	                    .find(|(hk, _)| hk.eq_ignore_ascii_case("host"))
+   182	                    .map(|(_, hv)| hv.as_str())
+   183	                    .unwrap_or_default();
+   184	                !origin_host_consistent(v, host)
+   185	            }
+   186	        });
+   187	        if foreign {
+   188	            return;
+   189	        }
+   190	        if let Some(key) = crate::term::handshake_key(&fields)
+   191	            && let Some(raw) = ws_clone
+   192	        {
+   193	            let _ = crate::desktop::run_bridge(raw, &key, &ctx.profile);
+   194	        }
+   195	        return;
+   196	    }
+
+=== serve.rs: origin_host_consistent (410-421) ===
+   410	/// Origin 与 Host 一致性：scheme 剥离后 host[:port] 相等即一致。
+   411	/// 直接访问、预览代理、ssh -L 转发下两者同步变化；跨站 CSRF 必不一致。
+   412	fn origin_host_consistent(origin: &str, host: &str) -> bool {
+   413	    if host.is_empty() {
+   414	        return false;
+   415	    }
+   416	    let stripped = origin
+   417	        .strip_prefix("http://")
+   418	        .or_else(|| origin.strip_prefix("https://"))
+   419	        .unwrap_or(origin);
+   420	    stripped.trim_end_matches('/') == host
+   421	}
+
+=== serve.rs: security headers (806-820) ===
+   806	/// 安全响应头（STRICT-REVIEW §5.3 第三层）。CSP 只对 HTML 载荷下发；
+   807	/// legacy 冻结 UI 依赖内联事件处理（在替换流程上——DESIGN-SPEC §2 的
+   808	/// 反模式清单即其罪状），unsafe-inline 是显式过渡形态，React 工作台
+   809	/// 接管后移除。frame-ancestors 'self'：工作台自身 iframe 内嵌 desktop.html
+   810	/// 是同源框架，跨站框架嵌入（clickjacking）被拒绝。
+   811	fn security_headers(content_type: &str) -> String {
+   812	    let mut out =
+   813	        String::from("X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n");
+   814	    if content_type.starts_with("text/html") {
+   815	        out.push_str(
+   816	            "Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'\r\n",
+   817	        );
+   818	    }
+   819	    out
+   820	}
+
+=== static route: html injection + query not stripped (423-438) ===
+   423	fn route(ctx: &ServeCtx, method: &str, path: &str, body: &[u8]) -> (u16, &'static str, Vec<u8>) {
+   424	    match (method, path) {
+   425	        ("GET", "/") => embedded_asset("index.html")
+   426	            .map(|(m, b)| (200, m, inject_token(b, &ctx.token)))
+   427	            .unwrap_or((500, "text/plain", b"frontend assets missing".to_vec())),
+   428	        // Vite emits content-hashed assets referenced by the html entry points
+   429	        // (index.html, next.html) — every non-/api GET path is a lookup into
+   430	        // the embedded table, never the filesystem. xterm is bundled into the
+   431	        // JS payload (single track); the old /static/xterm* routes are gone.
+   432	        ("GET", p) if !p.starts_with("/api/") && !p.starts_with("/ws") => {
+   433	            let rel = p.trim_start_matches('/');
+   434	            match embedded_asset(rel) {
+   435	                Some((m, b)) if rel.ends_with(".html") => (200, m, inject_token(b, &ctx.token)),
+   436	                Some((m, b)) => (200, m, b.to_vec()),
+   437	                None => (404, "text/plain", b"not found".to_vec()),
+   438	            }
+
+=== serve.rs: desktop open/close lifecycle (306-346) ===
+   306	static DESKTOP_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+   307	
+   308	fn desktop_open(ctx: &ServeCtx) -> Result<u16, String> {
+   309	    let instance = running_instance(&ctx.profile)?;
+   310	    // guest 侧 X 栈拉起（幂等——已开直接返回）。
+   311	    // 诚实验证（0.8.8 实测）：guest_script 不看远端退出码——脚本缺失
+   312	    // 时 stdout 为空也算"成功"。start 后必须 status 验证确实 up，
+   313	    // 老 provision guest 无此资产时给出可行动文案而非假成功。
+   314	    creance_vm::vm::guest_script(
+   315	        &ctx.profile,
+   316	        &instance,
+   317	        "sh /usr/local/bin/creance-oauth start",
+   318	    )?;
+   319	    let status = creance_vm::vm::guest_script(
+   320	        &ctx.profile,
+   321	        &instance,
+   322	        "sh /usr/local/bin/creance-oauth status 2>/dev/null || echo missing",
+   323	    )
+   324	    .unwrap_or_else(|_| "missing".to_owned());
+   325	    if !status.trim().ends_with("up") {
+   326	        return Err(
+   327	            "guest 缺少桌面串流资产（creance-oauth/Xvnc）——该环境是旧版 provision，请重建环境（creance up 全新实例）后重试"
+   328	                .to_owned(),
+   329	        );
+   330	    }
+   331	    DESKTOP_OPEN.store(true, std::sync::atomic::Ordering::Relaxed);
+   332	    // 返回伪端口 0：不再有 ssh -L 监听端口——桌面经 /api/desktop-ws 桥接，
+   333	    // 调用方只需要知道"栈已 up"。返回值保持数字形态兼容现有调用点。
+   334	    Ok(0)
+   335	}
+   336	
+   337	fn desktop_close(ctx: &ServeCtx) {
+   338	    DESKTOP_OPEN.store(false, std::sync::atomic::Ordering::Relaxed);
+   339	    if let Ok(instance) = running_instance(&ctx.profile) {
+   340	        let _ = creance_vm::vm::guest_script(
+   341	            &ctx.profile,
+   342	            &instance,
+   343	            "sh /usr/local/bin/creance-oauth stop",
+   344	        );
+   345	    }
+   346	}
+
+=== desktop.rs: WS<->ssh -W bridge (22-55,78-100) ===
+    22	    let resp = format!(
+    23	        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\nSec-WebSocket-Protocol: binary\r\n\r\n"
+    24	    );
+    25	    stream
+    26	        .write_all(resp.as_bytes())
+    27	        .map_err(|e| e.to_string())?;
+    28	
+    29	    let instance = crate::serve::running_instance(profile)?;
+    30	    let target = creance_vm::vm::ssh_target(profile, &instance)?;
+    31	    let mut cmd = Command::new("ssh");
+    32	    creance_vm::vm::apply_ssh_options(&mut cmd, &target);
+    33	    cmd.arg("-o")
+    34	        .arg("StrictHostKeyChecking=yes")
+    35	        // -W：把 guest loopback 的 Xvnc 端口 multiplex 到 stdio——无 -L
+    36	        // 监听端口、无 pty、无远端命令，字节流即 RFB。
+    37	        .arg("-W")
+    38	        .arg("127.0.0.1:5900")
+    39	        .arg("127.0.0.1");
+    40	    cmd.stdin(Stdio::piped())
+    41	        .stdout(Stdio::piped())
+    42	        .stderr(Stdio::null());
+    43	    let mut child = cmd.spawn().map_err(|e| format!("ssh 隧道失败：{e}"))?;
+    44	    let mut child_stdout = child.stdout.take().expect("piped");
+    45	    let mut child_stdin = child.stdin.take().expect("piped");
+    46	
+    47	    // guest→browser 泵：RFB 字节流包成 binary WS 帧
+    48	    let mut up = stream.try_clone().map_err(|e| e.to_string())?;
+    49	    let pump = std::thread::spawn(move || {
+    50	        let mut buf = [0u8; 16384];
+    51	        loop {
+    52	            match child_stdout.read(&mut buf) {
+    53	                Ok(0) | Err(_) => break,
+    54	                Ok(n) => {
+    55	                    if ws::write_frame(&mut up, 0x2, &buf[..n]).is_err() {
+    78	    }
+    79	    // 终了纪律与 term 相同：browser 断开=ssh 必死
+    80	    let _ = child.kill();
+    81	    let _ = child.wait();
+    82	    let _ = pump.join();
+    83	    Ok(())
+    84	}
+
+=== provision.rs: guest Xvnc stack + no websockify (90-130) ===
+    90	# killed when it ends. Bound to 127.0.0.1; the host reaches it over the
+    91	# ssh forward, never over the net.
+    92	cat > /usr/local/bin/creance-oauth <<'OAUTHCHAN'
+    93	#!/bin/sh
+    94	TL="${{HOME:-/tmp}}/creance-oauth.log"
+    95	. /etc/profile.d/session-env.sh 2>/dev/null || true
+    96	case "${{1:-start}}" in
+    97	  start)
+    98	    if pgrep -f 'Xvnc :99' >/dev/null 2>&1; then
+    99	      echo 'oauth channel already up'
+   100	      exit 0
+   101	    fi
+   102	    # setsid: the invoking ssh session ends right after start; background
+   103	    # children must outlive its hangup to keep the channel alive.
+   104	    setsid Xvnc :99 -geometry 1280x800 -depth 24 -rfbport 5900 -localhost -SecurityTypes None >>"$TL" 2>&1 &
+   105	    sleep 1
+   106	    setsid env DISPLAY=:99 openbox-session >>"$TL" 2>&1 &
+   107	    # Timezone-follow: a gate-open observation may have parked the exit
+   108	    # canonical zone in ~/.creance-tz — it wins over the provision-time
+   109	    # SESSION_TZ.
+   110	    CREANCE_TZ="$(cat "${{HOME:-/tmp}}/.creance-tz" 2>/dev/null || echo "$SESSION_TZ")"
+   111	    setsid env TZ="$CREANCE_TZ" DISPLAY=:99 LANG="$SESSION_LOCALE" \
+   112	      /usr/local/bin/creance-browser --no-sandbox --lang="$SESSION_LANGUAGE" \
+   113	      --load-extension=/usr/local/share/creance-fp \
+   114	      --start-maximized about:blank >>"$TL" 2>&1 &
+   115	    # STRICT-REVIEW §5.3 第二层：guest 不再有 websockify/Python 串流面——
+   116	    # Xvnc:5900 由宿主 Rust 桥经 ssh -W 直抵，noVNC 资产宿主内嵌。
+   117	    echo 'oauth channel up (Xvnc :99 rfb 5900, host-bridged)'
+   118	    ;;
+   119	  stop)
+   120	    pkill -f 'creance-chrome' 2>/dev/null
+   121	    pkill -f 'openbox' 2>/dev/null
+   122	    pkill -f 'Xvnc :99' 2>/dev/null
+   123	    echo 'oauth channel down'
+   124	    ;;
+   125	  status)
+   126	    pgrep -f 'Xvnc :99' >/dev/null 2>&1 && echo up || echo down
+   127	    ;;
+   128	esac
+   129	OAUTHCHAN
+   130	# Guest 认证桥调用端（0.7 插件协议）：token/端口不落 provision——
+
+=== provision.rs: toolchain apt Xvnc (380-393) ===
+   380	    curl -fsSL -m 240 -o /tmp/creance-chrome.zip "https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.88/$CREANCE_CFT_DIR/chrome-$CREANCE_CFT_DIR.zip" >> /var/log/creance-toolchain.log 2>&1
+   381	    echo "chrome download rc=$?" >> /var/log/creance-toolchain.log
+   382	    echo "$CREANCE_CFT_SHA256  /tmp/creance-chrome.zip" | sha256sum -c - >> /var/log/creance-toolchain.log 2>&1 || rm -f /tmp/creance-chrome.zip
+   383	    [ -f /tmp/creance-chrome.zip ] && apt-get install '"$APT_OPTS"' -y -qq unzip >> /var/log/creance-toolchain.log 2>&1 \
+   384	      && unzip -q -o /tmp/creance-chrome.zip -d /tmp >> /var/log/creance-toolchain.log 2>&1 \
+   385	      && mv "/tmp/chrome-$CREANCE_CFT_DIR" /usr/local/lib/creance-chrome 2>> /var/log/creance-toolchain.log \
+   386	      && ln -sf /usr/local/lib/creance-chrome/chrome /usr/local/bin/creance-browser 2>> /var/log/creance-toolchain.log \
+   387	      || rm -rf "/tmp/chrome-$CREANCE_CFT_DIR" /tmp/creance-chrome.zip
+   388	    apt-get install '"$APT_OPTS"' -y -qq libnss3 libnspr4 libasound2t64 libatk-bridge2.0-0 libatk1.0-0 libcups2 libdrm2 libgbm1 libgtk-3-0 libxcomposite1 libxdamage1 libxkbcommon0 libxrandr2 libxfixes3 libpango-1.0-0 libcairo2 xdg-utils fonts-liberation >> /var/log/creance-toolchain.log 2>&1 || true
+   389	    apt-get install '"$APT_OPTS"' -y -qq tigervnc-standalone-server openbox >> /var/log/creance-toolchain.log 2>&1 || true
+   390	    echo "chrome install rc=$? browser=$(command -v creance-browser || echo missing) vnc=$(command -v Xvnc || echo missing)" >> /var/log/creance-toolchain.log
+   391	  fi
+   392	  apt-get install '"$APT_OPTS"' -y -qq git socat xz-utils >> /var/log/creance-toolchain.log 2>&1 || true
+   393	  echo "toolchain end node=$(/usr/local/bin/node -v 2>/dev/null || command -v node || echo missing) claude=$(command -v claude || echo missing)" >> /var/log/creance-toolchain.log
+
+=== ui/src/desktop.ts: noVNC no-subprotocol WS (1-28) ===
+     1	// 桌面串流查看器（STRICT-REVIEW §5.3 第二层）：noVNC 资产宿主内嵌，
+     2	// 浏览器 WebSocket → serve 的 Rust 桥 → ssh -W → guest Xvnc:5900。
+     3	// guest 不再有 websockify/Python 面。
+     4	import RFB from '@novnc/novnc/lib/rfb.js';
+     5	
+     6	function token(): string {
+     7	  return document.querySelector('meta[name="creance-token"]')?.getAttribute('content') ?? '';
+     8	}
+     9	
+    10	const statusEl = document.getElementById('desktop-status')!;
+    11	const screenEl = document.getElementById('desktop-screen')!;
+    12	
+    13	const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+    14	const url = `${proto}://${location.host}/api/desktop-ws?token=${encodeURIComponent(token())}`;
+    15	
+    16	const rfb = new RFB(screenEl, url, {});
+    17	rfb.scaleViewport = true;
+    18	rfb.resizeSession = false;
+    19	rfb.addEventListener('connect', () => {
+    20	  statusEl.textContent = '已连接';
+    21	});
+    22	rfb.addEventListener('disconnect', (e: Event) => {
+    23	  const detail = (e as CustomEvent).detail;
+    24	  statusEl.textContent = detail?.clean ? '已断开' : '连接中断——桌面未在运行？';
+    25	});
+    26	rfb.addEventListener('securityfailure', (e: Event) => {
+    27	  statusEl.textContent = `安全协商失败：${(e as CustomEvent).detail?.reason ?? '未知'}`;
+    28	});
+
+=== app/tauri.conf.json (CSP) ===
+     1	{
+     2	  "$schema": "https://schema.tauri.app/config/2",
+     3	  "productName": "creance",
+     4	  "version": "0.9.4",
+     5	  "identifier": "dev.creance.app",
+     6	  "build": {
+     7	    "frontendDist": "ui"
+     8	  },
+     9	  "app": {
+    10	    "windows": [],
+    11	    "security": {
+    12	      "csp": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: http://127.0.0.1:*; connect-src 'self' http://127.0.0.1:* ws://127.0.0.1:*; frame-src 'self' http://127.0.0.1:*; object-src 'none'; base-uri 'none'; form-action 'none'"
+    13	    }
+    14	  },
+    15	  "bundle": {
+    16	    "active": true,
+    17	    "targets": "all",
+    18	    "icon": [
+    19	      "icons/icon.png"
+    20	    ]
+    21	  }
+    22	}
+=== app/src/main.rs: IPC commands (50-76) ===
+    50	#[tauri::command]
+    51	fn creance_up() -> i32 {
+    52	    let profile = profile();
+    53	    let instance =
+    54	        creance_vm::vm::instance_name(&profile, &creance_vm::vm::environment_dir(&profile));
+    55	    creance_vm::vm::up(&profile, &instance)
+    56	}
+    57	
+    58	#[tauri::command]
+    59	fn creance_stop() -> i32 {
+    60	    let profile = profile();
+    61	    let instance =
+    62	        creance_vm::vm::instance_name(&profile, &creance_vm::vm::environment_dir(&profile));
+    63	    creance_vm::vm::stop_vm(&profile, &instance)
+    64	}
+    65	
+    66	#[tauri::command]
+    67	fn proxy_start() -> i32 {
+    68	    let profile = profile();
+    69	    match creance_proxy::start_managed(&profile, &creance_vm::config::config_path()) {
+    70	        Ok(()) => 0,
+    71	        Err(e) => {
+    72	            eprintln!("creance: {e}");
+    73	            1
+    74	        }
+    75	    }
+    76	}
+
+=== app/src/main.rs: in-process serve + external window (78-102) ===
+    78	fn main() {
+    79	    let profile = profile();
+    80	    let config_path = creance_vm::config::config_path();
+    81	
+    82	    // 进程内起 workbench（端口=系统分配的空闲口），窗口再指过去。
+    83	    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+    84	    let port = listener.local_addr().unwrap().port();
+    85	    drop(listener); // serve 重新绑定同一端口
+    86	    {
+    87	        let (profile, config_path) = (profile.clone(), config_path.clone());
+    88	        std::thread::spawn(move || {
+    89	            if let Err(e) = creance::serve::serve(&profile, &config_path, port) {
+    90	                eprintln!("creance serve stopped: {e}");
+    91	            }
+    92	        });
+    93	    }
+    94	
+    95	    tauri::Builder::default()
+    96	        .setup(move |app| {
+    97	            let url: tauri::Url = format!("http://127.0.0.1:{port}").parse().unwrap();
+    98	            let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
+    99	                .title("creance")
+   100	                .inner_size(1024.0, 720.0)
+   101	                .min_inner_size(720.0, 480.0)
+   102	                .build()?;
+
+=== app/src/main.rs: tray/quit (113-160) ===
+   113	            // 托盘菜单：窗口/核心生命周期/退出——不只一个被动图标。
+   114	            let show = MenuItem::with_id(app, "show", "显示窗口", true, None::<&str>)?;
+   115	            let start = MenuItem::with_id(app, "start", "启动核心", true, None::<&str>)?;
+   116	            let stop = MenuItem::with_id(app, "stop", "停止核心", true, None::<&str>)?;
+   117	            let quit = MenuItem::with_id(app, "quit", "退出 creance", true, None::<&str>)?;
+   118	            let menu = Menu::with_items(app, &[&show, &start, &stop, &quit])?;
+   119	
+   120	            let tray = TrayIconBuilder::new()
+   121	                .icon(app.default_window_icon().unwrap().clone())
+   122	                .menu(&menu)
+   123	                .tooltip("creance — 巡检中")
+   124	                .on_menu_event(|app, event| match event.id().as_ref() {
+   125	                    "show" => {
+   126	                        if let Some(w) = app.get_webview_window("main") {
+   127	                            let _ = w.show();
+   128	                            let _ = w.set_focus();
+   129	                        }
+   130	                    }
+   131	                    "start" => start_core(),
+   132	                    "stop" => stop_core(),
+   133	                    "quit" => app.exit(0),
+   134	                    _ => {}
+   135	                })
+   136	                .build(app)?;
+   137	            // 托盘巡检：每 5s 采一次 /api/status。
+   138	            std::thread::spawn(move || loop {
+   139	                let tip = match status_get(port) {
+   140	                    Some(v) => {
+   141	                        let core = v["core_running"].as_bool().unwrap_or(false);
+   142	                        let nodes = v["nodes"].as_u64().unwrap_or(0);
+   143	                        format!(
+   144	                            "creance — 核心{} · 节点 {} · {}",
+   145	                            if core { "运行" } else { "停止" },
+   146	                            nodes,
+   147	                            v["instance"].as_str().unwrap_or("?")
+   148	                        )
+   149	                    }
+   150	                    None => "creance — serve 不可达".to_owned(),
+   151	                };
+   152	                let _ = tray.set_tooltip(Some(&tip));
+   153	                std::thread::sleep(Duration::from_secs(5));
+   154	            });
+   155	            Ok(())
+   156	        })
+   157	        .invoke_handler(tauri::generate_handler![creance_up, creance_stop, proxy_start])
+   158	        .run(tauri::generate_context!())
+   159	        .expect("error while running creance desktop");
+   160	}
+
+=== scripts/ci.sh: ui test gate + no tsc (30-45) ===
+    30	fi
+    31	echo "== rustdoc =="; RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps --workspace
+    32	echo "== ui tests =="
+    33	# 前端单测（对比度、token 扫描）。node 不在 PATH 时跳过并明示——
+    34	# 夜审环境无 node 是既定决策，本地与推送前门禁必须跑。
+    35	if command -v node >/dev/null 2>&1 && [ -d ui/node_modules ]; then
+    36	    (cd ui && npx vitest run)
+    37	else
+    38	    echo "node or ui/node_modules unavailable — ui tests skipped (install and run locally before pushing)"
+    39	fi
+    40	echo "== semver =="
+    41	# cargo-semver-checks compares the public API of HEAD against the
+    42	# previous tag — a silent breaking change to a lib crate fails here.
+    43	# Skipped (with a notice) when the tool is not installed.
+    44	if command -v cargo-semver-checks >/dev/null 2>&1; then
+    45	    PREV_TAG=$(git tag --sort=-v:refname | grep -v "^$(git describe --tags --exact-match 2>/dev/null || true)$" | head -1 || true)

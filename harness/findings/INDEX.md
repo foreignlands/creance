@@ -3,15 +3,23 @@
 | # | 严重度 | 标题 | 攻击面 | 状态 |
 |---|---|---|---|---|
 <!-- NNN | S? | 一句话 | A? | 待修复/已修复(commit)/误报 -->
-| 131 | S5 | 0.10 语义变化后声明面陈旧：E3/F2 仍写 CSRF 精确匹配正确，G4/F-047/STATE/QUICKSTART 仍以 90s 租期封顶 | T6 声明面 | 待修复 |
-| 130 | S4 | Tauri 壳 external-origin 使自定义 IPC 实际不可达且成死代码；CSP 不作用于 serve 页面；无单实例/退出清理契约 | A11 | 待修复 |
-| 129 | S5 | UI 测试门禁假绿：干净环境 CI 跳过 vitest；真实 npm ci+test 当前 HEAD token-discipline 11 处红 | A10/测试管线 | 待修复 |
-| 128 | S4 | serve 静态资产无 CSP/安全头/缓存策略；`next.html` 生产可达；query 未剥离；旧页内联事件/样式 | A10 | 待修复 |
-| 127 | S5 | 36622ca 五枚续约变异声明不成立：m2 错误续约、m3 定罪后续约、m4 移除无基线门实测全绿 | C3/变异钉 | 待修复 |
-| 126 | S2 | 任意回环 Origin 覆盖 13 个 serve POST：开关核心、改选出口、写 exit policy、驱动 guest 安装/桌面通道 | A9 | 待修复 |
-| 125 | S4 | gate close 不清证据状态：陈旧 sample 跨授权消费；同 tick 熔断后仍可按旧 open 快照续约/改写状态 | C3 | 待修复 |
-| 124 | S2 | 租期续约只要求同国 trace：同国 IP 漂移仍续约、无授权代际/硬上限，renew 命令零新证据 | C3/G3 | 待修复 |
-| 123 | S2 | 桌面通道端到端 CSRF：guest 6080 恶意页经 no-cors/beacon/text-plain form 写宿主 store，终端 WS OPEN | A9 | 待修复 |
+| 139 | S5 | 流程门禁仍未修：`tsc --noEmit` 红且不在 build/test/CI；干净 checkout 的 ci.sh 继续跳过 UI 测试打印 OK；check-ui-dist 未接线 | A10/测试管线 | 待修复 |
+| 138 | S4 | layer-3「收紧」的 Tauri CSP 对 external 窗口零生效；serve 头真实生效但 next/query/HEAD/cache/unsafe-inline 残余 | A11/A10 | 待修复 |
+| 137 | S4 | layer-2 真实 Xvnc 端到端未验证：provision apt `|| true` + toolchain-done 可致永久缺失；RFB greeting 从未读过 | A13/H1 | 待修复（未验证） |
+| 136 | S5 | 预认证阶段先读 1 MiB body；64 个半开 pre-auth 连接占满 64 槽（本机自伤） | F2 | 待修复 |
+| 135 | S5 | 令牌生命周期/比较卫生：非常量时间、POST/term/desktop 终身同令牌、0600 与 WS 门无测试 | A12/测试管线 | 待修复 |
+| 134 | S4 | 第二个 serve 覆盖 `<profile>/serve-token`：运行中的 serve 与 CLI/脚本脱钩，退出后陈旧令牌继续落盘 | A14 | 待修复 |
+| 133 | S3 | 桌面桥在真实浏览器 100% 连不上：服务端对未协商的 WS 主动选 `Sec-WebSocket-Protocol: binary` | A13 | 待修复 |
+| 132 | S2 | DNS rebinding 回归：Host 未校验 + 第二道门 Origin==Host，同源读 meta 令牌后打全部 13 POST/term/desktop-ws | A12 | 待修复 |
+| 131 | S5 | 0.10 语义变化后声明面陈旧：E3/F2 仍写 CSRF 精确匹配正确，G4/F-047/STATE/QUICKSTART 仍以 90s 租期封顶 | T6 声明面 | 部分修复（ecea357 更新 E3；但 F2/G3/QUICKSTART 仍以 90s/精确匹配为论据，且新 E3 未提 DNS rebind） |
+| 130 | S4 | Tauri 壳 external-origin 使自定义 IPC 实际不可达且成死代码；CSP 不作用于 serve 页面；无单实例/退出清理契约 | A11 | 待修复（app/src/main.rs 自 5d9b129 未变；tauri CSP 收紧无实效见 F-138） |
+| 129 | S5 | UI 测试门禁假绿：干净环境 CI 跳过 vitest；真实 npm ci+test 当前 HEAD token-discipline 11 处红 | A10/测试管线 | 部分修复（真实 vitest 现绿——11 处系 token 正则误报；CI 跳过/tsc 未接见 F-139） |
+| 128 | S4 | serve 静态资产无 CSP/安全头/缓存策略；`next.html` 生产可达；query 未剥离；旧页内联事件/样式 | A10 | 部分修复（ecea357 已下发 CSP/nosniff/referrer/frame-ancestors；next/query/HEAD/cache 见 F-138） |
+| 127 | S5 | 36622ca 五枚续约变异声明不成立：m2 错误续约、m3 定罪后续约、m4 移除无基线门实测全绿 | C3/变异钉 | 待修复（ecea357 gate 树与 5d9b129 相同，变异矩阵结论沿用） |
+| 126 | S2 | 任意回环 Origin 覆盖 13 个 serve POST：开关核心、改选出口、写 exit policy、驱动 guest 安装/桌面通道 | A9 | 已修复（9f6d8ba 令牌门；DNS rebind 残余另立 F-132） |
+| 125 | S4 | gate close 不清证据状态：陈旧 sample 跨授权消费；同 tick 熔断后仍可按旧 open 快照续约/改写状态 | C3 | 待修复（ecea357 gate 树与 5d9b129 相同，未变） |
+| 124 | S2 | 租期续约只要求同国 trace：同国 IP 漂移仍续约、无授权代际/硬上限，renew 命令零新证据 | C3/G3 | 待修复（ecea357 gate 树与 5d9b129 相同，未变） |
+| 123 | S2 | 桌面通道端到端 CSRF：guest 6080 恶意页经 no-cors/beacon/text-plain form 写宿主 store，终端 WS OPEN | A9 | 已修复（7f1569f 结构上移除 guest 页面/ssh -L；新残余 F-132/F-133） |
 | 122 | S5 | F-116 钉可绕：`grace` 改名 `warm` 绕过词禁（阈值实为 4）；`from_millis(500)+from_millis(300)` 复合表达式保留计数周期变 800ms | F-116 修复面 | 已修复（main-session，实机复验：tick/inc 行 verbatim+fuse 区 let mut 数钉+布尔旗/算术助手禁） |
 | 121 | S5 | F-115 白名单只数行首：`/bin/systemctl disable egress-""lock.service`、引号拆词第二 unit 全绿 | F-115 修复面 | 已修复（main-session：引号合并规范化+systemctl/egress-lock 任意位置白名单+systemd/ 精确计数） |
 | 120 | S5 | F-114 终止行 trim 比较：` SKIPRULES` 缩进终止对 dash 不成立；`exec`/`exit`/`false`(set -e) 早退全绿 | F-114 修复面 | 已修复（main-session：终止行 `*x==tag` 精确+行首动词 token 禁+inner sh -c 豁免+整脚本 sh -e stub 执行测试） |
