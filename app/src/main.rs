@@ -78,6 +78,28 @@ fn proxy_start() -> i32 {
 fn main() {
     let profile = profile();
     let config_path = creance_vm::config::config_path();
+    // D5 single instance: hold an exclusive lock in the profile for the
+    // process lifetime. A second launch exits instead of starting another
+    // serve/VM control plane. (The Tauri plugin needs a registry fetch that
+    // this sandbox blocks; a std file lock is equivalent for dogfood.)
+    let lock_path = std::path::Path::new(&config_path)
+        .parent()
+        .map(|p| p.join("app.lock"))
+        .unwrap_or_else(|| std::path::PathBuf::from("app.lock"));
+    let _instance_lock = match std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .open(&lock_path)
+    {
+        Ok(file) => match file.try_lock() {
+            Ok(()) => Some(file),
+            Err(_) => {
+                eprintln!("creance is already running");
+                return;
+            }
+        },
+        Err(_) => None,
+    };
 
     // 进程内起 workbench（端口=系统分配的空闲口），窗口再指过去。
     let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
