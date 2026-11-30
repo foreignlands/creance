@@ -9,7 +9,7 @@
 //! - `POST /control` → one [`GateCommand`], authenticated with
 //!   `Authorization: Bearer <token>` and `Host: gate`; anything else is 403
 //!
-//! Actions `check`/`fault`/`grant`/`renew` open or probe the gate only while
+//! Actions `check`/`fault`/`grant` open or probe the gate only while
 //! the applied proxy configuration still validates; `close` tears it down
 //! with a reason; `proxy-revision` adopts a changed exit after verifying the
 //! rest of the configuration survived (or only the exit-policy binding was
@@ -31,8 +31,14 @@ use std::time::{Duration, Instant};
 /// The safety contract every status carries.
 pub const POLICY: &str = "session-safety/3";
 
-/// How long an opened gate may stay open without a renewal.
-const OPEN_LEASE: Duration = Duration::from_secs(90);
+/// How long an opened gate may stay open without a renewal. Sampling runs
+/// every 15s (see the watchdog), so the lease tolerates two missed samples.
+const OPEN_LEASE: Duration = Duration::from_secs(60);
+/// One authorization may never live longer than this, however many samples
+/// pass: the owner must re-run the full gate-open flow.
+const OPEN_MAX: Duration = Duration::from_secs(30 * 60);
+/// Exit-evidence sampling cadence; the watchdog ticks every 500ms.
+const EVIDENCE_EVERY_TICKS: u32 = 30;
 /// How long a check window may run before the gate closes itself.
 const CHECK_LEASE: Duration = Duration::from_secs(180);
 mod client;
@@ -89,6 +95,12 @@ pub struct GateStatus {
     /// Identifies the open check window; a grant must carry it back.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub check_id: String,
+    /// Seconds since the current one-shot authorization; the hard-cap clock.
+    #[serde(default)]
+    pub open_for_s: u64,
+    /// Hard cap for one authorization, in seconds.
+    #[serde(default)]
+    pub max_open_s: u64,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub counts: std::collections::BTreeMap<String, u64>,
 }
@@ -151,6 +163,10 @@ struct GateInner {
     epoch: u64,
     opened_at: Option<Instant>,
     lease: Duration,
+    /// Start of the current one-shot authorization; independent of the
+    /// renewable lease, so a stream of passing samples cannot keep one
+    /// authorization alive forever.
+    authorized_at: Option<Instant>,
     report: Option<SafetyReport>,
     check_id: String,
     counts: std::collections::BTreeMap<String, u64>,
@@ -168,6 +184,11 @@ impl GateInner {
             policy: POLICY.to_owned(),
             epoch: self.epoch,
             check_id: self.check_id.clone(),
+            open_for_s: self
+                .authorized_at
+                .map(|t| t.elapsed().as_secs())
+                .unwrap_or(0),
+            max_open_s: OPEN_MAX.as_secs(),
             counts: self.counts.clone(),
         }
     }
@@ -177,6 +198,7 @@ impl GateInner {
         self.reason = truncate_utf8(reason, 200).to_owned();
         self.epoch += 1;
         self.opened_at = None;
+        self.authorized_at = None;
         self.report = None;
         self.check_id.clear();
         *self.counts.entry("closed".to_owned()).or_default() += 1;
@@ -257,23 +279,57 @@ pub struct Gate {
 #[derive(Default)]
 struct EvidenceState {
     in_flight: bool,
-    result: Option<Result<(creance_net::trace::ExitSample, bool), String>>,
+    result: Option<Result<(Config, creance_net::trace::ExitSample, bool), String>>,
+    /// Consecutive passing samples in the current authorization epoch.
+    /// Renewal needs two, so one lucky relay hop cannot buy a lease.
+    streak: u32,
+    /// Epoch the in-flight sample was started under; a sample that lands
+    /// after a close/re-open must never renew the new authorization.
+    epoch: u64,
+    /// 500ms ticks since the last sample start.
+    ticks: u32,
 }
 
-/// Conviction rule for a sampled exit against the grant-time baseline:
-/// only a country change proves divergence. An IP-only drift is counted
-/// (relay pools can rotate same-country exits legitimately) and a
-/// missing baseline skips the verdict entirely.
+/// Conviction rule for a sampled exit against the grant-time baseline.
+/// Country drift is the first gate, but country alone is not the policy: the
+/// sample re-runs the exact grant-time exit policy (static anchor, mainland
+/// deny list, scope) and the four-tuple fingerprint, so a relay that swaps
+/// the anchor inside the same country still closes the wire. IP-only drift
+/// is counted, never convicted (relay pools rotate same-country exits).
 fn evidence_verdict(
+    cfg: &Config,
     report: Option<&SafetyReport>,
     sample: &creance_net::trace::ExitSample,
 ) -> Option<String> {
     let baseline = report.and_then(|r| r.checks.get("exit_country"))?;
-    if !baseline.is_empty() && sample.country != *baseline {
-        Some(format!("出口证据漂移：{baseline} → {}", sample.country))
-    } else {
-        None
+    if baseline.is_empty() {
+        return None;
     }
+    if sample.country != *baseline {
+        return Some(format!("出口证据漂移：{baseline} → {}", sample.country));
+    }
+    let location = creance_vm::exit_policy::Location {
+        ip: sample.ip.clone(),
+        country_code: sample.country.clone(),
+        region: String::new(),
+        city: String::new(),
+        country: String::new(),
+        region_code: String::new(),
+        timezone: String::new(),
+    };
+    let (state, message) = cfg.exit_policy.evaluate(&sample.ip, Some(&location));
+    if state != creance_vm::exit_policy::State::Passed {
+        return Some(format!("出口政策漂移：{message}"));
+    }
+    if let Some(Err(reason)) = creance_vm::exit_policy::fingerprint_verdict(
+        &sample.country,
+        &cfg.timezone,
+        &cfg.locale,
+        &cfg.browser_language,
+    ) {
+        return Some(format!("出口指纹漂移：{reason}"));
+    }
+    None
 }
 
 /// The owner of one running gate: keeps the server alive while held, stops

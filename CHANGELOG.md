@@ -29,6 +29,18 @@
 - `docs/STAGE0-STATE-MACHINE.md`：就绪状态机 + 每指示后端数据来源。
 - `docs/ADR-2026-11-29-frontend.md`：技术选型（待业主确认）。
 
+## [Unreleased]
+
+### Fixed
+- Gate lease (F-124/125/127): 60s TTL with 15s evidence sampling; renewal
+  needs two consecutive samples and re-runs the full exit policy plus the
+  four-tuple fingerprint (country-only drift no longer suffices); samples
+  are epoch-bound so a pre-close sample cannot renew a new authorization;
+  close clears collected/in-flight evidence; one authorization is hard-capped
+  at 30 minutes and must re-run the full gate-open flow; the evidence-free
+  `renew` control action is removed. Empty persona timezone is treated as
+  unknown, not a fingerprint mismatch.
+
 ## [0.9.4] - 2026-11-28
 
 ### TUN 透明出口——agent 零感知出网（0.8 产品化轮的底层解锁）

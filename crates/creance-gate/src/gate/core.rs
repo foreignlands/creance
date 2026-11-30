@@ -5,6 +5,24 @@ fn status_json(s: &GateStatus) -> Vec<u8> {
 }
 
 impl Gate {
+    /// Close the gate and invalidate any in-flight/collected evidence.
+    /// Callers that already hold the evidence lock reset it themselves;
+    /// `try_lock` avoids a lock-order inversion with the sample handler.
+    fn close_with(&self, inner: &mut GateInner, reason: &str) {
+        inner.close(reason);
+        if let Ok(mut ev) = self.evidence.try_lock() {
+            ev.result = None;
+            ev.in_flight = false;
+            ev.streak = 0;
+            ev.ticks = 0;
+            ev.epoch = inner.epoch;
+        }
+    }
+
+    fn close_locked(&self, reason: &str) {
+        let mut inner = lock_or_recover(&self.inner);
+        self.close_with(&mut inner, reason);
+    }
     /// Starts a gate: creates the record in `instance_dir` (socket path,
     /// token, run id) and spawns the control server. The returned handle
     /// owns the gate's lifetime — dropping it stops the server and removes
@@ -79,6 +97,7 @@ impl Gate {
                 epoch: 0,
                 opened_at: None,
                 lease: CHECK_LEASE,
+                authorized_at: None,
                 report: None,
                 check_id: String::new(),
                 counts: std::collections::BTreeMap::new(),
@@ -108,9 +127,6 @@ impl Gate {
             // wire 切断——端到端 ≤2s。零泄漏由 guest 侧 iptables 兜底
             // （guest 本就只有 NAT 主机白名单 + 隧道一条路）。
             let mut core_down_ticks = 0u32;
-            // ~30s at the 500ms tick: interval between exit-evidence
-            // samples while the gate is Open.
-            let mut evidence_ticks = 0u32;
             let mut gate_sync_ticks = 0u32;
             let mut wire_sync_ticks = 0u32;
             loop {
@@ -122,10 +138,18 @@ impl Gate {
                     return;
                 }
                 let mut inner = lock_or_recover(&watchdog.inner);
+                if let Some(authorized) = inner.authorized_at
+                    && authorized.elapsed() > OPEN_MAX
+                {
+                    watchdog.close_with(
+                        &mut inner,
+                        "单次授权硬上限（30 分钟）到期，需重新检查授权",
+                    );
+                }
                 if let (Some(opened), lease) = (inner.opened_at, inner.lease)
                     && opened.elapsed() > lease
                 {
-                    inner.close("检测租期到期，等待重新检查");
+                    watchdog.close_with(&mut inner, "检测租期到期，等待重新检查");
                 }
                 // 0.4: the VM's wire follows the gate. Closed gate → the ssh -R
                 // tunnel must be down; Open/Checking → it must be up. Healing is
@@ -367,7 +391,7 @@ impl Gate {
                     } else {
                         core_down_ticks += 1;
                         if core_down_ticks >= 3 {
-                            lock_or_recover(&watchdog.inner).close("代理核心不可达，自动熔断");
+                            watchdog.close_locked("代理核心不可达，自动熔断");
                             core_down_ticks = 0;
                         }
                     }
@@ -378,23 +402,37 @@ impl Gate {
                 // 判定；失败只计数，上游抖动不定罪。授权时无国别基线
                 // （旧报告/无观测）则跳过。
                 if open {
-                    evidence_ticks += 1;
                     let mut ev = lock_or_recover(&watchdog.evidence);
+                    ev.ticks = ev.ticks.saturating_add(1);
                     if let Some(result) = ev.result.take() {
                         ev.in_flight = false;
                         let mut inner = lock_or_recover(&watchdog.inner);
                         match result {
-                            Ok((sample, corroborated)) => {
-                                if let Some(reason) =
-                                    evidence_verdict(inner.report.as_ref(), &sample)
-                                {
+                            Ok((cfg, sample, corroborated)) => {
+                                if ev.epoch != inner.epoch {
+                                    // A sample from a previous authorization
+                                    // must never renew (or convict) this one.
+                                    ev.streak = 0;
+                                // Policy for renewal is the AUTHORIZED snapshot,
+                                // not whatever the config file says now; a
+                                // widened config must not widen an open gate.
+                                } else if let Some(reason) = evidence_verdict(
+                                    inner.recorded.as_ref().unwrap_or(&cfg),
+                                    inner.report.as_ref(),
+                                    &sample,
+                                ) {
                                     inner.close(&reason);
+                                    ev.streak = 0;
+                                    ev.ticks = 0;
+                                    ev.epoch = inner.epoch;
                                 } else {
-                                    // 续约是挣来的：采样通过 verdict（无漂移定罪）
-                                    // 才把租期起点重置到现在。采样失败只计数、
-                                    // 不续约——上游抖动不定罪，但也不构成健康
-                                    // 证据，租期耗尽后死手开关照常收闸。
-                                    inner.opened_at = Some(Instant::now());
+                                    // 续约是挣来的：连续两个样本通过完整
+                                    // verdict 才重置租期。单次采样不足，
+                                    // 采样失败也不续约——租期耗尽照样收闸。
+                                    ev.streak = ev.streak.saturating_add(1);
+                                    if ev.streak >= 2 {
+                                        inner.opened_at = Some(Instant::now());
+                                    }
                                     let base_ip = inner
                                         .report
                                         .as_ref()
@@ -429,6 +467,7 @@ impl Gate {
                                 }
                             }
                             Err(_) => {
+                                ev.streak = 0;
                                 *inner
                                     .counts
                                     .entry("exit_sample_failed".to_owned())
@@ -442,9 +481,10 @@ impl Gate {
                         .and_then(|r| r.checks.get("exit_country"))
                         .map(|c| !c.is_empty())
                         .unwrap_or(false);
-                    if evidence_ticks >= 60 && !ev.in_flight && has_baseline {
-                        evidence_ticks = 0;
+                    if ev.ticks >= EVIDENCE_EVERY_TICKS && !ev.in_flight && has_baseline {
+                        ev.ticks = 0;
                         ev.in_flight = true;
+                        ev.epoch = lock_or_recover(&watchdog.inner).epoch;
                         drop(ev);
                         let weak = Arc::downgrade(&watchdog);
                         std::thread::spawn(move || {
@@ -460,6 +500,7 @@ impl Gate {
                                                 Instant::now() + Duration::from_secs(10),
                                             )
                                         })
+                                        .map(|(sample, corroborated)| (cfg, sample, corroborated))
                                 });
                                 lock_or_recover(&g.evidence).result = Some(result);
                             }
@@ -681,7 +722,7 @@ impl Gate {
         let config = match config::load(&self.config_path) {
             Ok(c) => c,
             Err(_) => {
-                lock_or_recover(&self.inner).close("配置读取失败，外网保持关闭");
+                self.close_locked("配置读取失败，外网保持关闭");
                 return (409, error_json("配置读取失败，外网保持关闭"));
             }
         };
@@ -718,7 +759,7 @@ impl Gate {
                 &config.proxy_revision,
             )
         {
-            lock_or_recover(&self.inner).close(&format!("代理节点未应用：{e}"));
+            self.close_locked(&format!("代理节点未应用：{e}"));
             return (409, error_json(&format!("代理节点未应用：{e}")));
         }
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -728,6 +769,7 @@ impl Gate {
                 inner.state = GateState::Checking;
                 inner.reason.clear();
                 inner.opened_at = Some(Instant::now());
+                inner.authorized_at = None;
                 inner.lease = CHECK_LEASE;
                 // FINDING-008: the check window gets an id; a grant must
                 // carry it back, tying the report to this window (Go's
@@ -737,7 +779,7 @@ impl Gate {
             }
             "fault" => {
                 // Fault injection only stands during checking; it closes the gate.
-                inner.close("注入故障演练，外网保持关闭");
+                self.close_with(&mut inner, "注入故障演练，外网保持关闭");
                 (200, status_json(&inner.status(&self.run_id)))
             }
             "grant" => {
@@ -760,7 +802,7 @@ impl Gate {
                 if inner.state != GateState::Checking {
                     (409, error_json("仅在检测进行中可以授权开放，外网保持关闭"))
                 } else if command.report_id != inner.check_id || inner.check_id.is_empty() {
-                    inner.close("授权与当前检测窗口不匹配，外网保持关闭");
+                    self.close_with(&mut inner, "授权与当前检测窗口不匹配，外网保持关闭");
                     (409, error_json("授权与当前检测窗口不匹配，外网保持关闭"))
                 } else {
                     match command.report.take() {
@@ -772,6 +814,7 @@ impl Gate {
                             inner.state = GateState::Open;
                             inner.reason.clear();
                             inner.opened_at = Some(Instant::now());
+                            inner.authorized_at = Some(Instant::now());
                             inner.lease = OPEN_LEASE;
                             inner.report = Some(report);
                             (200, status_json(&inner.status(&self.run_id)))
@@ -780,26 +823,15 @@ impl Gate {
                     }
                 }
             }
-            "renew" => {
-                let matches_report = inner
-                    .report
-                    .as_ref()
-                    .map(|r| r.report_id == command.report_id)
-                    .unwrap_or(false);
-                if inner.state == GateState::Open && matches_report {
-                    inner.opened_at = Some(Instant::now());
-                    (200, status_json(&inner.status(&self.run_id)))
-                } else {
-                    inner.close("续期与当前检测不匹配，外网保持关闭");
-                    (409, error_json("续期与当前检测不匹配"))
-                }
-            }
             "close" => {
-                inner.close(if command.reason.is_empty() {
-                    "收到关闭指令，外网保持关闭"
-                } else {
-                    &command.reason
-                });
+                self.close_with(
+                    &mut inner,
+                    if command.reason.is_empty() {
+                        "收到关闭指令，外网保持关闭"
+                    } else {
+                        &command.reason
+                    },
+                );
                 (200, status_json(&inner.status(&self.run_id)))
             }
             "proxy-revision" => match self.sync_proxy_revision_with(&mut inner) {
@@ -808,12 +840,12 @@ impl Gate {
                 // so a routine `proxy-start` on an unchanged config no
                 // longer force-retires an open gate.
                 Ok(SyncOutcome::Adopted) => {
-                    inner.close("代理节点已变更，等待重新检查");
+                    self.close_with(&mut inner, "代理节点已变更，等待重新检查");
                     (200, status_json(&inner.status(&self.run_id)))
                 }
                 Ok(SyncOutcome::Unchanged) => (200, status_json(&inner.status(&self.run_id))),
                 Err(message) => {
-                    inner.close(&message);
+                    self.close_with(&mut inner, &message);
                     (409, error_json(&message))
                 }
             },

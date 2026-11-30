@@ -739,13 +739,25 @@ fn open_gate_with_report(
     fs::create_dir_all(&instance_dir).unwrap();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let live_port = listener.local_addr().unwrap().port();
-    std::mem::forget(listener); // core-liveness probe must keep succeeding
+    // The core-liveness probe connects every 500ms. A never-accepting
+    // listener's backlog fills after ~90s and the probe starts failing —
+    // that is exactly the 101s soak failure (closed "代理核心不可达").
+    // Accept and drop so the fake core behaves like the real one.
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            drop(stream);
+        }
+    });
     let handle = Gate::start(&instance_dir, config_path, profile, instance, live_port).unwrap();
     {
         let mut inner = lock_or_recover(&handle.gate.inner);
         inner.state = GateState::Open;
         inner.opened_at = Some(Instant::now());
+        inner.authorized_at = Some(Instant::now());
         inner.lease = lease;
+        // Renewal evaluates the authorized snapshot, not the file: make the
+        // helper's snapshot a valid passing policy for the test samples.
+        inner.recorded = Some(test_config());
         let checks = [
             ("exit_country".to_owned(), "US".to_owned()),
             ("exit_ip".to_owned(), "1.2.3.4".to_owned()),
@@ -764,13 +776,27 @@ fn open_gate_with_report(
 
 fn inject_sample(
     handle: &GateHandle,
-    result: Result<(creance_net::trace::ExitSample, bool), String>,
+    result: Result<(creance_vm::config::Config, creance_net::trace::ExitSample, bool), String>,
 ) {
     lock_or_recover(&handle.gate.evidence).result = Some(result);
 }
 
-fn us_sample() -> Result<(creance_net::trace::ExitSample, bool), String> {
+fn test_config() -> creance_vm::config::Config {
+    // A valid, policy-off config: the tests here exercise renewal/state,
+    // not exit policy (that has its own tests). An empty/invalid policy is
+    // Unknown and correctly closes the gate.
+    let mut cfg = creance_vm::config::Config::default();
+    cfg.exit_policy.mode = "dynamic".to_owned();
+    cfg.exit_policy.scope = "any".to_owned();
+    cfg
+}
+
+fn us_sample() -> Result<
+    (creance_vm::config::Config, creance_net::trace::ExitSample, bool),
+    String,
+> {
     Ok((
+        test_config(),
         creance_net::trace::ExitSample {
             ip: "1.2.3.4".to_owned(),
             country: "US".to_owned(),
@@ -782,15 +808,19 @@ fn us_sample() -> Result<(creance_net::trace::ExitSample, bool), String> {
 #[test]
 fn passing_sample_renews_open_lease() {
     let (profile, config_path) = prepare_profile();
-    // 1.5s lease: without renewal the gate dies ~1.5s in. A passing sample
-    // injected at ~0.6s must reset the clock so the gate outlives 2x lease.
+    // One passing sample is not enough: renewal needs two consecutive
+    // passing samples (a lucky relay hop must not buy a lease). With a 4s
+    // lease, two samples injected at ~0.6s/~1.0s renew the clock; without
+    // them the gate would die at 4s.
     let handle = open_gate_with_report(
         &profile,
         &config_path,
         "lease-renew",
-        Duration::from_millis(1500),
+        Duration::from_secs(4),
     );
     std::thread::sleep(Duration::from_millis(600));
+    inject_sample(&handle, us_sample());
+    std::thread::sleep(Duration::from_millis(400));
     inject_sample(&handle, us_sample());
     std::thread::sleep(Duration::from_millis(1200));
     {
@@ -801,8 +831,8 @@ fn passing_sample_renews_open_lease() {
             "passing sample must renew the lease"
         );
         assert!(
-            inner.opened_at.unwrap().elapsed() < Duration::from_millis(1300),
-            "opened_at must be reset by the renewal"
+            inner.opened_at.unwrap().elapsed() < Duration::from_millis(2500),
+            "opened_at must be reset by the second passing sample"
         );
     }
     // Renewal is continuous, not one-shot: a second sample keeps it alive
@@ -816,6 +846,89 @@ fn passing_sample_renews_open_lease() {
         "second sample must renew again"
     );
     drop(inner);
+    drop(handle);
+    fs::remove_dir_all(&profile).unwrap();
+}
+
+#[test]
+fn open_lease_survives_101_seconds() {
+    // The original product bug: the agent lost the wire ~90s in because the
+    // lease was 90s and nothing renewed it. At the real 60s lease, samples
+    // every 9s (inside the 15s cadence) must keep it open past 101s.
+    let (profile, config_path) = prepare_profile();
+    let handle = open_gate_with_report(&profile, &config_path, "lease-soak-101", OPEN_LEASE);
+    // No exit_country baseline: the real sampler stands down, so the
+    // injected samples below are the only evidence (no race on the slot).
+    lock_or_recover(&handle.gate.inner)
+        .report
+        .as_mut()
+        .unwrap()
+        .checks
+        .remove("exit_country");
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(101) {
+        std::thread::sleep(Duration::from_millis(9000));
+        inject_sample(&handle, us_sample());
+        let (state, reason, inner_epoch, opened) = {
+            let inner = lock_or_recover(&handle.gate.inner);
+            (
+                inner.state.clone(),
+                inner.reason.clone(),
+                inner.epoch,
+                inner.opened_at.map(|t| t.elapsed()),
+            )
+        };
+        let (streak, ticks, ev_epoch) = {
+            let ev = lock_or_recover(&handle.gate.evidence);
+            (ev.streak, ev.ticks, ev.epoch)
+        };
+        println!(
+            "t={:?} state={:?} reason={:?} streak={} ticks={} ev_epoch={} inner_epoch={} opened={:?}",
+            start.elapsed(),
+            state,
+            reason,
+            streak,
+            ticks,
+            ev_epoch,
+            inner_epoch,
+            opened
+        );
+        assert_eq!(
+            state,
+            GateState::Open,
+            "gate closed at {:?}",
+            start.elapsed()
+        );
+    }
+    drop(handle);
+    fs::remove_dir_all(&profile).unwrap();
+}
+
+#[test]
+#[ignore = "5-minute real-time soak; run explicitly"]
+fn open_lease_soak_five_minutes() {
+    let (profile, config_path) = prepare_profile();
+    let handle = open_gate_with_report(&profile, &config_path, "lease-soak-300", OPEN_LEASE);
+    // No exit_country baseline: the real sampler stands down, so the
+    // injected samples below are the only evidence (no race on the slot).
+    lock_or_recover(&handle.gate.inner)
+        .report
+        .as_mut()
+        .unwrap()
+        .checks
+        .remove("exit_country");
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(300) {
+        std::thread::sleep(Duration::from_millis(9000));
+        inject_sample(&handle, us_sample());
+        let inner = lock_or_recover(&handle.gate.inner);
+        assert_eq!(
+            inner.state,
+            GateState::Open,
+            "gate closed at {:?}",
+            start.elapsed()
+        );
+    }
     drop(handle);
     fs::remove_dir_all(&profile).unwrap();
 }
@@ -861,6 +974,7 @@ fn convicting_sample_closes_instead_of_renewing() {
     inject_sample(
         &handle,
         Ok((
+            creance_vm::config::Config::default(),
             creance_net::trace::ExitSample {
                 ip: "9.9.9.9".to_owned(),
                 country: "DE".to_owned(),
@@ -922,14 +1036,11 @@ fn renewal_source_pins() {
     // 防结构漂移）。
     let prod = include_str!("core.rs");
     let verdict = prod
-        .find("evidence_verdict(inner.report.as_ref(), &sample)")
-        .expect("verdict call");
+        .find("inner.recorded.as_ref().unwrap_or(&cfg)")
+        .expect("verdict call (authorized snapshot)");
     let renew = prod
-        .find(
-            "inner.opened_at = Some(Instant::now());
-                                    let base_ip",
-        )
-        .expect("renewal line");
+        .find("if ev.streak >= 2 {")
+        .expect("renewal gate");
     assert!(renew > verdict, "renewal must follow the verdict");
     let close_idx = prod[verdict..renew]
         .find("inner.close(&reason)")
@@ -1111,18 +1222,23 @@ fn watchdog_fuse_source_pins() {
     let fuse_start = prod.find("let mut core_down_ticks").unwrap();
     let fuse_end = prod.rfind("core_down_ticks = 0;").unwrap();
     let fuse = &prod[fuse_start..fuse_end];
-    // 7 = the four tick counters + the fuse-region temporaries; `let mut cb`
-    // is the control-bridge lock guard, not fuse state.
-    assert_eq!(fuse.matches("let mut").count(), 7, "{fuse}");
+    // 6 = the three tick counters + the fuse-region temporaries; `let mut cb`
+    // is the control-bridge lock guard, not fuse state. The old 4th tick
+    // counter (evidence_ticks) moved into EvidenceState.ticks.
+    assert_eq!(fuse.matches("let mut").count(), 6, "{fuse}");
     assert!(
         !fuse.contains("bool"),
         "fuse softener in watchdog region: bool"
     );
+    // 30: unchanged from before the lease work — the old evidence_ticks
+    // counter was removed from the watchdog region, but `close_locked`
+    // added one `let mut inner`.
     assert_eq!(prod.matches("let mut").count(), 30, "{prod}");
     // splice 的 dead 旗占两枚 `= true;`（F-R33-1/3 修复）——原 3 + 2。
     assert_eq!(prod.matches("= true;").count(), 5, "{prod}");
-    // `let mut dead = false;` 占一枚（F-R33-1/3）。
-    assert_eq!(prod.matches("= false;").count(), 4, "{prod}");
+    // `let mut dead = false;` 占一枚（F-R33-1/3）；第 5 枚是
+    // close_with 里的 `ev.in_flight = false;`（关闸清空采样状态）。
+    assert_eq!(prod.matches("= false;").count(), 5, "{prod}");
     for needle in ["mem::take", "u32::from"] {
         assert!(!prod.contains(needle), "fuse softener in prod: {needle}");
     }
@@ -1180,12 +1296,12 @@ fn watchdog_fuse_source_pins() {
     // the tick only reads it, and conviction rides `evidence_verdict`
     // (country drift) alone.
     assert!(
-        prod.contains("evidence_ticks += 1"),
-        "evidence tick counter"
+        prod.contains("ev.ticks = ev.ticks.saturating_add(1)"),
+        "evidence tick counter (in EvidenceState)"
     );
     assert!(
-        prod.contains("evidence_ticks >= 60"),
-        "30s sampling interval"
+        prod.contains("ev.ticks >= EVIDENCE_EVERY_TICKS"),
+        "15s sampling interval"
     );
     assert!(
         prod.contains("ev.in_flight = true"),
@@ -1438,15 +1554,15 @@ fn evidence_verdict_convicts_country_drift_only() {
         country: country.to_owned(),
     };
     // Country change convicts.
-    let v = super::evidence_verdict(Some(&report("US", "1.2.3.4")), &sample("DE", "5.6.7.8"));
+    let v = super::evidence_verdict(&test_config(), Some(&report("US", "1.2.3.4")), &sample("DE", "5.6.7.8"));
     assert!(v.unwrap().contains("US → DE"));
     // Same country, same IP: clean.
     assert!(
-        super::evidence_verdict(Some(&report("US", "1.2.3.4")), &sample("US", "1.2.3.4")).is_none()
+        super::evidence_verdict(&test_config(), Some(&report("US", "1.2.3.4")), &sample("US", "1.2.3.4")).is_none()
     );
     // Same country, different IP: no conviction (relay pools rotate).
     assert!(
-        super::evidence_verdict(Some(&report("US", "1.2.3.4")), &sample("US", "9.9.9.9")).is_none()
+        super::evidence_verdict(&test_config(), Some(&report("US", "1.2.3.4")), &sample("US", "9.9.9.9")).is_none()
     );
     // No baseline → no verdict (old reports skip sampling).
     let bare = SafetyReport {
@@ -1455,8 +1571,8 @@ fn evidence_verdict_convicts_country_drift_only() {
         created_at: 1,
         checks: Default::default(),
     };
-    assert!(super::evidence_verdict(Some(&bare), &sample("CN", "1.1.1.1")).is_none());
-    assert!(super::evidence_verdict(None, &sample("CN", "1.1.1.1")).is_none());
+    assert!(super::evidence_verdict(&test_config(), Some(&bare), &sample("CN", "1.1.1.1")).is_none());
+    assert!(super::evidence_verdict(&test_config(), None, &sample("CN", "1.1.1.1")).is_none());
 }
 
 // ---- F-R33 regression tests: splice EOF/death behavior ----

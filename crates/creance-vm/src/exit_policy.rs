@@ -519,8 +519,15 @@ pub fn fingerprint_verdict(
     let cc = country_code.to_ascii_uppercase();
     let (_, zones, langs) = COUNTRY_PROFILE.iter().find(|(c, _, _)| *c == cc)?;
     let tz = timezone.trim();
-    // "auto" follows the observed exit — consistent by construction.
-    if tz != "auto" && tz != "Etc/UTC" && tz != "UTC" && !zones.iter().any(|z| tz.starts_with(z)) {
+    // Empty persona = not configured; an unknown field must not convict
+    // (the same rule the mainland/region checks use). "auto" follows the
+    // observed exit — consistent by construction.
+    if !tz.is_empty()
+        && tz != "auto"
+        && tz != "Etc/UTC"
+        && tz != "UTC"
+        && !zones.iter().any(|z| tz.starts_with(z))
+    {
         return Some(Err(format!(
             "时区 {tz} 与出口国别 {cc} 不一致（该地区的时区候选：{}）",
             zones.join("、")

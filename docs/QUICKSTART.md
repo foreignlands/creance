@@ -76,7 +76,7 @@ creance shell bash   # 进去干活（装 claude code、跑任务）
 ## 3. 验收隔离
 
 ```sh
-creance gate-open     # 出口证据通过后开闸（90s 租期，wire 跟随）
+creance gate-open     # 出口证据通过后开闸（60s 租期，每 15s 采样续期；单次授权 30 分钟硬上限）
 creance escape-test
 ```
 
