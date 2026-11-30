@@ -64,6 +64,7 @@ pub fn serve(profile: &str, config_path: &str, port: u16) -> Result<(), String> 
         let ctx = ServeCtx {
             profile: profile.to_owned(),
             config_path: config_path.to_owned(),
+            events: std::sync::Mutex::new(std::collections::VecDeque::new()),
             token: token.clone(),
         };
         std::thread::spawn(move || {
@@ -77,6 +78,8 @@ pub fn serve(profile: &str, config_path: &str, port: u16) -> Result<(), String> 
 struct ServeCtx {
     profile: String,
     config_path: String,
+    /// Recent first-run/lifecycle events for the UI's progress view.
+    events: std::sync::Mutex<std::collections::VecDeque<serde_json::Value>>,
     /// 变更请求令牌：serve 启动时生成的随机值，只注入它自己返回的页面。
     /// 跨域调用方读不到；带自定义头的跨域请求需预检，serve 不响应预检。
     /// 背景见 docs/STRICT-REVIEW-2026-11-29-D3.md §5.3——回环 Origin 放宽
@@ -509,18 +512,34 @@ fn route(ctx: &ServeCtx, method: &str, path: &str, body: &[u8]) -> (u16, &'stati
                 Err(e) => (500, "application/json", json!({"error": e.to_string()}).to_string().into_bytes()),
             }
         }
-        ("POST", "/api/init") => cli_action(cmds::cmd_init),
-        ("POST", "/api/setup") => json_action(ctx, body, |_ctx, v| {
+        ("POST", "/api/init") => {
+            let (status, value) = cli_json(cmds::cmd_init);
+            ctx.push_event("init", status, &value);
+            (status, "application/json", value.to_string().into_bytes())
+        }
+        ("POST", "/api/setup") => json_action(ctx, body, |ctx, v| {
             let memory = v["memory"].as_u64().unwrap_or(0) as u32;
             let cpus = v["cpus"].as_u64().unwrap_or(0) as u32;
-            cli_json(|| cmds::cmd_setup(memory, cpus))
+            let (status, value) = cli_json(|| cmds::cmd_setup(memory, cpus));
+            ctx.push_event("setup", status, &value);
+            (status, value)
         }),
-        ("POST", "/api/up") => cli_action(cmds::cmd_up),
-        ("POST", "/api/stop") => cli_action(|| cmds::cmd_stop(false)),
+        ("POST", "/api/up") => {
+            let (status, value) = cli_json(cmds::cmd_up);
+            ctx.push_event("up", status, &value);
+            (status, "application/json", value.to_string().into_bytes())
+        }
+        ("POST", "/api/stop") => {
+            let (status, value) = cli_json(|| cmds::cmd_stop(false));
+            ctx.push_event("stop", status, &value);
+            (status, "application/json", value.to_string().into_bytes())
+        }
         ("GET", "/api/events") => (
             200,
             "application/json",
-            json!({"events": []}).to_string().into_bytes(),
+            json!({"events": ctx.events.lock().map(|e| e.clone()).unwrap_or_default()})
+                .to_string()
+                .into_bytes(),
         ),
         ("GET", "/api/status") => (
             200,
@@ -795,9 +814,23 @@ fn cli_json(action: impl FnOnce() -> i32) -> (u16, serde_json::Value) {
     }
 }
 
-fn cli_action(action: impl FnOnce() -> i32) -> (u16, &'static str, Vec<u8>) {
-    let (status, value) = cli_json(action);
-    (status, "application/json", value.to_string().into_bytes())
+impl ServeCtx {
+    fn push_event(&self, action: &str, status: u16, value: &serde_json::Value) {
+        if let Ok(mut events) = self.events.lock() {
+            events.push_back(json!({
+                "at": std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0),
+                "action": action,
+                "ok": status == 200,
+                "error": value.get("error").cloned().unwrap_or(serde_json::Value::Null),
+            }));
+            while events.len() > 64 {
+                events.pop_front();
+            }
+        }
+    }
 }
 
 fn json_action(
@@ -949,6 +982,7 @@ mod tests {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
         let ctx = ServeCtx {
+            events: std::sync::Mutex::new(std::collections::VecDeque::new()),
             // A relative profile would resolve against the crate dir —
             // route handlers that touch the profile (gate close on
             // select) then litter the repo tree with t/proxy/.lock.
