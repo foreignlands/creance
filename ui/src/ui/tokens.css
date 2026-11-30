@@ -67,6 +67,12 @@
   --warn-bg: rgba(255,178,36,.13);  --warn-border: rgba(255,178,36,.42);
   --bad-bg:  rgba(255,93,93,.13);   --bad-border:  rgba(255,93,93,.42);
   --focus-ring: 0 0 0 2px rgba(76,141,255,.55);
+  /* terminal is a dark surface in both themes (DESIGN-SPEC §7) */
+  --term-bg: #131316;
+  --term-fg: #f2f2f4;
+  --term-dim: #a9a9b2;
+  --term-ok: #32d583;
+  --term-accent: #7bb2ff;
   --shadow-pop:   0 8px 24px rgba(0,0,0,.45), 0 0 0 1px rgba(255,255,255,.06);
   --shadow-modal: 0 24px 64px rgba(0,0,0,.60);
   --scrim: rgba(0,0,0,.55);

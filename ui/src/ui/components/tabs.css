@@ -31,3 +31,8 @@
   background: var(--accent-text); flex: none;
 }
 .c-tab--closing { opacity: .4; }
+
+/* In the terminal workspace the active tab shares the terminal surface,
+   otherwise light mode shows a white tab over a dark terminal. */
+.c-tabbar--terminal .c-tab--active { background: var(--term-bg); color: var(--term-fg); }
+.c-tabbar--terminal .c-tab--active .c-tab__close { color: var(--term-dim); }

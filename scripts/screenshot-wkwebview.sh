@@ -1,0 +1,33 @@
+#!/bin/sh
+# Reproducible D3 screenshots in the real WebKit engine (WKWebView).
+# Builds the dev kit + design mock to /tmp, serves it on loopback, and
+# snapshots exact CSS viewports at 2x. Never touches ui/dist.
+set -eu
+cd "$(dirname "$0")/.."
+OUT="${1:-/tmp/creance-d3-shots}"
+mkdir -p "$OUT"
+(cd ui && BUILD_DEVKIT=1 npx vite build --outDir /tmp/creance-d3 --emptyOutDir >/dev/null)
+python3 -m http.server 18080 --bind 127.0.0.1 --directory /tmp/creance-d3 >/tmp/creance-d3-server.log 2>&1 &
+SERVER=$!
+trap 'kill "$SERVER" 2>/dev/null || true' EXIT
+export CLANG_MODULE_CACHE_PATH=/tmp/clang-module-cache
+export SWIFT_MODULE_CACHE_PATH=/tmp/swift-module-cache
+mkdir -p "$CLANG_MODULE_CACHE_PATH" "$SWIFT_MODULE_CACHE_PATH"
+xcrun swiftc -sdk "$(xcrun --sdk macosx --show-sdk-path)" \
+  -module-cache-path "$SWIFT_MODULE_CACHE_PATH" \
+  scripts/wkwebview-snap.swift -o /tmp/creance-wk-snap >/dev/null
+snap() {
+  name="$1"; query="$2"; w="$3"; h="$4"
+  /tmp/creance-wk-snap "http://127.0.0.1:18080/design-mock.html?s=${query}" "$w" "$h" "$OUT/${name}.png" 2>/dev/null
+}
+snap s1-dark-1440x900 's1&theme=dark' 1440 900
+snap s2-dark-1440x900 's2&theme=dark' 1440 900
+snap s2-light-1440x900 's2&theme=light' 1440 900
+snap s2-native-dark-1440x900 's2&theme=dark&native=1' 1440 900
+snap s2-dark-1024x680 's2&theme=dark' 1024 680
+snap s3-dark-1440x900 's3&theme=dark' 1440 900
+snap s4b-dark-1440x900 's4&theme=dark' 1440 900
+snap s5-dark-1440x900 's5&theme=dark' 1440 900
+snap s6-dark-1440x900 's6&theme=dark' 1440 900
+snap w2-dark-1440x900 'w&theme=dark' 1440 900
+echo "wrote $OUT"

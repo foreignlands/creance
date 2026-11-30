@@ -14,5 +14,6 @@
 .c-agent-tile__name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .c-agent-tile__state { font-size: var(--text-xs); line-height: var(--text-xs-lh); color: var(--text-3); flex: none; }
 .c-agent-tile__state--ok { color: var(--ok); }
+.c-agent-tile__state--installed { color: var(--text-2); }
 .c-agent-tile__state--busy { color: var(--warn); }
 .c-agent-tile--unavailable { opacity: .5; }

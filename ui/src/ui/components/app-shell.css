@@ -1,6 +1,7 @@
 /* AppShell — 活动栏/侧栏/工作区/抽屉/状态栏网格（§4 几何）。
    面板之间没有空隙，用 1px --border 分隔。 */
 .c-shell {
+  position: relative;
   display: grid; height: 100vh; overflow: hidden;
   grid-template-columns: var(--w-activity) var(--w-sidebar) 1fr;
   grid-template-rows: 1fr auto var(--h-statusbar);
@@ -10,17 +11,16 @@
     "statusbar statusbar statusbar";
   background: var(--bg-window);
 }
-.c-shell[data-shell='native'] { padding-top: 0; }
-.c-shell__drag { height: 38px; display: none; }
-.c-shell[data-shell='native'] .c-shell__drag {
-  display: block; -webkit-app-region: drag; padding-left: 78px;
-}
+.c-shell[data-shell='native'] { padding-top: 38px; }
+.c-shell__drag { position: absolute; top: 0; left: 0; right: 0; height: 38px; display: none; -webkit-app-region: drag; z-index: var(--z-sticky); }
+.c-shell[data-shell='native'] .c-shell__drag { display: block; }
+.c-shell[data-shell='native'] .c-sidebar__heading { padding-left: 30px; }
 .c-activity {
   grid-area: activity; display: flex; flex-direction: column; align-items: center;
   background: var(--bg-bar); border-right: 1px solid var(--border);
   padding-top: var(--sp-2); gap: var(--sp-1);
 }
-.c-shell[data-shell='native'] .c-activity { padding-top: calc(38px + var(--sp-2)); }
+.c-shell[data-shell='native'] .c-activity { padding-top: var(--sp-2); }
 .c-activity__button {
   width: 36px; height: 36px; display: flex; align-items: center; justify-content: center;
   color: var(--text-3); background: transparent; border: none;

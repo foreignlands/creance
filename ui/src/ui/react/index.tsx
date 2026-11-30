@@ -148,9 +148,9 @@ export function NodeTable({ rows, selected, state }: { rows: NodeRow[]; selected
 export type AgentState = 'not-installed' | 'installing' | 'installed' | 'running' | 'unavailable';
 export function AgentTile({ icon, name, state, hint }: { icon: ReactNode; name: string; state: AgentState; hint?: string }) {
   const stateText = {
-    'not-installed': '', installing: '安装中', installed: '已装', running: '运行中', unavailable: '不可用',
+    'not-installed': '', installing: '安装中', installed: '已安装', running: '运行中', unavailable: '不可用',
   }[state];
-  const stateCls = state === 'running' || state === 'installed' ? 'c-agent-tile__state--ok' : state === 'installing' ? 'c-agent-tile__state--busy' : '';
+  const stateCls = state === 'running' ? 'c-agent-tile__state--ok' : state === 'installing' ? 'c-agent-tile__state--busy' : state === 'installed' ? 'c-agent-tile__state--installed' : '';
   return (
     <button className={`c-agent-tile ${state === 'unavailable' ? 'c-agent-tile--unavailable' : ''}`} title={hint}>
       <span className="c-agent-tile__icon">{icon}</span>

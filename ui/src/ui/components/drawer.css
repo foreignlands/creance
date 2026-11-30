@@ -1,4 +1,5 @@
 /* 底部抽屉标题行。 */
+.c-drawer__chev { display: inline-flex; align-items: center; }
 .c-drawer__header {
   display: flex; align-items: center; gap: var(--sp-3);
   height: var(--h-drawer-collapsed); padding: 0 var(--sp-3); flex: none;

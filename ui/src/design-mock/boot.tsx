@@ -32,7 +32,7 @@ import {
   SegmentedControl, ShieldIndicator, StatusBarItem, StatusBarSep, Tab,
 } from '../ui/react';
 import {
-  Terminal, ShieldCheck, CircleCheck, Info,
+  Terminal, ShieldCheck, CircleCheck, Info, Bot,
 } from '../ui/icons';
 
 /* ---------- S1 首次打开（未配置） ---------- */
@@ -48,14 +48,14 @@ function S1() {
             每个账号一台专属的隔离机器：有自己的身份、固定出口和登录态，碰不到你的主机和钥匙。
           </p>
           <div className="mock-s1__steps">
-            <span className="mock-s1__step"><span className="mock-s1__stepnum">1</span>导入代理</span>
+            <span className="mock-s1__step"><span className="mock-s1__stepnum">1</span>检查与导入</span>
             <span className="mock-s1__steparrow">→</span>
-            <span className="mock-s1__step"><span className="mock-s1__stepnum">2</span>命名环境</span>
+            <span className="mock-s1__step"><span className="mock-s1__stepnum">2</span>命名并创建</span>
             <span className="mock-s1__steparrow">→</span>
-            <span className="mock-s1__step"><span className="mock-s1__stepnum">3</span>创建并检查</span>
+            <span className="mock-s1__step"><span className="mock-s1__stepnum">3</span>安全检查</span>
           </div>
           <Button variant="primary" size="lg">开始设置</Button>
-          <p className="mock-s1__hint">约 10 分钟 · 需要 25 GB 磁盘</p>
+          <p className="mock-s1__hint">约 10–20 分钟 · 需要 25 GB 可用磁盘</p>
         </div>
       </div>
       <Drawer />
@@ -67,20 +67,37 @@ function S1() {
 }
 
 /* ---------- S2 就绪态主界面（终端工作区） ---------- */
-function MockTerminal() {
+function MockTerminal({ offline = false }: { offline?: boolean }) {
+  if (offline) {
+    return (
+      <div className="mock-term mock-term--offline">
+        <div className="mock-term__line mock-term__dim">连接已断开</div>
+        <div className="mock-term__line mock-term__dim">等待网络恢复后继续；文件和运行中的任务不受影响。</div>
+        <div className="mock-term__line">&nbsp;</div>
+        <div className="mock-term__line"><span className="mock-term__prompt">&gt;</span> <span className="mock-term__cursor">▌</span></div>
+      </div>
+    );
+  }
   return (
     <div className="mock-term">
-      <div className="mock-term__line"><span className="mock-term__prompt">dev@main-us</span><span className="mock-term__path">~/work</span></div>
+      <div className="mock-term__line"><span className="mock-term__prompt">dev7f3a2c@main-us</span><span className="mock-term__path">~/work</span></div>
       <div className="mock-term__line"><span className="mock-term__prompt">$</span> claude</div>
-      <div className="mock-term__line mock-term__dim">╭──────────────────────────────────────────╮</div>
-      <div className="mock-term__line mock-term__dim">│ Claude Code v2.1 — ready                 │</div>
-      <div className="mock-term__line mock-term__dim">╰──────────────────────────────────────────╯</div>
-      <div className="mock-term__line">&nbsp;</div>
+      <div className="mock-term__line mock-term__dim">╭──────────────────────────────────────────────╮</div>
+      <div className="mock-term__line mock-term__dim">│  Welcome to Claude Code                       │</div>
+      <div className="mock-term__line mock-term__dim">│  /help for help · /status for status           │</div>
+      <div className="mock-term__line mock-term__dim">│  cwd: ~/work/acme-api                         │</div>
+      <div className="mock-term__line mock-term__dim">╰──────────────────────────────────────────────╯</div>
       <div className="mock-term__line"><span className="mock-term__prompt">&gt;</span> 把登录接口的单元测试补齐</div>
-      <div className="mock-term__line mock-term__dim">  ⠿ Thinking…</div>
+      <div className="mock-term__line mock-term__dim">  ⏺ 我先看一下现有测试和登录接口。</div>
+      <div className="mock-term__line mock-term__dim">  ⏺ 读取 src/auth/login.ts、tests/auth/login.test.ts</div>
+      <div className="mock-term__line mock-term__dim">  ⏺ 补了 3 个用例：过期 token、错误密码、锁定账号</div>
+      <div className="mock-term__line mock-term__dim">  ⏺ 运行测试：3 passed</div>
+      <div className="mock-term__line">&nbsp;</div>
+      <div className="mock-term__line"><span className="mock-term__prompt">&gt;</span> <span className="mock-term__cursor">▌</span></div>
     </div>
   );
 }
+
 function S2() {
   return (
     <Shell
@@ -102,11 +119,11 @@ function S3() {
         <>
           <div className="c-tabbar" />
           <EmptyState
-            icon={<Terminal size={24} />}
-            title="从一个终端开始"
-            desc="或者选一个 Agent，第一次点会自动安装"
-            primary={<Button variant="primary">打开终端</Button>}
-            secondary={<Button>查看 Agent</Button>}
+            icon={<Bot size={24} />}
+            title="让 Agent 开始工作"
+            desc="选一个 Agent，第一次点会自动安装，装好直接打开；终端在「高级」里。"
+            primary={<Button variant="primary">选择 Claude Code</Button>}
+            secondary={<Button>打开终端</Button>}
           />
         </>
       }
@@ -120,20 +137,20 @@ function S4() {
     <Shell
       workspace={
         <>
-          <Banner tone="warn" text="环境在运行，但网络已断开。" action="重新联网" onDetail />
+          <Banner tone="bad" text="环境在运行，但网络已断开。" action="重新联网" onDetail />
           <TabBar />
-          <div className="mock-workspace-fill"><MockTerminal /></div>
+          <div className="mock-workspace-fill"><MockTerminal offline /></div>
         </>
       }
       statusbar={
         <>
-          <ShieldIndicator state="warn" text="可用，1 项提醒" />
+          <ShieldIndicator state="bad" text="网络已断开" />
           <StatusBarSep />
-          <StatusBarItem>主号-US · 运行中 · 3.2 GB</StatusBarItem>
+          <StatusBarItem>主号-US · 运行中 · 3.2 / 24 GB</StatusBarItem>
           <StatusBarSep />
-          <StatusBarItem>网络已断开</StatusBarItem>
+          <StatusBarItem>出口 未验证</StatusBarItem>
           <StatusBarSep />
-          <StatusBarItem>安全检查 全部通过</StatusBarItem>
+          <StatusBarItem>安全检查 通过 18 项 · 未覆盖 2 项</StatusBarItem>
         </>
       }
     />
@@ -144,6 +161,7 @@ function S4() {
 function S5() {
   return (
     <Shell
+      active="settings"
       sidebar={
         <div className="c-sidebar__section">
           <div className="c-sidebar__heading">设置</div>
@@ -164,9 +182,9 @@ function S5() {
             <Button variant="primary" style={{ marginTop: 22 }}>导入</Button>
           </div>
           <div className="mock-settings__switchrow">
-            <Switch checked={true} />
+            <Switch checked={false} />
             <span className="mock-settings__switchlabel">通过主机网络下载</span>
-            <span className="mock-settings__switchhint">订阅更新经主机网络出口，不占用环境流量</span>
+            <span className="mock-settings__switchhint">用本机网络直接获取订阅内容，不经代理</span>
           </div>
           <div className="mock-settings__divider" />
           <h2 className="mock-settings__sectiontitle">出口节点</h2>
@@ -175,6 +193,15 @@ function S5() {
             { name: '美国-洛杉矶 01', region: 'US', protocol: 'vless', source: '我的订阅' },
             { name: '日本-东京 02', region: 'JP', protocol: 'trojan', source: '手动节点' },
           ]} selected="香港-01" />
+          <div className="mock-settings__divider" />
+          <h2 className="mock-settings__sectiontitle">来源</h2>
+          <div className="mock-source">
+            <div className="mock-source__main">
+              <span className="mock-source__name">我的订阅</span>
+              <span className="mock-source__meta">58 个节点 · 2 分钟前更新</span>
+            </div>
+            <div className="mock-source__actions"><Button size="sm">刷新</Button><Button size="sm" variant="ghost">删除</Button></div>
+          </div>
         </div>
       }
     />
@@ -186,6 +213,7 @@ function S6() {
   return (
     <Shell
       drawerExpanded
+      taskCount={2}
       workspace={
         <>
           <TabBar />
@@ -194,26 +222,26 @@ function S6() {
       }
       drawer={
         <>
-          <TaskRow name="创建环境「工作号-JP」" steps={5} currentStep={2} elapsed="4 分 12 秒" log="step 3/5: installing guest toolchain (node 22.x)…" state="running" />
           <TaskRow name="更新订阅「我的订阅」" steps={2} currentStep={2} elapsed="6 秒" log="58 个节点已更新" state="done" />
+          <TaskRow name="安全检查" steps={4} currentStep={2} elapsed="1 分 12 秒" log="正在检查出口一致性 · 第 2 步，共 4 步" state="running" />
         </>
       }
       statusbar={
         <>
           <ShieldIndicator state="warn" text="可用，1 项提醒" />
           <StatusBarSep />
-          <StatusBarItem>主号-US · 运行中 · 3.2 GB</StatusBarItem>
+          <StatusBarItem>主号-US · 运行中 · 3.2 / 24 GB</StatusBarItem>
           <StatusBarSep />
           <StatusBarItem>出口 US · 12 秒前验证</StatusBarItem>
           <StatusBarSep />
-          <StatusBarItem>安全检查 全部通过</StatusBarItem>
+          <StatusBarItem>安全检查 通过 18 项 · 未覆盖 2 项</StatusBarItem>
         </>
       }
     />
   );
 }
 
-/* ---------- W 首次设置向导（第 1 屏：导入代理） ---------- */
+/* ---------- W 首次设置向导（第 2 屏：导入代理） ---------- */
 function W() {
   return (
     <div className="mock-wiz">
@@ -222,9 +250,9 @@ function W() {
         <h1 className="mock-wiz__steptitle">导入代理</h1>
         <p className="mock-wiz__stepdesc">环境里的所有流量都从这个出口走出去。粘贴服务商给的订阅链接即可。</p>
         <div className="mock-wiz__steps">
-          <div className="mock-wiz__step mock-wiz__step--current"><span className="mock-wiz__stepnum">1</span>导入代理</div>
-          <div className="mock-wiz__step"><span className="mock-wiz__stepnum">2</span>命名环境</div>
-          <div className="mock-wiz__step"><span className="mock-wiz__stepnum">3</span>选择出口节点</div>
+          <div className="mock-wiz__step mock-wiz__step--done"><span className="mock-wiz__stepnum">1</span>检查与准备</div>
+          <div className="mock-wiz__step mock-wiz__step--current"><span className="mock-wiz__stepnum">2</span>导入代理</div>
+          <div className="mock-wiz__step"><span className="mock-wiz__stepnum">3</span>命名环境</div>
           <div className="mock-wiz__step"><span className="mock-wiz__stepnum">4</span>创建环境</div>
           <div className="mock-wiz__step"><span className="mock-wiz__stepnum">5</span>安全检查</div>
         </div>
@@ -236,11 +264,12 @@ function W() {
             <Input large placeholder="https://" />
           </Field>
           <div className="mock-wiz__switchrow">
-            <Switch checked={true} />
+            <Switch checked={false} />
             <span>通过主机网络下载</span>
+            <span className="mock-wiz__switchhint">用本机网络直接获取订阅内容，不经代理</span>
           </div>
           <div className="mock-wiz__actions">
-            <Button disabled>上一步</Button>
+            <Button>上一步</Button>
             <Button variant="primary" size="lg">导入并继续</Button>
           </div>
         </div>
