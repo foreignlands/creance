@@ -1,0 +1,10 @@
+# fake RFB peer log (one real browser session through the Rust bridge; binary
+# noVNC client bytes rendered as '.')
+### fake RFB peer log (real Rust bridge -> fake ssh -W -> RFB 3.8)
+ARGS -p 65530 -i /tmp/vmhome-501-9992185d/_config/user -o BatchMode=yes -o IdentitiesOnly=yes -o UserKnownHostsFile=/tmp/vmhome-501-9992185d/p3-downloads-688e3c5e/ssh.known_hosts -o HostKeyAlias=lima-p3-downloads-688e3c5e -o User=dev34db69b9 -o ControlMaster=no -o ControlPath=none -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -W 127.0.0.1:5900 127.0.0.1
+CLIENT_VER RFB 003.008
+
+SEC_SELECTED 01
+SERVERINIT_SENT
+CLIENT .... ...............
+CLIENT ...........2............................

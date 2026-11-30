@@ -1,5 +1,13 @@
 # R19 — 2026-11-30 round-2 night audit: security-layer runtime probes
 
+> **Round-3 note (pinned `316dd98`):** this directory is the round-2 baseline and
+> asserts the *pre-fix* (broken) behavior at `ecea357`. After `316dd98` the
+> DNS-rebinding and desktop-handshake outcomes are inverted; use
+> `../r20-security-fixes/` for fixed-behavior verification. Re-running these tools
+> against the fixed binary shows FAIL lines at exactly the fixed points (see
+> `../r20-security-fixes/evidence/evidence-f132-r19-oldtest-reversed.txt` and
+> `evidence-f133-netlog-rerun.txt`).
+
 Audit target: main repo `<repo>/creance` HEAD `ecea357` (layers `9f6d8ba` token
 gate, `7f1569f` desktop bridge, `ecea357` headers/CSP). Reproduces the
 findings F-132…F-138.

@@ -1,0 +1,17 @@
+PASS rebind Host+Origin + valid token -> no 101 :: HTTP/1.1 403 Forbidden
+PASS rebind Host only + valid token -> no 101 :: HTTP/1.1 403 Forbidden
+PASS loopback Host + remote Origin -> no 101 :: <no response>
+PASS loopback Host + null Origin -> no 101 :: <no response>
+PASS loopback shape + wrong token -> no 101 :: <no response>
+PASS desktop WS loopback Host+Origin+token -> 101 :: HTTP/1.1 101 Switching Protocols
+PASS 101 carries NO Sec-WebSocket-Protocol (F-133 fixed) :: no subprotocol header (client requested none)
+PASS bridge -> browser binary frame with RFB greeting :: opcode=2 payload=b'RFB 003.008\n'
+PASS RFB step 2: security types [1,1] (None) through the bridge :: opcode=2 payload=b'\x01\x01'
+PASS RFB step 3: SecurityResult OK :: opcode=2 payload=b'\x00\x00\x00\x00'
+PASS RFB step 4: ServerInit received through the bridge :: opcode=2 serverinit_len=36
+PASS loopback Host + OTHER loopback port Origin -> 101 (ssh -L/preview proxy) :: HTTP/1.1 101 Switching Protocols
+PASS fake ssh invoked as `-W 127.0.0.1:5900` (no host LISTEN, no guest websockify) :: log bytes=416
+PASS RFB handshake seen by the real bridge/child pipe :: CLIENT_VER + SERVERINIT_SENT in fake-peer log
+PASS ssh child died when the browser socket closed (no leftover tunnel) :: pgrep fake_rfb_peer.py rc=1 out=''; log EOF=False
+
+SUMMARY: 15/15 checks passed

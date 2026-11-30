@@ -1,0 +1,23 @@
+{
+  "chromeVersion": "Chrome/158.0.8127.37",
+  "pageStatus": "已连接",
+  "tokenMetaLength": 48,
+  "wslog": [
+    {
+      "url": "ws://127.0.0.1:5195/api/desktop-ws?token=c5a48cb0e710d058e571e8d7ea82002c03cce6c6d4982e1a",
+      "requestedProtocols": [],
+      "open": true,
+      "selectedProtocol": "",
+      "extensions": ""
+    }
+  ],
+  "chromeWsErrors": [],
+  "sshShimLog": [
+    "ARGS -p 65530 -i /tmp/vmhome-501-9992185d/_config/user -o BatchMode=yes -o IdentitiesOnly=yes -o UserKnownHostsFile=/tmp/vmhome-501-9992185d/p3-downloads-688e3c5e/ssh.known_hosts -o HostKeyAlias=lima-p3-downloads-688e3c5e -o User=dev34db69b9 -o ControlMaster=no -o ControlPath=none -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -W 127.0.0.1:5900 127.0.0.1",
+    "CLIENT_VER RFB 003.008",
+    "SEC_SELECTED 01",
+    "SERVERINIT_SENT",
+    "CLIENT \u0000\u0000\u0000\u0000 \u0018\u0000\u0001\u0000�\u0000�\u0000�\u0000\b\u0010\u0000\u0000\u0000",
+    "CLIENT \u0002\u0000\u0000\u0019\u0000\u0000\u0000\u0001\u0000\u0000\u00002\u0000\u0000\u0000\u0007����\u0000\u0000\u0000\u0010\u0000\u0000\u0000\u0015\u0000\u0000\u0000\u0005\u0000\u0000\u0000\u0002\u0000\u0000\u0000\u0006"
+  ]
+}
