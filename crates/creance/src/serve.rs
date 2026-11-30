@@ -64,9 +64,10 @@ pub fn serve(profile: &str, config_path: &str, port: u16) -> Result<(), String> 
         let ctx = ServeCtx {
             profile: profile.to_owned(),
             config_path: config_path.to_owned(),
-            events: std::sync::Mutex::new(std::collections::VecDeque::new()),
+            events: std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
             token: token.clone(),
         };
+        ctx.push_event("serve", 200, &json!({}));
         std::thread::spawn(move || {
             handle(stream, ctx);
             live.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
@@ -79,7 +80,7 @@ struct ServeCtx {
     profile: String,
     config_path: String,
     /// Recent first-run/lifecycle events for the UI's progress view.
-    events: std::sync::Mutex<std::collections::VecDeque<serde_json::Value>>,
+    events: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<serde_json::Value>>>,
     /// 变更请求令牌：serve 启动时生成的随机值，只注入它自己返回的页面。
     /// 跨域调用方读不到；带自定义头的跨域请求需预检，serve 不响应预检。
     /// 背景见 docs/STRICT-REVIEW-2026-11-29-D3.md §5.3——回环 Origin 放宽
@@ -525,9 +526,17 @@ fn route(ctx: &ServeCtx, method: &str, path: &str, body: &[u8]) -> (u16, &'stati
             (status, value)
         }),
         ("POST", "/api/up") => {
-            let (status, value) = cli_json(cmds::cmd_up);
-            ctx.push_event("up", status, &value);
-            (status, "application/json", value.to_string().into_bytes())
+            // VM start blocks for minutes; accept and report through events.
+            let events = ctx.events.clone();
+            std::thread::spawn(move || {
+                let status = cmds::cmd_up();
+                push_event(&events, "up", status, serde_json::Value::Null);
+            });
+            (
+                202,
+                "application/json",
+                json!({"accepted": true}).to_string().into_bytes(),
+            )
         }
         ("POST", "/api/stop") => {
             let (status, value) = cli_json(|| cmds::cmd_stop(false));
@@ -814,22 +823,31 @@ fn cli_json(action: impl FnOnce() -> i32) -> (u16, serde_json::Value) {
     }
 }
 
+fn push_event(
+    events: &std::sync::Mutex<std::collections::VecDeque<serde_json::Value>>,
+    action: &str,
+    status: i32,
+    value: serde_json::Value,
+) {
+    if let Ok(mut events) = events.lock() {
+        events.push_back(json!({
+            "at": std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0),
+            "action": action,
+            "ok": status == 0,
+            "error": value.get("error").cloned().unwrap_or(serde_json::Value::Null),
+        }));
+        while events.len() > 64 {
+            events.pop_front();
+        }
+    }
+}
+
 impl ServeCtx {
     fn push_event(&self, action: &str, status: u16, value: &serde_json::Value) {
-        if let Ok(mut events) = self.events.lock() {
-            events.push_back(json!({
-                "at": std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_secs())
-                    .unwrap_or(0),
-                "action": action,
-                "ok": status == 200,
-                "error": value.get("error").cloned().unwrap_or(serde_json::Value::Null),
-            }));
-            while events.len() > 64 {
-                events.pop_front();
-            }
-        }
+        push_event(&self.events, action, if status == 200 { 0 } else { 1 }, value.clone());
     }
 }
 
@@ -876,6 +894,16 @@ fn status_json(ctx: &ServeCtx) -> serde_json::Value {
     let cfg: Result<Config, String> = config::load(&ctx.config_path);
     let store = creance_proxy::load(&ctx.profile).unwrap_or_default();
     let instance = vm::instance_name(&ctx.profile, &vm::environment_dir(&ctx.profile));
+    // VM liveness is what the first-run UI needs after the async /api/up.
+    let vm_running = vm::limactl(
+        &ctx.profile,
+        &["list".into(), "--json".into()],
+    )
+    .output()
+    .ok()
+    .and_then(|o| String::from_utf8(o.stdout).ok())
+    .map(|s| s.contains("\"status\":\"Running\"") || s.contains("\"status\": \"Running\""))
+    .unwrap_or(false);
     let mut value = json!({
         "instance": instance,
         "sources": store.sources.len(),
@@ -883,6 +911,7 @@ fn status_json(ctx: &ServeCtx) -> serde_json::Value {
         "selected": store.selected,
         "core_running": false,
         "applied": false,
+        "vm_running": vm_running,
     });
     if let Ok(cfg) = cfg {
         let applied = cfg
@@ -982,7 +1011,7 @@ mod tests {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
         let ctx = ServeCtx {
-            events: std::sync::Mutex::new(std::collections::VecDeque::new()),
+            events: std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
             // A relative profile would resolve against the crate dir —
             // route handlers that touch the profile (gate close on
             // select) then litter the repo tree with t/proxy/.lock.
