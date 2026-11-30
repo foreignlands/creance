@@ -41,7 +41,10 @@ pub fn serve(profile: &str, config_path: &str, port: u16) -> Result<(), String> 
     eprintln!("creance workbench on http://127.0.0.1:{port} (profile {profile})");
     // 每次启动重新生成：令牌不跨进程生命期，泄露面随进程死亡。
     let token = creance_vm::token();
-    persist_token(profile, &token);
+    // F-134: token 文件按 serve 端口隔离，第二个 serve 不再覆盖第一个
+    // 正在使用的文件；旧的 serve-token 只在不存在时写一次，供既有
+    // CLI/测试兼容。
+    persist_token(profile, port, &token);
     let live = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     for stream in listener.incoming().flatten() {
         // A local process must not be able to thread-flood the workbench.
@@ -85,9 +88,13 @@ fn inject_token(bytes: &[u8], token: &str) -> Vec<u8> {
 
 /// 令牌落盘（0600）：本地脚本和 CLI 与页面同在 uid 信任边界内，可以读；
 /// 跨域网页够不着文件系统。
-fn persist_token(profile: &str, token: &str) {
-    let path = creance_vm::paths::join(profile, "serve-token");
-    let _ = creance_proxy::write_private(&path, token.as_bytes());
+fn persist_token(profile: &str, port: u16, token: &str) {
+    let per_port = creance_vm::paths::join(profile, &format!("serve-token-{port}"));
+    let _ = creance_proxy::write_private(&per_port, token.as_bytes());
+    let legacy = creance_vm::paths::join(profile, "serve-token");
+    if !std::path::Path::new(&legacy).exists() {
+        let _ = creance_proxy::write_private(&legacy, token.as_bytes());
+    }
 }
 
 fn handle(mut stream: std::net::TcpStream, ctx: ServeCtx) {
@@ -119,6 +126,19 @@ fn handle(mut stream: std::net::TcpStream, ctx: ServeCtx) {
             origin = v.clone();
         }
     }
+    // Host gate (F-132): a browser always sends Host. Only loopback names may
+    // reach the control plane; a DNS-rebound page carries the attacker's name
+    // in Host and must not be able to read the token-bearing HTML or mutate.
+    // No Host is tolerated for HTTP/1.0 CLI GETs (the Tauri status probe);
+    // mutations and WS upgrades require a loopback Host below.
+    let host = fields
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("host"))
+        .map(|(_, v)| v.as_str())
+        .unwrap_or_default();
+    if !host.is_empty() && !host_is_loopback(host) {
+        return reply(&mut stream, 403, "loopback Host required");
+    }
     if body_len > 1 << 20 {
         return reply(&mut stream, 400, "body too large");
     }
@@ -126,28 +146,26 @@ fn handle(mut stream: std::net::TcpStream, ctx: ServeCtx) {
     if body_len > 0 && stream.read_exact(&mut body).is_err() {
         return;
     }
-    // 变更请求门禁（STRICT-REVIEW §5.3 第一层）：
+    // 变更请求门禁（STRICT-REVIEW §5.3 第一层 / F-132）：
     // 主门——自定义令牌头。跨域页面读不到令牌（令牌只注入 serve 自己返回
     // 的页面），伪造带自定义头的跨域请求又会触发预检，而 serve 不应答
     // 预检（OPTIONS 直接 405 落空）。
-    // 第二道门——Origin 与 Host 一致：直接访问时两者同端口；经预览代理
-    // 或 ssh -L 转发时两者同步变为转发端口，依然一致；跨站 CSRF 的 Origin
-    // 是远程域名，必不一致。不要求端口与 serve 相同，代理/转发不受影响。
-    let host = fields
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case("host"))
-        .map(|(_, v)| v.as_str())
-        .unwrap_or_default();
+    // 第二道门——Host 与 Origin 都必须是回环名字。不能再用 Origin==Host：
+    // DNS rebinding 后两者都等于攻击者域名，等于没校验。端口可以不同
+    //（ssh -L/预览代理），名字必须是 127.0.0.1/localhost/[::1]。
     let header_token = fields
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case("x-creance-token"))
         .map(|(_, v)| v.as_str())
         .unwrap_or_default();
     if method == "POST" {
+        if !host_is_loopback(host) {
+            return reply(&mut stream, 403, "loopback Host required");
+        }
         if header_token != ctx.token {
             return reply(&mut stream, 403, "missing or invalid mutation token");
         }
-        if !origin.is_empty() && !origin_host_consistent(&origin, host) {
+        if !origin.is_empty() && !origin_is_loopback(&origin) {
             return reply(&mut stream, 403, "cross-origin mutation refused");
         }
     }
@@ -174,17 +192,10 @@ fn handle(mut stream: std::net::TcpStream, ctx: ServeCtx) {
         if ws_token != ctx.token {
             return;
         }
-        let foreign = fields.iter().any(|(k, v)| {
-            k.eq_ignore_ascii_case("origin") && !v.is_empty() && {
-                let host = fields
-                    .iter()
-                    .find(|(hk, _)| hk.eq_ignore_ascii_case("host"))
-                    .map(|(_, hv)| hv.as_str())
-                    .unwrap_or_default();
-                !origin_host_consistent(v, host)
-            }
-        });
-        if foreign {
+        if !host_is_loopback(host) {
+            return;
+        }
+        if !origin.is_empty() && !origin_is_loopback(&origin) {
             return;
         }
         if let Some(key) = crate::term::handshake_key(&fields)
@@ -210,17 +221,10 @@ fn handle(mut stream: std::net::TcpStream, ctx: ServeCtx) {
         if ws_token != ctx.token {
             return;
         }
-        let foreign = fields.iter().any(|(k, v)| {
-            k.eq_ignore_ascii_case("origin") && !v.is_empty() && {
-                let host = fields
-                    .iter()
-                    .find(|(hk, _)| hk.eq_ignore_ascii_case("host"))
-                    .map(|(_, hv)| hv.as_str())
-                    .unwrap_or_default();
-                !origin_host_consistent(v, host)
-            }
-        });
-        if foreign {
+        if !host_is_loopback(host) {
+            return;
+        }
+        if !origin.is_empty() && !origin_is_loopback(&origin) {
             return;
         }
         if let Some(key) = crate::term::handshake_key(&fields) {
@@ -407,17 +411,46 @@ fn scan_local_configs() -> Vec<serde_json::Value> {
     out
 }
 
-/// Origin 与 Host 一致性：scheme 剥离后 host[:port] 相等即一致。
-/// 直接访问、预览代理、ssh -L 转发下两者同步变化；跨站 CSRF 必不一致。
-fn origin_host_consistent(origin: &str, host: &str) -> bool {
+/// A Host header is loopback only when its hostname is exactly
+/// 127.0.0.1, localhost, or [::1]; a port is allowed (and may differ from
+/// serve's port for ssh -L / preview proxies). Suffix lookalikes
+/// (127.0.0.1.evil, 127.0.0.1:abc) are not loopback.
+fn host_is_loopback(host: &str) -> bool {
+    let host = host.trim();
     if host.is_empty() {
+        return false;
+    }
+    let name = if let Some(rest) = host.strip_prefix('[') {
+        rest.split(']').next().unwrap_or_default()
+    } else {
+        match host.rsplit_once(':') {
+            Some((h, p)) if !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()) => h,
+            _ => host,
+        }
+    };
+    name.eq_ignore_ascii_case("127.0.0.1")
+        || name.eq_ignore_ascii_case("localhost")
+        || name == "::1"
+}
+
+/// Origin is loopback only if it is http(s) and its host is loopback.
+/// `null` (sandboxed opaque origin), file://, and remote origins are refused.
+fn origin_is_loopback(origin: &str) -> bool {
+    if origin.eq_ignore_ascii_case("null") {
         return false;
     }
     let stripped = origin
         .strip_prefix("http://")
         .or_else(|| origin.strip_prefix("https://"))
         .unwrap_or(origin);
-    stripped.trim_end_matches('/') == host
+    if stripped.is_empty()
+        || stripped.contains('/')
+        || stripped.contains('?')
+        || stripped.contains('#')
+    {
+        return false;
+    }
+    host_is_loopback(stripped)
 }
 
 fn route(ctx: &ServeCtx, method: &str, path: &str, body: &[u8]) -> (u16, &'static str, Vec<u8>) {
@@ -813,7 +846,7 @@ fn security_headers(content_type: &str) -> String {
         String::from("X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n");
     if content_type.starts_with("text/html") {
         out.push_str(
-            "Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'\r\n",
+            "Cache-Control: no-store\r\nContent-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'\r\n",
         );
     }
     out
@@ -948,66 +981,140 @@ mod tests {
 
     #[test]
     fn mutation_token_gate() {
-        // STRICT-REVIEW §5.3 第一层：变更请求必须带 x-creance-token。
-        // 无令牌即 403——包括无 Origin 的 curl 形态；令牌错误同样 403。
-        let post = |token: &str, origin: &str| {
-            roundtrip(&format!(
-                "POST /api/proxy/select HTTP/1.1\r\nHost: 127.0.0.1:9999\r\nOrigin: {origin}\r\nx-creance-token: {token}\r\nContent-Length: 2\r\n\r\n{{}}"
-            ))
-        };
+        // F-132: token + loopback Host + loopback Origin is the only legal
+        // browser mutation shape. A DNS-rebound page carries the attacker's
+        // Host and Origin; both must be refused even with a stolen token.
+        fn post(host: &str, token: &str, origin: Option<&str>) -> String {
+            let mut req = format!(
+                "POST /api/proxy/select HTTP/1.1\r\nHost: {host}\r\nx-creance-token: {token}\r\n"
+            );
+            if let Some(o) = origin {
+                req.push_str(&format!("Origin: {o}\r\n"));
+            }
+            req.push_str("Content-Length: 2\r\n\r\n{}");
+            roundtrip(&req)
+        }
         let bare = roundtrip(
             "POST /api/proxy/select HTTP/1.1\r\nHost: 127.0.0.1:9999\r\nContent-Length: 2\r\n\r\n{}",
         );
+        assert!(bare.starts_with("HTTP/1.1 403"), "no-token POST: {bare}");
         assert!(
-            bare.starts_with("HTTP/1.1 403"),
-            "no-token POST must be refused: {bare}"
-        );
-        assert!(
-            post("wrong-token", "http://127.0.0.1:9999").starts_with("HTTP/1.1 403"),
+            post(
+                "127.0.0.1:9999",
+                "wrong-token",
+                Some("http://127.0.0.1:9999")
+            )
+            .starts_with("HTTP/1.1 403"),
             "wrong token must be refused"
         );
-        // 正确令牌 + Origin/Host 一致 → 过门禁（落在业务校验上，非 403）。
-        let pass = post("test-mutation-token", "http://127.0.0.1:9999");
-        assert!(
-            !pass.starts_with("HTTP/1.1 403"),
-            "valid token + consistent origin must pass the gate: {pass}"
-        );
-        // 正确令牌但 Origin 远程 → 第二道门拒绝（跨站 CSRF 形态）。
-        assert!(
-            post("test-mutation-token", "http://evil.example.com").starts_with("HTTP/1.1 403"),
-            "remote origin must be refused even with a valid token"
-        );
-        // 后缀伪装域名。
-        assert!(
-            post("test-mutation-token", "http://127.0.0.1.evil.example.com")
-                .starts_with("HTTP/1.1 403"),
-            "suffix-lookalike must be refused"
-        );
+        // Legal direct or forwarded shape: loopback Host + loopback Origin,
+        // ports may differ (ssh -L/preview proxy). Business 409 is fine.
+        for (host, origin) in [
+            ("127.0.0.1:9999", "http://127.0.0.1:9999"),
+            ("127.0.0.1:61012", "http://127.0.0.1:61012"),
+            ("127.0.0.1:9999", "http://127.0.0.1:61012"),
+            ("localhost:9999", "http://localhost:61012"),
+            ("[::1]:9999", "http://[::1]:9999"),
+        ] {
+            let r = post(host, "test-mutation-token", Some(origin));
+            assert!(
+                !r.starts_with("HTTP/1.1 403"),
+                "valid loopback shape {host}/{origin} must pass the gate: {r}"
+            );
+        }
+        // DNS rebinding: Host and Origin both attacker names, token stolen
+        // from the same-origin page. This is the F-132 regression.
+        for (host, origin) in [
+            ("rebind.evil:9999", Some("http://rebind.evil:9999")),
+            ("rebind.evil:9999", None),
+            (
+                "127.0.0.1.evil.com:9999",
+                Some("http://127.0.0.1.evil.com:9999"),
+            ),
+        ] {
+            let r = post(host, "test-mutation-token", origin);
+            assert!(
+                r.starts_with("HTTP/1.1 403"),
+                "non-loopback Host {host} must be refused: {r}"
+            );
+        }
+        // Remote or opaque Origin with a loopback Host.
+        for origin in [
+            "http://evil.example",
+            "http://127.0.0.1.evil.example",
+            "null",
+            "file://",
+        ] {
+            let r = post("127.0.0.1:9999", "test-mutation-token", Some(origin));
+            assert!(
+                r.starts_with("HTTP/1.1 403"),
+                "non-loopback Origin {origin} must be refused: {r}"
+            );
+        }
     }
 
     #[test]
-    fn origin_host_consistency_unit() {
-        // 直接访问、预览代理、ssh -L 转发：Origin 与 Host 同步变化 → 一致。
-        assert!(origin_host_consistent(
+    fn token_bearing_html_requires_loopback_host() {
+        // The token is injected into HTML; a rebound GET / must not serve it.
+        let rebind = roundtrip("GET / HTTP/1.1\r\nHost: rebind.evil:9999\r\n\r\n");
+        assert!(
+            rebind.starts_with("HTTP/1.1 403"),
+            "rebound GET / must be refused: {rebind}"
+        );
+        assert!(
+            !rebind.contains("creance-token"),
+            "rebound page must not contain the token"
+        );
+        let ok = roundtrip("GET / HTTP/1.1\r\nHost: 127.0.0.1:9999\r\n\r\n");
+        assert!(ok.starts_with("HTTP/1.1 200"), "loopback GET /: {ok}");
+        assert!(
+            ok.contains("creance-token"),
+            "loopback page must carry the token"
+        );
+        // HTTP/1.0 CLI probe (Tauri status_get) has no Host and is accepted.
+        let cli = roundtrip("GET /api/status HTTP/1.0\r\n\r\n");
+        assert!(cli.starts_with("HTTP/1.1 200"), "no-Host CLI GET: {cli}");
+    }
+
+    #[test]
+    fn loopback_gate_unit() {
+        for h in [
+            "127.0.0.1",
+            "127.0.0.1:9999",
+            "localhost:5173",
+            "[::1]:9999",
+            "LOCALHOST",
+        ] {
+            assert!(host_is_loopback(h), "{h} should be loopback");
+        }
+        for h in [
+            "",
+            "0.0.0.0:9999",
+            "127.0.0.1.evil.com:9999",
+            "127.0.0.1:abc",
+            "rebind.evil:5173",
+            "[::ffff:127.0.0.1]:9999",
+        ] {
+            assert!(!host_is_loopback(h), "{h} should not be loopback");
+        }
+        for o in [
             "http://127.0.0.1:9999",
-            "127.0.0.1:9999"
-        ));
-        assert!(origin_host_consistent(
             "http://127.0.0.1:61012",
-            "127.0.0.1:61012"
-        ));
-        // 跨站 CSRF：必不一致。
-        assert!(!origin_host_consistent(
-            "http://evil.example.com",
-            "127.0.0.1:9999"
-        ));
-        // 转发错位：页面来自 61012 但请求打到 9999——不一致是正确拒绝，
-        // 因为这不是合法访问形态（合法转发两端同端口）。
-        assert!(!origin_host_consistent(
-            "http://127.0.0.1:61012",
-            "127.0.0.1:9999"
-        ));
-        assert!(!origin_host_consistent("http://127.0.0.1:9999", ""));
+            "https://localhost:5173",
+            "http://[::1]:5173",
+        ] {
+            assert!(origin_is_loopback(o), "{o} should be loopback");
+        }
+        for o in [
+            "null",
+            "file://",
+            "http://evil.example",
+            "http://127.0.0.1.evil.com",
+            "http://127.0.0.1:9999/path",
+            "http://127.0.0.1:9999?x",
+        ] {
+            assert!(!origin_is_loopback(o), "{o} should not be loopback");
+        }
     }
 
     #[test]
@@ -1019,6 +1126,7 @@ mod tests {
         for needle in [
             "x-content-type-options: nosniff",
             "referrer-policy: no-referrer",
+            "cache-control: no-store",
             "content-security-policy:",
             "frame-ancestors 'self'",
         ] {

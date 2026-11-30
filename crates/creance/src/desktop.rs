@@ -20,7 +20,7 @@ pub fn run_bridge(mut stream: TcpStream, key: &str, profile: &str) -> Result<(),
     let _ = stream.set_read_timeout(None);
     let accept = ws::accept_key(key);
     let resp = format!(
-        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\nSec-WebSocket-Protocol: binary\r\n\r\n"
+        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
     );
     stream
         .write_all(resp.as_bytes())
