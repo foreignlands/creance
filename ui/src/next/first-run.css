@@ -1,0 +1,35 @@
+/* D5 first-run: the S1a/S1b wizard on the production next shell. Tokens come
+   from the shared design system; this file only lays out the two columns. */
+.fr { min-height: 100vh; display: grid; grid-template-columns: 380px 1fr; background: var(--bg-window); color: var(--text); }
+.fr__left { padding: 64px 40px; border-right: 1px solid var(--border); background: var(--bg-sidebar); }
+.fr__brand { font-size: 18px; font-weight: 600; letter-spacing: -.01em; }
+.fr__title { font-size: 26px; line-height: 32px; font-weight: 600; margin-top: 40px; }
+.fr__desc { font-size: 14px; line-height: 21px; color: var(--text-2); margin-top: 8px; }
+.fr__steps { list-style: none; padding: 0; margin: 32px 0 0; display: flex; flex-direction: column; gap: 12px; }
+.fr__step { display: flex; gap: 10px; align-items: center; font-size: 13px; color: var(--text-2); }
+.fr__num { width: 20px; height: 20px; border-radius: 999px; border: 1px solid var(--border-strong); display: inline-flex; align-items: center; justify-content: center; font-size: 11px; }
+.fr__step--current { color: var(--text); }
+.fr__step--current .fr__num { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.fr__step--done { color: var(--text); }
+.fr__step--done .fr__num { background: var(--ok-bg); border-color: var(--ok-border); color: var(--ok); }
+.fr__right { padding: 64px; display: flex; justify-content: flex-start; }
+.fr__card { width: 480px; display: flex; flex-direction: column; gap: 16px; }
+.fr__h2 { font-size: 20px; line-height: 28px; font-weight: 600; }
+.fr__p { font-size: 14px; line-height: 21px; color: var(--text-2); }
+.fr__checks { border: 1px solid var(--border); border-radius: var(--radius-md); padding: 0 12px; }
+.fr__check { display: flex; gap: 10px; align-items: center; min-height: 40px; border-bottom: 1px solid var(--border); font-size: 13px; }
+.fr__check:last-child { border-bottom: none; }
+.fr__dot { width: 8px; height: 8px; border-radius: 999px; background: var(--ok); flex: none; }
+.fr__dot--warn { background: var(--warn); }
+.fr__dot--fail { background: var(--bad); }
+.fr__check-name { width: 120px; color: var(--text-2); flex: none; }
+.fr__check-detail { color: var(--text); }
+.fr__row { display: flex; gap: 12px; }
+.fr__field { flex: 1; display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--text-2); }
+.fr__input { height: 36px; border-radius: var(--radius-md); border: 1px solid var(--border); background: var(--bg-elevated); color: var(--text); padding: 0 10px; font: inherit; }
+.fr__actions { display: flex; gap: 10px; justify-content: flex-end; margin-top: 8px; }
+.fr__btn { height: 36px; padding: 0 16px; border-radius: var(--radius-md); border: 1px solid var(--border); background: var(--bg-elevated); color: var(--text); font: inherit; cursor: pointer; }
+.fr__btn--primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.fr__btn:disabled { opacity: .5; cursor: default; }
+.fr__error { font-size: 13px; color: var(--bad); }
+.fr__hint { font-size: 12px; color: var(--text-2); }

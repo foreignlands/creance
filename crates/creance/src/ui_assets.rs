@@ -21,9 +21,14 @@ pub static ASSETS: &[(&str, &str, &[u8])] = &[
         include_bytes!("../../../ui/dist/assets/modulepreload-polyfill-B5Qt9EMX.js"),
     ),
     (
-        "assets/next-MB43-ysP.js",
+        "assets/next-BAhCfPBJ.css",
+        "text/css; charset=utf-8",
+        include_bytes!("../../../ui/dist/assets/next-BAhCfPBJ.css"),
+    ),
+    (
+        "assets/next-C4SAtYqD.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../../ui/dist/assets/next-MB43-ysP.js"),
+        include_bytes!("../../../ui/dist/assets/next-C4SAtYqD.js"),
     ),
     (
         "desktop.html",
