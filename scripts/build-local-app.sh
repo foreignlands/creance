@@ -8,6 +8,9 @@ APP=app/target/release/creance.app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp app/target/release/creance-app "$APP/Contents/MacOS/creance-app"
+# creance-proxy::service::core_path() expects the core next to the binary.
+cp target/proxy-core/mihomo "$APP/Contents/MacOS/mihomo"
+chmod +x "$APP/Contents/MacOS/mihomo"
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

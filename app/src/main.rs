@@ -76,6 +76,19 @@ fn proxy_start() -> i32 {
 }
 
 fn main() {
+    // Finder-launched apps inherit a minimal PATH; resolve Homebrew tools
+    // (limactl et al) the way a terminal would. Unsafe env mutation is sound
+    // here: it happens before any thread is started.
+    #[allow(unsafe_code)]
+    {
+        let mut paths = std::env::var("PATH").unwrap_or_default();
+        for p in ["/opt/homebrew/bin", "/usr/local/bin", "/opt/homebrew/sbin"] {
+            if !paths.split(':').any(|x| x == p) {
+                paths = format!("{p}:{paths}");
+            }
+        }
+        unsafe { std::env::set_var("PATH", &paths) };
+    }
     let profile = profile();
     let config_path = creance_vm::config::config_path();
     // D5 single instance: hold an exclusive lock in the profile for the
