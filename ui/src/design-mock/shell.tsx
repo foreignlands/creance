@@ -83,7 +83,7 @@ export function Drawer({ expanded = false, children }: { expanded?: boolean; chi
   return (
     <div className={`c-drawer ${expanded ? '' : 'c-drawer--collapsed'}`}>
       <div className="c-drawer__header">
-        <ChevronRight size={14} style={{ transform: expanded ? 'rotate(90deg)' : 'none', transition: 'transform var(--dur-med) var(--ease)' }} />
+        <span className="c-drawer__chev" style={{ transform: expanded ? 'rotate(90deg)' : 'none', transition: 'transform var(--dur-med) var(--ease)' }}><ChevronRight size={14} /></span>
         <span>任务 <span className="c-drawer__count">{expanded ? '1' : '0'}</span></span>
         <span>审批 <span className="c-drawer__count">0</span></span>
         <span>日志</span>

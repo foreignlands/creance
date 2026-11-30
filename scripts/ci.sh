@@ -29,14 +29,19 @@ if [ -n "$MSRV" ]; then
     fi
 fi
 echo "== rustdoc =="; RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps --workspace
-echo "== ui tests =="
-# 前端单测（对比度、token 扫描）。node 不在 PATH 时跳过并明示——
-# 夜审环境无 node 是既定决策，本地与推送前门禁必须跑。
-if command -v node >/dev/null 2>&1 && [ -d ui/node_modules ]; then
-    (cd ui && npx vitest run)
-else
-    echo "node or ui/node_modules unavailable — ui tests skipped (install and run locally before pushing)"
+echo "== ui gates =="
+# F-139: UI gates must fail closed. A missing node or node_modules is a
+# hard failure, not a skip: the old script printed OK after skipping.
+if ! command -v node >/dev/null 2>&1; then
+    echo "ui gates: node not on PATH — cannot verify; install node before running ci" >&2
+    exit 1
 fi
+if [ ! -d ui/node_modules ]; then
+    echo "ui gates: ui/node_modules missing — run (cd ui && npm ci) first" >&2
+    exit 1
+fi
+(cd ui && npm run typecheck && npx vitest run)
+sh scripts/check-ui-dist.sh
 echo "== semver =="
 # cargo-semver-checks compares the public API of HEAD against the
 # previous tag — a silent breaking change to a lib crate fails here.
