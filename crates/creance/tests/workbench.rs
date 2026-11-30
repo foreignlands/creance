@@ -58,11 +58,11 @@ fn raw(port: u16, request: &str) -> (String, String) {
     (status, body)
 }
 
-/// 变更令牌（STRICT-REVIEW §5.3）：serve 启动即持久化到 <profile>/serve-token，
-/// CLI/脚本/测试从此读——这也是真实调用方的集成形态，顺带钉住 0600 持久化路径。
-fn mutation_token(profile: &str) -> String {
+/// 变更令牌（STRICT-REVIEW §5.3 / F-140）：serve 启动即持久化到
+/// <profile>/serve-token-<port>；调用方必须按端口读，不存在共享文件。
+fn mutation_token(profile: &str, port: u16) -> String {
     for _ in 0..100 {
-        if let Ok(t) = std::fs::read_to_string(format!("{profile}/serve-token")) {
+        if let Ok(t) = std::fs::read_to_string(format!("{profile}/serve-token-{port}")) {
             let t = t.trim().to_owned();
             if !t.is_empty() {
                 return t;
@@ -100,7 +100,7 @@ fn workbench_end_to_end() {
     closed_port.proxy_url = "socks5://127.0.0.1:1".to_owned();
     creance_vm::config::write_private_config(&config_path, &closed_port).unwrap();
     let port = start_server(&profile, &config_path);
-    let token = mutation_token(&profile);
+    let token = mutation_token(&profile, port);
 
     // ---- routing ----
     let (status, body) = raw(port, "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");

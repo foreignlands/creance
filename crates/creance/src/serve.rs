@@ -11,7 +11,7 @@ use creance_vm::config::{self, Config};
 use creance_vm::vm;
 use serde_json::json;
 use std::io::{Read, Write};
-use std::net::TcpListener;
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::time::{Duration, Instant};
 
 /// Concurrent connection ceiling for the loopback workbench.
@@ -41,10 +41,15 @@ pub fn serve(profile: &str, config_path: &str, port: u16) -> Result<(), String> 
     eprintln!("creance workbench on http://127.0.0.1:{port} (profile {profile})");
     // 每次启动重新生成：令牌不跨进程生命期，泄露面随进程死亡。
     let token = creance_vm::token();
-    // F-134: token 文件按 serve 端口隔离，第二个 serve 不再覆盖第一个
-    // 正在使用的文件；旧的 serve-token 只在不存在时写一次，供既有
-    // CLI/测试兼容。
+    // F-134/F-140: the token for a running serve is per-port. Consumers
+    // (CLI/scripts/tests) read <profile>/serve-token-<port>; there is no
+    // shared mutable serve-token. Stale per-port files are removed when
+    // their port no longer answers.
     persist_token(profile, port, &token);
+    eprintln!(
+        "creance mutation token: {}",
+        creance_vm::paths::join(profile, &format!("serve-token-{port}"))
+    );
     let live = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     for stream in listener.incoming().flatten() {
         // A local process must not be able to thread-flood the workbench.
@@ -89,11 +94,34 @@ fn inject_token(bytes: &[u8], token: &str) -> Vec<u8> {
 /// 令牌落盘（0600）：本地脚本和 CLI 与页面同在 uid 信任边界内，可以读；
 /// 跨域网页够不着文件系统。
 fn persist_token(profile: &str, port: u16, token: &str) {
+    cleanup_stale_tokens(profile, port);
     let per_port = creance_vm::paths::join(profile, &format!("serve-token-{port}"));
     let _ = creance_proxy::write_private(&per_port, token.as_bytes());
-    let legacy = creance_vm::paths::join(profile, "serve-token");
-    if !std::path::Path::new(&legacy).exists() {
-        let _ = creance_proxy::write_private(&legacy, token.as_bytes());
+}
+
+/// F-140: a per-port token file is only useful while that serve is alive.
+/// Remove files whose port no longer accepts a loopback connection; the
+/// current port is skipped (its listener is already bound).
+fn cleanup_stale_tokens(profile: &str, current_port: u16) {
+    let Ok(entries) = std::fs::read_dir(profile) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let Some(port) = name.strip_prefix("serve-token-") else {
+            continue;
+        };
+        let Ok(port) = port.parse::<u16>() else {
+            continue;
+        };
+        if port == current_port {
+            continue;
+        }
+        let addr = SocketAddr::from(([127, 0, 0, 1], port));
+        if TcpStream::connect_timeout(&addr, Duration::from_millis(80)).is_err() {
+            let _ = std::fs::remove_file(entry.path());
+        }
     }
 }
 

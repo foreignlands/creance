@@ -84,7 +84,7 @@ creance 把 AI 编程 agent 放进一台隔离的 Linux 虚拟机里运行。这
 
 - 已提交、未推送：`9f6d8ba`，安全前置项的第 1 层。所有变更请求必须带
   `x-creance-token` 头；令牌在 serve 启动时随机生成，注入到它返回的页面里，
-  并写到 `<profile>/serve-token`。Origin 和 Host 必须一致。终端的 WebSocket
+  并写到 `<profile>/serve-token-<port>`；Host 和 Origin 必须是回环名字。终端的 WebSocket
   用 query 参数带令牌。顺带修了 token 扫描测试的误报。`serve.rs` 改了 211 行。
   这是安全核心，还没有人审过。
 - 进行中、未提交：第 2 层，桌面通道。新增 `crates/creance/src/desktop.rs`、
