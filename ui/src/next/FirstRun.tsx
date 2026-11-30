@@ -64,8 +64,24 @@ export function FirstRun() {
     setBusy(true);
     setError('');
     try {
+      // /api/up is accepted asynchronously (202); poll status/events so the
+      // wizard reflects the VM actually coming up instead of lying "done".
       await post('/api/up', {});
-      setStep('done');
+      for (let i = 0; i < 120; i++) {
+        await new Promise((r) => setTimeout(r, 2000));
+        const status = await fetch('/api/status').then((r) => r.json()).catch(() => ({}));
+        const feed = await fetch('/api/events').then((r) => r.json()).catch(() => ({ events: [] }));
+        const done = (feed.events ?? []).filter((e: { action: string }) => e.action === 'up').pop();
+        if (done) {
+          if (!done.ok) throw new Error('启动失败；详情见 workbench 日志');
+          setStep('done');
+          break;
+        }
+        if (status.vm_running) {
+          setStep('done');
+          break;
+        }
+      }
     } catch (e) {
       setError(String(e));
     } finally {
