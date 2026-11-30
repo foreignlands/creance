@@ -1,5 +1,5 @@
 use super::*;
-use creance::escape;
+use crate::escape;
 use creance_gate::gate;
 use creance_net::egress::Egress;
 use creance_vm::running;
@@ -7,7 +7,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::time::Instant;
 
-pub(crate) fn cmd_init() -> i32 {
+pub fn cmd_init() -> i32 {
     let path = config::config_path();
     let parent = Path::new(&path)
         .parent()
@@ -41,7 +41,7 @@ pub(crate) fn cmd_init() -> i32 {
     }
 }
 
-pub(crate) fn cmd_check() -> i32 {
+pub fn cmd_check() -> i32 {
     let path = config::config_path();
     let cfg = match config::load(&path) {
         Ok(c) => c,
@@ -80,13 +80,13 @@ pub(crate) fn cmd_check() -> i32 {
     }
 }
 
-pub(crate) fn cmd_gate(open: bool) -> i32 {
+pub fn cmd_gate(open: bool) -> i32 {
     let profile = profile();
     let instance = instance();
     let instance_dir =
         creance_vm::paths::join(&creance_vm::vm::instances_root(&profile), &instance);
     let outcome = if open {
-        creance::gateopen::gate_open_flow(&profile, &instance)
+        crate::gateopen::gate_open_flow(&profile, &instance)
     } else {
         gate::close_and_remove(&profile, &instance_dir, proxy_store_port(&profile))
             .map(|_| "closed".to_owned())
@@ -100,7 +100,7 @@ pub(crate) fn cmd_gate(open: bool) -> i32 {
     }
 }
 
-pub(crate) fn cmd_escape_test() -> i32 {
+pub fn cmd_escape_test() -> i32 {
     let profile = profile();
     let config_path = config::config_path();
     // Host-side probes first: they need no VM.
@@ -180,7 +180,7 @@ pub(crate) fn cmd_escape_test() -> i32 {
     code
 }
 
-pub(crate) fn cmd_setup(memory: u32, cpus: u32) -> i32 {
+pub fn cmd_setup(memory: u32, cpus: u32) -> i32 {
     let path = config::config_path();
     let cfg = match config::load(&path) {
         Ok(c) => c,
@@ -252,7 +252,7 @@ pub(crate) fn cmd_setup(memory: u32, cpus: u32) -> i32 {
     code
 }
 
-pub(crate) fn cmd_stop(keep_proxy: bool) -> i32 {
+pub fn cmd_stop(keep_proxy: bool) -> i32 {
     let profile = profile();
     let code = creance_vm::vm::stop_vm(&profile, &instance());
     // F-019: the gate retires by its record going away — close over the
@@ -289,7 +289,7 @@ fn sync_guest_gate(profile: &str, instance: &str, instance_dir: &str) {
     }
 }
 
-pub(crate) fn cmd_up() -> i32 {
+pub fn cmd_up() -> i32 {
     let path = config::config_path();
     let cfg = match config::load(&path) {
         Ok(c) => c,
@@ -386,7 +386,7 @@ pub(crate) fn cmd_up() -> i32 {
     code
 }
 
-pub(crate) fn cmd_oauth() -> i32 {
+pub fn cmd_oauth() -> i32 {
     let profile = profile();
     let instance = instance();
     // The channel is an ssh -L forward into the guest's loopback Xvnc
@@ -448,7 +448,7 @@ pub(crate) fn cmd_oauth() -> i32 {
     0
 }
 
-pub(crate) fn cmd_shell(command: Vec<String>) -> i32 {
+pub fn cmd_shell(command: Vec<String>) -> i32 {
     let path = config::config_path();
     let cfg = match config::load(&path) {
         Ok(c) => c,

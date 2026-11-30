@@ -11,8 +11,7 @@ use creance_proxy::service;
 use creance_vm::config;
 
 /// The default trace check target: a plain endpoint that reports the egress IP.
-mod cmds;
-use cmds::*;
+use creance::cmds::{self, *};
 #[allow(unsafe_code)]
 fn main() {
     for name in [

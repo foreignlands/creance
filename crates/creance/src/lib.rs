@@ -4,6 +4,7 @@
 pub mod agents;
 pub mod apply;
 pub mod approve;
+pub mod cmds;
 pub mod desktop;
 pub mod diagnose;
 pub mod escape;

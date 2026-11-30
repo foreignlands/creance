@@ -5,7 +5,7 @@ use std::path::Path;
 /// 重建实例随之换 machine-id）。设计约束：必须先 `creance stop`——运行中
 /// 的实例不能被 setup 的 rebuild 路径删除。客机配置文件不可读时拒绝盲删
 /// （F-022 纪律：不可读的身份不重置）。
-pub(crate) fn cmd_identity_reset(memory: u32, cpus: u32) -> i32 {
+pub fn cmd_identity_reset(memory: u32, cpus: u32) -> i32 {
     let profile = profile();
     let instance = instance();
     if creance_vm::vm::instance_running(&profile, &instance) {
@@ -28,7 +28,7 @@ pub(crate) fn cmd_identity_reset(memory: u32, cpus: u32) -> i32 {
     cmd_setup(memory, cpus)
 }
 
-pub(crate) fn bundle_password() -> Result<String, String> {
+pub fn bundle_password() -> Result<String, String> {
     match std::env::var("CREANCE_BUNDLE_PASSWORD") {
         // F-R34-4: 环境变量值本身可写 keychain: 引用——/proc/<pid>/environ
         // 对同 uid 进程可读，主密码应走与其他秘密相同的钥匙串通道。
@@ -40,7 +40,7 @@ pub(crate) fn bundle_password() -> Result<String, String> {
     }
 }
 
-pub(crate) fn cmd_bundle_export(file: &str) -> i32 {
+pub fn cmd_bundle_export(file: &str) -> i32 {
     let password = match bundle_password() {
         Ok(p) => p,
         Err(e) => return fail(e),
@@ -57,7 +57,7 @@ pub(crate) fn cmd_bundle_export(file: &str) -> i32 {
     }
 }
 
-pub(crate) fn cmd_bundle_import(file: &str) -> i32 {
+pub fn cmd_bundle_import(file: &str) -> i32 {
     let password = match bundle_password() {
         Ok(p) => p,
         Err(e) => return fail(e),
@@ -77,7 +77,7 @@ pub(crate) fn cmd_bundle_import(file: &str) -> i32 {
 
 /// Persona name discipline: a name is a directory under `bundles/` — only
 /// [A-Za-z0-9_-] survives; anything else refuses before any path is built.
-pub(crate) fn persona_dir(profile: &str, name: &str) -> Result<String, String> {
+pub fn persona_dir(profile: &str, name: &str) -> Result<String, String> {
     if name.is_empty()
         || name.len() > 64
         || !name
@@ -92,7 +92,7 @@ pub(crate) fn persona_dir(profile: &str, name: &str) -> Result<String, String> {
     ))
 }
 
-pub(crate) fn cmd_persona_save(name: &str) -> i32 {
+pub fn cmd_persona_save(name: &str) -> i32 {
     let profile = profile();
     let dir = match persona_dir(&profile, name) {
         Ok(d) => d,
@@ -122,7 +122,7 @@ pub(crate) fn cmd_persona_save(name: &str) -> i32 {
     0
 }
 
-pub(crate) fn cmd_persona_use(name: &str) -> i32 {
+pub fn cmd_persona_use(name: &str) -> i32 {
     let profile = profile();
     let instance = instance();
     if creance_vm::vm::instance_running(&profile, &instance) {
@@ -169,7 +169,7 @@ pub(crate) fn cmd_persona_use(name: &str) -> i32 {
 
 /// 整机迁移导出：persona 文件 + bundles/ 快照树全量进迁移包（与
 /// Bundle 容器一体：argon2id→XChaCha20-Poly1305 双层密封）。
-pub(crate) fn cmd_migrate_export(file: &str) -> i32 {
+pub fn cmd_migrate_export(file: &str) -> i32 {
     let password = match bundle_password() {
         Ok(p) => p,
         Err(e) => return fail(e),
@@ -189,12 +189,12 @@ pub(crate) fn cmd_migrate_export(file: &str) -> i32 {
     }
 }
 
-pub(crate) fn cmd_approve(action: &str) -> i32 {
+pub fn cmd_approve(action: &str) -> i32 {
     let cfg = match config::load(&config::config_path()) {
         Ok(c) => c,
         Err(e) => return fail(e),
     };
-    match creance::approve::request_approval(&profile(), &cfg, action) {
+    match crate::approve::request_approval(&profile(), &cfg, action) {
         Ok(()) => {
             println!("已批准：{action}（10 分钟内对该操作免复批）");
             0
@@ -204,9 +204,9 @@ pub(crate) fn cmd_approve(action: &str) -> i32 {
 }
 
 /// 配置了审批通道时要求持有效批条；未配置即放行（通道是加固项）。
-pub(crate) fn require_grant(profile: &str, action: &str) -> Result<(), String> {
+pub fn require_grant(profile: &str, action: &str) -> Result<(), String> {
     let cfg = config::load(&config::config_path())?;
-    if creance::approve::has_grant(profile, &cfg, action) {
+    if crate::approve::has_grant(profile, &cfg, action) {
         return Ok(());
     }
     Err(format!(
@@ -214,7 +214,7 @@ pub(crate) fn require_grant(profile: &str, action: &str) -> Result<(), String> {
     ))
 }
 
-pub(crate) fn cmd_persona_list() -> i32 {
+pub fn cmd_persona_list() -> i32 {
     let dir = creance_vm::paths::join(&profile(), "bundles");
     let Ok(rd) = std::fs::read_dir(&dir) else {
         println!("（无已保存 persona）");
@@ -236,7 +236,7 @@ pub(crate) fn cmd_persona_list() -> i32 {
 }
 
 /// keychain set：秘密从 stdin 读一行——argv 是 ps 可见的，永不走命令行。
-pub(crate) fn cmd_keychain_set(entry: &str) -> i32 {
+pub fn cmd_keychain_set(entry: &str) -> i32 {
     let mut buf = String::new();
     if std::io::stdin().read_line(&mut buf).is_err() {
         return fail("stdin 读取失败".to_owned());
@@ -254,7 +254,7 @@ pub(crate) fn cmd_keychain_set(entry: &str) -> i32 {
     }
 }
 
-pub(crate) fn cmd_keychain_delete(entry: &str) -> i32 {
+pub fn cmd_keychain_delete(entry: &str) -> i32 {
     match creance_vm::secret::delete(entry) {
         Ok(()) => {
             println!("已删除：keychain:{entry}");
@@ -266,7 +266,7 @@ pub(crate) fn cmd_keychain_delete(entry: &str) -> i32 {
 
 /// 把 config.json 里的明文秘密搬进钥匙串：proxy_url 带密码的 userinfo、
 /// approval_bot_token。先写备份再改写——迁移失败时原文件可手工恢复。
-pub(crate) fn cmd_keychain_migrate() -> i32 {
+pub fn cmd_keychain_migrate() -> i32 {
     let path = config::config_path();
     let mut cfg = match config::load(&path) {
         Ok(c) => c,
@@ -332,8 +332,8 @@ fn proxy_url_has_password(url: &str) -> bool {
 
 /// apply：声明式重建。运行中的实例拒绝——重建覆写身份，运行中覆写
 /// 会让 guest 与宿主记录错位（与 identity-reset 同一纪律）。
-pub(crate) fn cmd_apply(file: &str) -> i32 {
-    let decl = match creance::apply::load_declaration(file) {
+pub fn cmd_apply(file: &str) -> i32 {
+    let decl = match crate::apply::load_declaration(file) {
         Ok(d) => d,
         Err(e) => return fail(e),
     };
@@ -347,7 +347,7 @@ pub(crate) fn cmd_apply(file: &str) -> i32 {
     if let Err(e) = require_grant(&prof, "apply") {
         return fail(e);
     }
-    match creance::apply::apply(&prof, &decl) {
+    match crate::apply::apply(&prof, &decl) {
         Ok(notes) => {
             for n in &notes {
                 println!("{n}");

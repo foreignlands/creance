@@ -8,13 +8,15 @@ use creance_vm::paths;
 use creance_vm::vm;
 use std::path::Path;
 
+#[derive(serde::Serialize)]
 pub struct Check {
     pub status: Status,
     pub name: &'static str,
     pub detail: String,
 }
 
-#[derive(PartialEq)]
+#[derive(PartialEq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Status {
     Ok,
     Warn,

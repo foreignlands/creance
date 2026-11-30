@@ -6,6 +6,7 @@
 //! every action goes through the same cage-core paths the CLI uses, so the
 //! no-direct-fallback and applied-revision contracts hold.
 
+use crate::cmds;
 use creance_proxy::{self};
 use creance_vm::config::{self, Config};
 use creance_vm::vm;
@@ -498,6 +499,29 @@ fn route(ctx: &ServeCtx, method: &str, path: &str, body: &[u8]) -> (u16, &'stati
                 None => (404, "text/plain", b"not found".to_vec()),
             }
         }
+        // D5 first-run closure: the workbench can create the profile, set up
+        // the VM, and start/stop it through the exact CLI code paths. Errors
+        // are fail-closed: a non-zero CLI exit is a 409, never "ok".
+        ("GET", "/api/doctor") => {
+            let report = crate::diagnose::diagnose(&ctx.profile, &ctx.config_path);
+            match serde_json::to_vec(&report) {
+                Ok(bytes) => (200, "application/json", bytes),
+                Err(e) => (500, "application/json", json!({"error": e.to_string()}).to_string().into_bytes()),
+            }
+        }
+        ("POST", "/api/init") => cli_action(cmds::cmd_init),
+        ("POST", "/api/setup") => json_action(ctx, body, |_ctx, v| {
+            let memory = v["memory"].as_u64().unwrap_or(0) as u32;
+            let cpus = v["cpus"].as_u64().unwrap_or(0) as u32;
+            cli_json(|| cmds::cmd_setup(memory, cpus))
+        }),
+        ("POST", "/api/up") => cli_action(cmds::cmd_up),
+        ("POST", "/api/stop") => cli_action(|| cmds::cmd_stop(false)),
+        ("GET", "/api/events") => (
+            200,
+            "application/json",
+            json!({"events": []}).to_string().into_bytes(),
+        ),
         ("GET", "/api/status") => (
             200,
             "application/json",
@@ -762,6 +786,18 @@ fn route(ctx: &ServeCtx, method: &str, path: &str, body: &[u8]) -> (u16, &'stati
             json!({"error": "not found"}).to_string().into_bytes(),
         ),
     }
+}
+
+fn cli_json(action: impl FnOnce() -> i32) -> (u16, serde_json::Value) {
+    match action() {
+        0 => (200, json!({"ok": true})),
+        _ => (409, json!({"error": "操作失败；详情见 workbench 日志"})),
+    }
+}
+
+fn cli_action(action: impl FnOnce() -> i32) -> (u16, &'static str, Vec<u8>) {
+    let (status, value) = cli_json(action);
+    (status, "application/json", value.to_string().into_bytes())
 }
 
 fn json_action(

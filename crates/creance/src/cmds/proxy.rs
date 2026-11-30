@@ -1,7 +1,7 @@
 use super::*;
 use creance_gate::gate;
 
-pub(crate) fn cmd_proxy_start() -> i32 {
+pub fn cmd_proxy_start() -> i32 {
     cmd_simple(|| {
         // F-036: tell the running gates FIRST — a changed exit closes the
         // gate while the OLD core is still serving, so there is never a
@@ -14,7 +14,7 @@ pub(crate) fn cmd_proxy_start() -> i32 {
     })
 }
 
-pub(crate) fn cmd_proxy_status() -> i32 {
+pub fn cmd_proxy_status() -> i32 {
     let path = config::config_path();
     let cfg = match config::load(&path) {
         Ok(c) => c,
@@ -54,7 +54,7 @@ pub(crate) fn cmd_proxy_status() -> i32 {
     }
 }
 
-pub(crate) fn cmd_proxy_import(
+pub fn cmd_proxy_import(
     name: String,
     file: Option<String>,
     url: Option<String>,
@@ -110,7 +110,7 @@ pub(crate) fn cmd_proxy_import(
     0
 }
 
-pub(crate) fn cmd_proxy_refresh() -> i32 {
+pub fn cmd_proxy_refresh() -> i32 {
     let path = config::config_path();
     let cfg = match config::load(&path) {
         Ok(c) => c,
@@ -154,13 +154,13 @@ pub(crate) fn cmd_proxy_refresh() -> i32 {
 
 /// The managed-core port of this profile (store); the default when no
 /// store exists yet.
-pub(crate) fn proxy_store_port(profile: &str) -> u16 {
+pub fn proxy_store_port(profile: &str) -> u16 {
     creance_proxy::load(profile)
         .map(|s| s.port)
         .unwrap_or(creance_proxy::DEFAULT_PORT)
 }
 
-pub(crate) fn cmd_proxy_select(node: String) -> i32 {
+pub fn cmd_proxy_select(node: String) -> i32 {
     cmd_simple(|| {
         let profile = profile();
         // F-043/F-047: revoking the OLD gate's evidence comes FIRST and

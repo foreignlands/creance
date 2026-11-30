@@ -3,7 +3,7 @@
 
 use super::*;
 
-pub(crate) fn cmd_plugin_list(profile: String) -> i32 {
+pub fn cmd_plugin_list(profile: String) -> i32 {
     let path = creance_vm::paths::join(&profile, "plugins.json");
     match std::fs::read_to_string(&path) {
         Ok(text) => {
@@ -14,7 +14,7 @@ pub(crate) fn cmd_plugin_list(profile: String) -> i32 {
     }
 }
 
-pub(crate) fn cmd_plugin_call(profile: String, name: String, args: Vec<String>) -> i32 {
+pub fn cmd_plugin_call(profile: String, name: String, args: Vec<String>) -> i32 {
     let _ = profile; // 插件按全局 gate 记录定位
     let instance_dir = gate_instance_dir();
     let client = match creance_gate::gate::GateClient::open(&instance_dir) {
