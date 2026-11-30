@@ -32,39 +32,236 @@ import {
   SegmentedControl, ShieldIndicator, StatusBarItem, StatusBarSep, Tab,
 } from '../ui/react';
 import {
-  Terminal, ShieldCheck, CircleCheck, Info, Bot,
+  Terminal, ShieldCheck, CircleCheck, Info, Bot, Folder,
 } from '../ui/icons';
 
-/* ---------- S1 首次打开（未配置） ---------- */
-function S1() {
+/* ---------- WIZARD SHELL + S1a/S1b/W3/W4/W5 ---------- */
+function WizSteps({ current }: { current: number }) {
+  const steps = ['检查与准备', '导入代理', '命名环境', '创建环境', '安全检查'];
   return (
-    <div className="c-shell" data-shell="browser">
-      <ActivityBar disabled />
-      <div className="c-workspace mock-s1" style={{ gridColumn: '2 / 4' }}>
-        <div className="mock-s1__center">
-          <h1 className="mock-s1__title">creance</h1>
-          <p className="mock-s1__subtitle">让 AI 在笼子里干活</p>
-          <p className="mock-s1__desc">
-            每个账号一台专属的隔离机器：有自己的身份、固定出口和登录态，碰不到你的主机和钥匙。
-          </p>
-          <div className="mock-s1__steps">
-            <span className="mock-s1__step"><span className="mock-s1__stepnum">1</span>检查与导入</span>
-            <span className="mock-s1__steparrow">→</span>
-            <span className="mock-s1__step"><span className="mock-s1__stepnum">2</span>命名并创建</span>
-            <span className="mock-s1__steparrow">→</span>
-            <span className="mock-s1__step"><span className="mock-s1__stepnum">3</span>安全检查</span>
-          </div>
-          <Button variant="primary" size="lg">开始设置</Button>
-          <p className="mock-s1__hint">约 10–20 分钟 · 需要 25 GB 可用磁盘</p>
-        </div>
-      </div>
-      <Drawer />
-      <StatusBar>
-        <ShieldIndicator state="off" text="尚未设置" />
-      </StatusBar>
+    <div className="mock-wiz__steps">
+      {steps.map((s, i) => {
+        const n = i + 1;
+        const cls = n < current ? 'mock-wiz__step--done' : n === current ? 'mock-wiz__step--current' : '';
+        return <div key={s} className={`mock-wiz__step ${cls}`}><span className="mock-wiz__stepnum">{n}</span>{s}</div>;
+      })}
     </div>
   );
 }
+
+function WizLeft({ title, desc, current }: { title: string; desc: string; current: number }) {
+  return (
+    <div className="mock-wiz__left">
+      <div className="mock-wiz__brand">creance</div>
+      <h1 className="mock-wiz__steptitle">{title}</h1>
+      <p className="mock-wiz__stepdesc">{desc}</p>
+      <WizSteps current={current} />
+    </div>
+  );
+}
+
+function CheckRow({ label, value, state = 'ok' }: { label: string; value: string; state?: 'ok' | 'warn' | 'bad' }) {
+  return (
+    <div className="mock-check__row">
+      <span className={`mock-check__icon mock-check__icon--${state}`}>
+        {state === 'ok' ? <CircleCheck size={14} /> : <Info size={14} />}
+      </span>
+      <span className="mock-check__label">{label}</span>
+      <span className="mock-check__value">{value}</span>
+    </div>
+  );
+}
+
+/* S1a: 未开始检查 */
+function S1a() {
+  return (
+    <div className="mock-wiz">
+      <WizLeft title="检查与准备" desc="先确认这台 Mac 能跑起来，再开始配置。" current={1} />
+      <div className="mock-wiz__right">
+        <div className="mock-wiz__form">
+          <h2 className="mock-wiz__formtitle">让 AI 在笼子里干活</h2>
+          <p className="mock-wiz__formdesc">
+            每个账号一台专属的隔离机器：有自己的身份、固定出口和登录态，碰不到你的主机和钥匙。
+          </p>
+          <div className="mock-need">
+            <div className="mock-need__row"><span>一个代理订阅</span><span className="mock-need__hint">没有的话，先在下一步导入</span></div>
+            <div className="mock-need__row"><span>25 GB 可用磁盘</span><span className="mock-need__hint">环境磁盘，不会立刻占满</span></div>
+            <div className="mock-need__row"><span>8 GB 可用内存</span><span className="mock-need__hint">运行时会占住</span></div>
+            <div className="mock-need__row"><span>约 10–20 分钟</span><span className="mock-need__hint">取决于下载速度</span></div>
+          </div>
+          <Button variant="primary" size="lg">开始设置</Button>
+          <p className="mock-wiz__hint">不会建议你关闭任何系统安全设置。</p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* S1b: 前置检查结果 */
+function S1b() {
+  return (
+    <div className="mock-wiz">
+      <WizLeft title="检查与准备" desc="检查通过后继续；不通过的项目会给出修复动作。" current={1} />
+      <div className="mock-wiz__right">
+        <div className="mock-wiz__form">
+          <h2 className="mock-wiz__formtitle">前置检查</h2>
+          <div className="mock-check">
+            <CheckRow label="macOS" value="14.5 · Apple Silicon" />
+            <CheckRow label="虚拟化" value="limactl 1.0.4 · vz" />
+            <CheckRow label="可用磁盘" value="42 GB" />
+            <CheckRow label="可用内存" value="16 GB" />
+            <CheckRow label="外网" value="可连接" />
+          </div>
+          <div className="mock-wiz__actions">
+            <Button>重新检查</Button>
+            <Button variant="primary" size="lg">继续设置</Button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* W3: 命名环境 */
+function W3() {
+  return (
+    <div className="mock-wiz">
+      <WizLeft title="命名环境" desc="给这台机器起一个你认得出的名字；身份和出口在创建后保持稳定。" current={3} />
+      <div className="mock-wiz__right">
+        <div className="mock-wiz__form">
+          <Field label="环境名称"><Input large placeholder="主号-US" /></Field>
+          <Field label="备注" help="可选，例如：工作号 / 备用"><Input placeholder="例如：工作号" /></Field>
+          <div className="mock-identity">
+            <div className="mock-identity__title">这台机器会认为自己在哪里</div>
+            <div className="mock-identity__row"><span>主机名</span><code>main-us</code></div>
+            <div className="mock-identity__row"><span>时区</span><span>America/Los_Angeles</span></div>
+            <div className="mock-identity__row"><span>语言</span><span>en-US</span></div>
+            <div className="mock-identity__row"><span>出口</span><span>美国 · 洛杉矶</span></div>
+          </div>
+          <div className="mock-wiz__actions">
+            <Button>上一步</Button>
+            <Button variant="primary" size="lg">创建环境</Button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* W4: 创建环境 */
+function W4() {
+  return (
+    <div className="mock-wiz">
+      <WizLeft title="创建环境" desc="下载镜像、建磁盘、首次启动、自检。可以关窗，创建会继续。" current={4} />
+      <div className="mock-wiz__right">
+        <div className="mock-wiz__form">
+          <h2 className="mock-wiz__formtitle">正在创建环境</h2>
+          <div className="mock-progress">
+            <div className="mock-progress__row mock-progress__row--done"><span>1</span>下载镜像<span>完成</span></div>
+            <div className="mock-progress__row mock-progress__row--done"><span>2</span>创建磁盘<span>完成</span></div>
+            <div className="mock-progress__row mock-progress__row--current"><span>3</span>首次启动<span>3 分 12 秒</span></div>
+            <div className="mock-progress__row"><span>4</span>自检<span>等待</span></div>
+          </div>
+          <p className="mock-wiz__hint">可以关闭窗口，创建会继续；下次打开会接着显示进度。</p>
+          <div className="mock-wiz__actions">
+            <Button disabled title="首次启动不可取消；下载阶段可以取消">取消</Button>
+            <Button>后台运行</Button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* W5: 安全检查 */
+function W5() {
+  return (
+    <div className="mock-wiz">
+      <WizLeft title="安全检查" desc="逐项检查隔离层；未覆盖的项会如实标出，不会假装全过。" current={5} />
+      <div className="mock-wiz__right">
+        <div className="mock-wiz__form">
+          <h2 className="mock-wiz__formtitle">安全检查</h2>
+          <div className="mock-check">
+            <CheckRow label="身份" value="主机名 / 用户 / 时区一致" />
+            <CheckRow label="凭证" value="宿主凭证未进入环境" />
+            <CheckRow label="网络" value="唯一出口 · 直连被阻断" />
+            <CheckRow label="挂载" value="只挂载项目目录" />
+            <CheckRow label="出口一致性" value="US · 时区 / 语言一致" />
+            <CheckRow label="未覆盖" value="2 项 · 查看详情" state="warn" />
+          </div>
+          <div className="mock-wiz__actions">
+            <Button>查看详情</Button>
+            <Button variant="primary" size="lg">开始使用</Button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* Agent login */
+function Login() {
+  return (
+    <Shell
+      workspace={
+        <div className="mock-login">
+          <div className="mock-login__card">
+            <span className="mock-login__icon"><Bot size={24} /></span>
+            <h1 className="mock-login__title">登录 Claude Code</h1>
+            <p className="mock-login__desc">在隔离浏览器里登录；登录态留在环境里，不会碰你的主机。</p>
+            <div className="mock-login__steps">
+              <div><span>1</span>打开隔离浏览器</div>
+              <div><span>2</span>登录你的 Claude 账号</div>
+              <div><span>3</span>回到这里，检测到登录后自动继续</div>
+            </div>
+            <Button variant="primary" size="lg">打开隔离浏览器</Button>
+            <Button>我已在浏览器里登录</Button>
+            <p className="mock-wiz__hint">首次登录可能被要求邮箱/手机验证；这是账号风控，不是环境问题。</p>
+          </div>
+        </div>
+      }
+    />
+  );
+}
+
+/* Project + first task */
+function First() {
+  return (
+    <Shell
+      workspace={
+        <>
+          <TabBar />
+          <div className="mock-first">
+            <h1 className="mock-first__title">你想让它做什么？</h1>
+            <p className="mock-first__desc">选一个项目，写下第一件事；Agent 在环境里做，你看结果。</p>
+            <div className="mock-first__project">
+              <Folder size={16} />
+              <span>~/Projects/acme-api</span>
+              <Button size="sm">更换</Button>
+            </div>
+            <div className="mock-first__examples">
+              <button>补上登录接口的单元测试</button>
+              <button>解释这个项目的结构</button>
+              <button>修掉这个失败的测试</button>
+            </div>
+            <div className="mock-first__composer">
+              <textarea placeholder="描述你想让它做的事…" />
+              <div className="mock-first__composerbar">
+                <span>Claude Code · 本地模型（测试）</span>
+                <Button variant="primary">开始</Button>
+              </div>
+            </div>
+          </div>
+        </>
+      }
+    />
+  );
+}
+
+/*
+ * S1a/S1b are the wizard entry (W1 = S1b). The old workbench-shaped S1
+ * welcome was removed: first run is a full-window wizard, not a dashboard.
+ */
 
 /* ---------- S2 就绪态主界面（终端工作区） ---------- */
 function MockTerminal({ offline = false }: { offline?: boolean }) {
@@ -249,13 +446,7 @@ function W() {
         <div className="mock-wiz__brand">creance</div>
         <h1 className="mock-wiz__steptitle">导入代理</h1>
         <p className="mock-wiz__stepdesc">环境里的所有流量都从这个出口走出去。粘贴服务商给的订阅链接即可。</p>
-        <div className="mock-wiz__steps">
-          <div className="mock-wiz__step mock-wiz__step--done"><span className="mock-wiz__stepnum">1</span>检查与准备</div>
-          <div className="mock-wiz__step mock-wiz__step--current"><span className="mock-wiz__stepnum">2</span>导入代理</div>
-          <div className="mock-wiz__step"><span className="mock-wiz__stepnum">3</span>命名环境</div>
-          <div className="mock-wiz__step"><span className="mock-wiz__stepnum">4</span>创建环境</div>
-          <div className="mock-wiz__step"><span className="mock-wiz__stepnum">5</span>安全检查</div>
-        </div>
+        <WizSteps current={2} />
       </div>
       <div className="mock-wiz__right">
         <div className="mock-wiz__form">
@@ -278,7 +469,7 @@ function W() {
   );
 }
 
-const screens: Record<string, () => JSX.Element> = { s1: S1, s2: S2, s3: S3, s4: S4, s5: S5, s6: S6, w: W };
+const screens: Record<string, () => JSX.Element> = { s1: S1a, s1b: S1b, s2: S2, s3: S3, s4: S4, s5: S5, s6: S6, w: W, w3: W3, w4: W4, w5: W5, login: Login, first: First };
 
 function Boot() {
   const params = new URLSearchParams(location.search);

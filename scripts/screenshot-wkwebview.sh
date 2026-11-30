@@ -20,7 +20,8 @@ snap() {
   name="$1"; query="$2"; w="$3"; h="$4"
   /tmp/creance-wk-snap "http://127.0.0.1:18080/design-mock.html?s=${query}" "$w" "$h" "$OUT/${name}.png" 2>/dev/null
 }
-snap s1-dark-1440x900 's1&theme=dark' 1440 900
+snap s1a-dark-1440x900 's1&theme=dark' 1440 900
+snap s1b-dark-1440x900 's1b&theme=dark' 1440 900
 snap s2-dark-1440x900 's2&theme=dark' 1440 900
 snap s2-light-1440x900 's2&theme=light' 1440 900
 snap s2-native-dark-1440x900 's2&theme=dark&native=1' 1440 900
@@ -30,4 +31,9 @@ snap s4b-dark-1440x900 's4&theme=dark' 1440 900
 snap s5-dark-1440x900 's5&theme=dark' 1440 900
 snap s6-dark-1440x900 's6&theme=dark' 1440 900
 snap w2-dark-1440x900 'w&theme=dark' 1440 900
+snap w3-dark-1440x900 'w3&theme=dark' 1440 900
+snap w4-dark-1440x900 'w4&theme=dark' 1440 900
+snap w5-dark-1440x900 'w5&theme=dark' 1440 900
+snap login-dark-1440x900 'login&theme=dark' 1440 900
+snap first-dark-1440x900 'first&theme=dark' 1440 900
 echo "wrote $OUT"
