@@ -25,6 +25,7 @@ export function FirstRun() {
   const [cpus, setCpus] = useState(4);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [feed, setFeed] = useState<Array<{ action: string; ok: boolean; at: number }>>([]);
 
   async function start() {
     setBusy(true);
@@ -70,8 +71,9 @@ export function FirstRun() {
       for (let i = 0; i < 120; i++) {
         await new Promise((r) => setTimeout(r, 2000));
         const status = await fetch('/api/status').then((r) => r.json()).catch(() => ({}));
-        const feed = await fetch('/api/events').then((r) => r.json()).catch(() => ({ events: [] }));
-        const done = (feed.events ?? []).filter((e: { action: string }) => e.action === 'up').pop();
+        const events = await fetch('/api/events').then((r) => r.json()).catch(() => ({ events: [] }));
+        setFeed(events.events ?? []);
+        const done = (events.events ?? []).filter((e: { action: string }) => e.action === 'up').pop();
         if (done) {
           if (!done.ok) throw new Error('启动失败；详情见 workbench 日志');
           setStep('done');
@@ -151,6 +153,15 @@ export function FirstRun() {
             <>
               <h2 className="fr__h2">启动环境</h2>
               <p className="fr__p">首次启动会下载镜像并初始化，可能需要几分钟。</p>
+              <div className="fr__feed">
+                {feed.map((e, i) => (
+                  <div className="fr__feedrow" key={`${e.at}-${i}`}>
+                    <span className={`fr__dot ${e.ok ? '' : 'fr__dot--fail'}`} />
+                    <span className="fr__feedaction">{e.action}</span>
+                    <span className="fr__feedok">{e.ok ? 'ok' : 'failed'}</span>
+                  </div>
+                ))}
+              </div>
               <div className="fr__actions">
                 <button className="fr__btn fr__btn--primary" disabled={busy} onClick={up}>启动</button>
               </div>
