@@ -150,6 +150,21 @@ fn main() {
                 .hidden_title(true)
                 .build()?;
 
+            // Dev-only dogfood aid: TCC blocks synthetic clicks, so when
+            // explicitly asked, drive the first-run button from inside the
+            // webview itself (still the real UI path).
+            if std::env::var("CREANCE_AUTOCLICK").is_ok() {
+                let w = window.clone();
+                std::thread::spawn(move || {
+                    for _ in 0..14 {
+                        std::thread::sleep(Duration::from_secs(5));
+                        let _ = w.eval(
+                            "document.querySelector('.fr__btn--primary')?.click()",
+                        );
+                    }
+                });
+            }
+
             // 关窗≠退出：workbench 收到后台托盘，与菜单栏工具的惯例一致。
             let w = window.clone();
             window.on_window_event(move |event| {

@@ -35,3 +35,11 @@
 2. 再用 `CREANCE_CONFIG=.creance-fresh…` 打开 bundled `.app`，点完首启（init → doctor → setup → up）。
 3. 建临时用户，用默认 `~/.creance` 重跑 1–2。
 4. 最后进入 D4 判定与外部试用解阻评估。
+
+## 2026-12-01 更新（重启 macOS 后）
+
+- **WKWebView 恢复**：重启后 bundled `.app` 与最小 Tauri 均正常渲染；此前的空白是会话级环境故障。
+- **D5 GUI 首启已端到端验证**：S1a → 开始设置 → 前置检查（limactl/mihomo/config/disk/memory ok）→ 创建环境（VM `creanc-ddb46609`）→ 启动 → 进入工作台。截图见 `docs/design/2026-12-01-firstrun/`。
+- **D4 判定**：第一版方向通过；审美偏一般但实用，作为后续迭代项。
+- **新 macOS 用户验收**：待用临时用户 + 默认 `~/.creance` 复验。
+- 临时 autocklick 钩子仅由 `CREANCE_AUTOCLICK` 环境变量启用，默认关闭。
