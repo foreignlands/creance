@@ -43,3 +43,14 @@
 - **D4 判定**：第一版方向通过；审美偏一般但实用，作为后续迭代项。
 - **新 macOS 用户验收**：待用临时用户 + 默认 `~/.creance` 复验。
 - 临时 autocklick 钩子仅由 `CREANCE_AUTOCLICK` 环境变量启用，默认关闭。
+
+## 2026-12-02 新用户验收（临时用户 creance-j1，验收后已删除）
+
+- 建临时用户 creance-j1（UID 503），默认 `~/.creance`，CLI 用 release 版 `creance` + `mihomo` 拷贝到 `/tmp` 可执行目录。
+- `creance init`：通过，`/Users/creance-j1/.creance/config.json` 创建。
+- `creance setup --memory 8 --cpus 4`：通过，VM `creance-downloads-ce2c4e1e` 创建（镜像下载 + qcow2 转 raw）。
+- `creance up`：通过，VM Running，输出 "Environment is up"；guest 内 `guest-ok`、aarch64、用户 `dev4aad7b04`、主机名 `inspiron-4aad`。
+- 代理订阅：主机以 `clash.meta` UA 下载（默认 UA 返回 "PLEASE CHANGE CLIENT" 拒绝），`proxy-import --file` 导入 58 个节点，`proxy-select` 选中香港节点。
+- oMLX：宿主 `127.0.0.1:7999` 经 `ssh -R 18080` 进新用户 guest；guest 内 `curl /v1/models` 返回 `Qwen3.8-27B-4bit`。
+- **aider 跳过**：新用户未登录 GUI 会话，`creance proxy-start` 的 launchd 启动失败（"无法启动 creance 自带代理核心"），guest 无外网，无法安装 aider。按业主指示「卡住就换思路/跳过」，记录为已知缺口；aider 链路此前已在本机当前用户验证通过。
+- 清理：删除临时用户、home 与 `/tmp` 可执行目录；VM 随 home 一并移除。
