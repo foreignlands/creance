@@ -1,0 +1,89 @@
+# AGENTS.md — creance 仓库的会话须知
+
+所有 AI 会话（执行者、夜审、评审、spike）开工前先读这一页。它不替代
+`docs/PRODUCT-PROMPT-0.10.md`，只把散落各处、每个会话都要重新摸索的东西集中起来。
+冲突时以 PRODUCT-PROMPT 与 DESIGN-SPEC 为准。
+
+## 1. 开工三件事
+
+1. **声明平台**：macOS 还是 Linux。cfg 门控代码只在本平台编译，「绿」是分平台的
+   （PRODUCT-PROMPT §0.1、§7.9）。
+2. **环境隔离红线**：永不碰 `~/.creance`、已有 profile、Lima 实例、launchd 服务。
+   每条 `creance` 命令（含 `serve`、Tauri 壳）都显式带
+   `CREANCE_CONFIG=/tmp/<scratch>/config.json`，端口与业主环境错开，用完即删
+   （PRODUCT-PROMPT §0.3）。
+3. **读对的文档**：见第 5 节导航。
+
+## 2. 命令
+
+| 做什么 | 命令 |
+|---|---|
+| 推送前的复合门禁（不可拆开替代） | `sh scripts/ci.sh` |
+| Rust 测试 | `cargo test --locked` |
+| UI 类型检查 / 单测 | `cd ui && npm run typecheck && npx vitest run` |
+| UI 开发服务器 | `cd ui && npm run dev` |
+| UI 构建（产物入库） | `cd ui && npm run build`（生成 `ui/dist` 与 `crates/creance/src/ui_assets.rs`） |
+| dist 新鲜度门禁 | `sh scripts/check-ui-dist.sh` |
+| 设计稿 WKWebView 截图（macOS） | `sh scripts/screenshot-wkwebview.sh /tmp/shots` |
+| 截图视觉回归（macOS） | `sh scripts/check-visual.sh`（基线在 `docs/design/baseline/`） |
+| 探针清单门禁 | `sh scripts/check-probe-inventory.sh` |
+| 本地 .app（内部 dogfood） | `sh scripts/build-local-app.sh` |
+
+设计稿入口：`design-mock.html?s=<屏>&theme=dark|light[&native=1][&motion=0]`，
+屏名见 `ui/src/design-mock/boot.tsx` 的 `screens` 表。组件陈列：`dev-kit.html`。
+两者只在 `BUILD_DEVKIT=1` 时构建，生产 dist 不带。
+
+## 3. 仓库纪律（每条都有过事故）
+
+- **前端改了源码就要重建并提交 `ui/dist`**，否则 `check-ui-dist` 红。只动
+  design-mock / dev-kit / `ui/src/ui/components/*.css` 不影响生产产物；动
+  `tokens.css`、`next/`、`legacy/`、`main.ts`、`desktop.ts` 会影响。
+- **颜色只许用 token**：组件 CSS 出现 hex/rgb/hsl/命名色即被
+  `token-discipline.test.ts` 拦截。定义处只有 `tokens.css` 与（待评审的）
+  `tokens-modern.css`。改表面或文字色要过 `contrast.test.ts`，不许放宽门槛。
+- **界面层四条护栏**（PRODUCT-PROMPT §7）：业务逻辑在 Rust；接口类型从 Rust
+  生成；运行时依赖只有 react/react-dom/xterm/noVNC；非 Rust 部件逐个记档。
+  不要在 TS 里手写状态机、校验、判定规则，也不要手写接口类型去「先凑合」。
+- **安全地基只隐身不改动**：gate、egress、serve 安全语义、Tauri 配置、桌面通道
+  的改动必须过夜审（`docs/REVIEW-PROMPTS-0.10.md` 甲）。
+- **cfg 门控**：引用 `#[cfg]` 符号的测试自身也要在同一门控内；不要用 `#[allow]`
+  或删测试消平台错误。
+- **诚实**：不伪造进度和通过；未知显示未知；不承诺免封。设计稿里同样适用
+  （例如 W4 只画阶段，不画百分比）。
+- **秘密**：订阅 token、节点凭据、钥匙串内容不进 commit、文档、截图。
+- **提交**：文档与规格直接提交 main；不推送除非业主明确要求；推送前跑 `ci.sh`。
+
+## 4. 设计工作流
+
+1. 先改设计稿（`ui/src/design-mock/`），用截图脚本在真实 WebKit 里出图，
+   业主看截图判定。
+2. 方向通过后才进生产组件（`ui/src/ui/react/`）与生产页面（`ui/src/next/`）。
+3. 截图归档到 `docs/design/<日期>-<主题>/`；采纳的一组更新到
+   `docs/design/baseline/` 作为视觉回归基线。
+4. 离屏 WKWebView 不推进 CSS 过渡：截图 URL 必须带 `motion=0`（脚本已带）。
+
+## 5. 文档导航
+
+| 想知道 | 读 |
+|---|---|
+| 当前任务、阶段、验收、交接格式 | `docs/PRODUCT-PROMPT-0.10.md`（§8.0 自审、§8.2 五段交接） |
+| 视觉规格（token、组件、逐屏） | `docs/DESIGN-SPEC-0.10.md` |
+| 业主怎么工作、谁在协调 | `docs/HANDOFF-2026-11-30-product-review.md` |
+| 防谁不防谁 | `docs/THREAT-MODEL.md` |
+| 最新架构评审与优先级 | `docs/REVIEW-2026-12-02-architecture.md` |
+| 前端选型理由 | `docs/ADR-2026-11-29-frontend.md` |
+| 原生界面 spike 数据 | spike 工作树 `docs/SPIKE-2026-11-30-native-ui.md` |
+| 待执行的任务书 | `docs/BRIEF-*.md` |
+
+## 6. 代码地图
+
+| 目录 | 内容 |
+|---|---|
+| `crates/creance` | CLI、`serve`（回环 HTTP + WS）、终端、桌面桥、escape 探针 |
+| `crates/creance-vm` | profile、Lima(vz)/QEMU 生命周期、provision、身份与设备画像 |
+| `crates/creance-net` | 出口证据、DNS、wire |
+| `crates/creance-proxy` | 订阅导入、节点库、mihomo 运行时 |
+| `crates/creance-gate` | 开闸/租期/fail-closed |
+| `app/` | Tauri 2 壳（窗口指向进程内 `serve`） |
+| `ui/` | Vite + React 18 + TS；`src/next` 生产首跑，`src/legacy` 旧工作台，`src/ui` 设计系统，`src/design-mock` 静态稿 |
+| `harness/` | 红队/修复循环 |
