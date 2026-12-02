@@ -84,6 +84,25 @@ pub fn gate_open_flow(profile: &str, instance: &str) -> Result<String, String> {
             &format!("printf '%s\\n' '{zone}' > \"${{HOME:-/tmp}}/.creance-tz"),
         );
     }
+    // close_and_remove retires the daemon together with its record. That
+    // must not make the next gate-open depend on an undocumented extra
+    // `up`: when the VM itself is alive, re-raise the daemon here through
+    // the same spawn path up uses. A stopped VM gets a human error instead
+    // of the record file's bare ENOENT.
+    if !creance_vm::vm::instance_running(profile, instance) {
+        return Err("环境未运行，无法开闸；请先 creance up".to_owned());
+    }
+    let port = creance_proxy::load(profile)
+        .map(|store| store.port)
+        .unwrap_or(creance_proxy::DEFAULT_PORT);
+    gate::spawn_daemon(
+        profile,
+        instance,
+        &config::config_path(),
+        &instance_dir,
+        port,
+    )
+    .map_err(|e| format!("gate daemon 恢复失败：{e}"))?;
     gate::open(
         &instance_dir,
         &crate::evidence::grant_checks_with(&location, corroborated),

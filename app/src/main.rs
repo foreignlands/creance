@@ -118,13 +118,14 @@ fn main() {
     let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
     let port = listener.local_addr().unwrap().port();
     drop(listener); // serve 重新绑定同一端口
+
     // D3/dev: a WKWebView window can point at the Vite design server so the
     // design gate is reviewed in the shipping renderer. Production keeps the
     // embedded serve URL.
     // D5: the serve root decides between first-run (next shell) and the
     // legacy workbench from the profile state.
-    let web_url = std::env::var("CREANCE_WEB_URL")
-        .unwrap_or_else(|_| format!("http://127.0.0.1:{port}"));
+    let web_url =
+        std::env::var("CREANCE_WEB_URL").unwrap_or_else(|_| format!("http://127.0.0.1:{port}"));
     {
         let (profile, config_path) = (profile.clone(), config_path.clone());
         std::thread::spawn(move || {
@@ -142,13 +143,17 @@ fn main() {
         .setup(move |app| {
             let url: tauri::Url = web_url.parse().unwrap();
             eprintln!("creance window url: {url}");
-            let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
+            let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
                 .title("creance")
                 .inner_size(1280.0, 800.0)
-                .min_inner_size(1024.0, 680.0)
+                .min_inner_size(1024.0, 680.0);
+            // Overlay/hidden-title are macOS-only builder methods in tao;
+            // Linux keeps the native title bar.
+            #[cfg(target_os = "macos")]
+            let builder = builder
                 .title_bar_style(tauri::TitleBarStyle::Overlay)
-                .hidden_title(true)
-                .build()?;
+                .hidden_title(true);
+            let window = builder.build()?;
 
             // Dev-only dogfood aid: TCC blocks synthetic clicks, so when
             // explicitly asked, drive the first-run button from inside the
@@ -158,9 +163,7 @@ fn main() {
                 std::thread::spawn(move || {
                     for _ in 0..14 {
                         std::thread::sleep(Duration::from_secs(5));
-                        let _ = w.eval(
-                            "document.querySelector('.fr__btn--primary')?.click()",
-                        );
+                        let _ = w.eval("document.querySelector('.fr__btn--primary')?.click()");
                     }
                 });
             }
@@ -218,7 +221,11 @@ fn main() {
             });
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![creance_up, creance_stop, proxy_start])
+        .invoke_handler(tauri::generate_handler![
+            creance_up,
+            creance_stop,
+            proxy_start
+        ])
         .run(tauri::generate_context!())
         .expect("error while running creance desktop");
 }

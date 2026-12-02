@@ -18,6 +18,18 @@
 
 ### 修复
 
+- **Linux 兼容性回填（2026-12-02 实机评审）**：`/api/status` 改用
+  后端无关的 VM 存活判定（原无条件调用 macOS `limactl`，Linux 直接
+  编译失败）；Tauri 壳的 overlay/hidden-title 构建参数按 macOS .cfg
+  隔离（Linux WebKitGTK 可编译）；UI token 测试不再被多行注释里的
+  命名单词误伤。
+- **gate-close → gate-open 死路修复**：close 退役 daemon 后，下一次
+  开闸在 VM 仍运行时自动经同一 spawn 路径恢复 daemon；停止的 VM
+  得到“请先 up”的人话错误，不再是裸 ENOENT。Linux QEMU 实机验证
+  close→open→https 200。
+- **0.x semver 门禁对齐**：清单版本进入 0.10.0（stage0 工作批不再
+  伪装成 0.9.4）；cargo-semver-checks 因此能把 0.9.4→0.10.0
+  正确识别为 0.x 的破坏性 minor 跃迁并恢复通过。
 - **clippy 回归（自 e4685c8）**：`request_bounded` 8/7 参数触发
   `too_many_arguments`——`HttpOpts` 参数结构体重构（content_type/body/user_agent
   三合一），全部调用点迁移；ci.sh `-D warnings` 恢复可过。

@@ -776,7 +776,14 @@ fn open_gate_with_report(
 
 fn inject_sample(
     handle: &GateHandle,
-    result: Result<(creance_vm::config::Config, creance_net::trace::ExitSample, bool), String>,
+    result: Result<
+        (
+            creance_vm::config::Config,
+            creance_net::trace::ExitSample,
+            bool,
+        ),
+        String,
+    >,
 ) {
     lock_or_recover(&handle.gate.evidence).result = Some(result);
 }
@@ -792,7 +799,11 @@ fn test_config() -> creance_vm::config::Config {
 }
 
 fn us_sample() -> Result<
-    (creance_vm::config::Config, creance_net::trace::ExitSample, bool),
+    (
+        creance_vm::config::Config,
+        creance_net::trace::ExitSample,
+        bool,
+    ),
     String,
 > {
     Ok((
@@ -1038,9 +1049,7 @@ fn renewal_source_pins() {
     let verdict = prod
         .find("inner.recorded.as_ref().unwrap_or(&cfg)")
         .expect("verdict call (authorized snapshot)");
-    let renew = prod
-        .find("if ev.streak >= 2 {")
-        .expect("renewal gate");
+    let renew = prod.find("if ev.streak >= 2 {").expect("renewal gate");
     assert!(renew > verdict, "renewal must follow the verdict");
     let close_idx = prod[verdict..renew]
         .find("inner.close(&reason)")
@@ -1554,15 +1563,29 @@ fn evidence_verdict_convicts_country_drift_only() {
         country: country.to_owned(),
     };
     // Country change convicts.
-    let v = super::evidence_verdict(&test_config(), Some(&report("US", "1.2.3.4")), &sample("DE", "5.6.7.8"));
+    let v = super::evidence_verdict(
+        &test_config(),
+        Some(&report("US", "1.2.3.4")),
+        &sample("DE", "5.6.7.8"),
+    );
     assert!(v.unwrap().contains("US → DE"));
     // Same country, same IP: clean.
     assert!(
-        super::evidence_verdict(&test_config(), Some(&report("US", "1.2.3.4")), &sample("US", "1.2.3.4")).is_none()
+        super::evidence_verdict(
+            &test_config(),
+            Some(&report("US", "1.2.3.4")),
+            &sample("US", "1.2.3.4")
+        )
+        .is_none()
     );
     // Same country, different IP: no conviction (relay pools rotate).
     assert!(
-        super::evidence_verdict(&test_config(), Some(&report("US", "1.2.3.4")), &sample("US", "9.9.9.9")).is_none()
+        super::evidence_verdict(
+            &test_config(),
+            Some(&report("US", "1.2.3.4")),
+            &sample("US", "9.9.9.9")
+        )
+        .is_none()
     );
     // No baseline → no verdict (old reports skip sampling).
     let bare = SafetyReport {
@@ -1571,7 +1594,9 @@ fn evidence_verdict_convicts_country_drift_only() {
         created_at: 1,
         checks: Default::default(),
     };
-    assert!(super::evidence_verdict(&test_config(), Some(&bare), &sample("CN", "1.1.1.1")).is_none());
+    assert!(
+        super::evidence_verdict(&test_config(), Some(&bare), &sample("CN", "1.1.1.1")).is_none()
+    );
     assert!(super::evidence_verdict(&test_config(), None, &sample("CN", "1.1.1.1")).is_none());
 }
 

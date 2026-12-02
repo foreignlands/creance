@@ -522,7 +522,11 @@ fn route(ctx: &ServeCtx, method: &str, path: &str, body: &[u8]) -> (u16, &'stati
             let report = crate::diagnose::diagnose(&ctx.profile, &ctx.config_path);
             match serde_json::to_vec(&report) {
                 Ok(bytes) => (200, "application/json", bytes),
-                Err(e) => (500, "application/json", json!({"error": e.to_string()}).to_string().into_bytes()),
+                Err(e) => (
+                    500,
+                    "application/json",
+                    json!({"error": e.to_string()}).to_string().into_bytes(),
+                ),
             }
         }
         ("POST", "/api/init") => {
@@ -859,7 +863,12 @@ fn push_event(
 
 impl ServeCtx {
     fn push_event(&self, action: &str, status: u16, value: &serde_json::Value) {
-        push_event(&self.events, action, if status == 200 { 0 } else { 1 }, value.clone());
+        push_event(
+            &self.events,
+            action,
+            if status == 200 { 0 } else { 1 },
+            value.clone(),
+        );
     }
 }
 
@@ -907,15 +916,7 @@ fn status_json(ctx: &ServeCtx) -> serde_json::Value {
     let store = creance_proxy::load(&ctx.profile).unwrap_or_default();
     let instance = vm::instance_name(&ctx.profile, &vm::environment_dir(&ctx.profile));
     // VM liveness is what the first-run UI needs after the async /api/up.
-    let vm_running = vm::limactl(
-        &ctx.profile,
-        &["list".into(), "--json".into()],
-    )
-    .output()
-    .ok()
-    .and_then(|o| String::from_utf8(o.stdout).ok())
-    .map(|s| s.contains("\"status\":\"Running\"") || s.contains("\"status\": \"Running\""))
-    .unwrap_or(false);
+    let vm_running = vm::instance_running(&ctx.profile, &instance);
     let mut value = json!({
         "instance": instance,
         "sources": store.sources.len(),

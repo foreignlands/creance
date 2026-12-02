@@ -141,10 +141,8 @@ impl Gate {
                 if let Some(authorized) = inner.authorized_at
                     && authorized.elapsed() > OPEN_MAX
                 {
-                    watchdog.close_with(
-                        &mut inner,
-                        "单次授权硬上限（30 分钟）到期，需重新检查授权",
-                    );
+                    watchdog
+                        .close_with(&mut inner, "单次授权硬上限（30 分钟）到期，需重新检查授权");
                 }
                 if let (Some(opened), lease) = (inner.opened_at, inner.lease)
                     && opened.elapsed() > lease
