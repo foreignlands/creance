@@ -16,3 +16,10 @@ h1,h2,h3,h4,p { margin: 0; }
 button { font-family: inherit; }
 input,select,textarea { font-family: inherit; }
 :focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
+.c-spin { animation: c-spin 900ms linear infinite; }
+@keyframes c-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .c-spin { animation: none; } }
+/* 排版：标题均衡断行，正文避免末行孤字（中文孤字是 D3 截图里反复出现的瑕疵）。 */
+h1, h2, h3 { text-wrap: balance; }
+p { text-wrap: pretty; }
+::selection { background: var(--bg-selected); }

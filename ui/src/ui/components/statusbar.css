@@ -1,8 +1,7 @@
-/* StatusBar — 高 30，12px，各项之间 1px 竖线分隔。 */
+/* StatusBar — 高 30，12px，落在窗口材质上；各项之间用 · 级别的细竖线。 */
 .c-statusbar {
   display: flex; align-items: center; height: var(--h-statusbar);
-  background: var(--bg-bar); border-top: 1px solid var(--border);
-  padding: 0 var(--sp-3); gap: 0;
+  padding: 0 var(--sp-2); gap: 0;
   font-size: var(--text-xs); line-height: var(--text-xs-lh); color: var(--text-2);
   overflow: hidden; white-space: nowrap;
 }
@@ -12,9 +11,10 @@
   font: inherit; color: inherit; cursor: pointer; height: 22px;
   border-radius: var(--radius-sm);
   font-variant-numeric: tabular-nums;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 .c-statusbar__item:hover { background: var(--bg-hover); color: var(--text); }
-.c-statusbar__sep { width: 1px; height: 14px; background: var(--border); flex: none; }
+.c-statusbar__sep { width: 1px; height: 12px; background: var(--border); flex: none; }
 .c-statusbar__spacer { flex: 1; }
 
 .c-statusbar__item:focus-visible { outline: none; box-shadow: var(--focus-ring); }

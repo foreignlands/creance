@@ -1,16 +1,17 @@
 /* SegmentedControl — 高 32。 */
 .c-segmented {
   display: inline-flex; padding: 2px; gap: 0;
-  background: var(--bg-active); border-radius: var(--radius-sm);
+  background: var(--bg-input); border-radius: var(--radius-control);
+  box-shadow: var(--shadow-inset), 0 0 0 1px var(--border);
 }
 .c-segmented__item {
   height: 28px; padding: 0 var(--sp-3); display: inline-flex; align-items: center;
   font-size: var(--text-sm); line-height: var(--text-sm-lh); color: var(--text-2);
-  background: transparent; border: none; border-radius: 5px; cursor: pointer;
+  background: transparent; border: none; border-radius: 6px; cursor: pointer;
   transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
   white-space: nowrap;
 }
 .c-segmented__item:hover { color: var(--text); }
-.c-segmented__item--active { background: var(--bg-panel); color: var(--text); font-weight: 500; box-shadow: 0 1px 3px rgba(0,0,0,.18); /* token-ok 微阴影非颜色表意 */ }
+.c-segmented__item--active { background: var(--bg-elevated); background-image: var(--sheen); color: var(--text); font-weight: 500; box-shadow: var(--hl), var(--shadow-control); }
 
 .c-segmented__item:focus-visible { outline: none; box-shadow: var(--focus-ring); }

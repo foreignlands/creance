@@ -1,9 +1,32 @@
-/* 侧栏内部结构：分组头 + 列表。 */
-.c-sidebar__section { display: flex; flex-direction: column; padding: var(--sp-2) 0; }
+/* 侧栏：面板标题区（与工作区页签条同高同基线）+ ⌘K 入口 + 分组列表。
+   行内缩进，悬停/选中是嵌入的圆角块。 */
+.c-sidebar__header {
+  flex: none; display: flex; align-items: center; justify-content: space-between;
+  height: calc(var(--h-tabs) + var(--inset)); padding: var(--inset) var(--sp-2) 0 var(--sp-3);
+}
+.c-sidebar__title { font-size: var(--text-sm); line-height: var(--text-sm-lh); font-weight: 600; color: var(--text); }
+.c-sidebar__search {
+  flex: none; display: flex; align-items: center; gap: var(--sp-2);
+  height: 30px; margin: var(--sp-1) var(--sp-2) var(--sp-1);
+  padding: 0 6px 0 var(--sp-3); border: 1px solid var(--border); border-radius: var(--radius-control);
+  background: var(--bg-input); color: var(--text-3); box-shadow: var(--shadow-inset);
+  font: inherit; font-size: var(--text-sm); text-align: left; cursor: pointer;
+  transition: border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+.c-sidebar__search:hover { border-color: var(--border-strong); color: var(--text-2); }
+.c-sidebar__search:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+.c-sidebar__searchtext { flex: 1; }
+.c-kbd {
+  display: inline-flex; align-items: center; height: 18px; padding: 0 5px;
+  border-radius: 5px; background: var(--bg-active); box-shadow: var(--hl);
+  font-family: var(--font-ui); font-size: var(--text-xs); line-height: 1; color: var(--text-2);
+}
+.c-sidebar__section { display: flex; flex-direction: column; gap: 1px; padding: var(--sp-1) var(--sp-2); }
+.c-sidebar__section + .c-sidebar__section { padding-top: var(--sp-2); }
 .c-sidebar__heading {
-  padding: 0 var(--sp-3); height: 24px; display: flex; align-items: center;
+  padding: 0 var(--sp-2); height: 28px; display: flex; align-items: center;
   font-size: var(--text-xs); line-height: var(--text-xs-lh); font-weight: 500;
   color: var(--text-3);
 }
-.c-sidebar__scroll { flex: 1; overflow-y: auto; }
-.c-sidebar__footer { border-top: 1px solid var(--border); padding: var(--sp-2); }
+.c-sidebar__scroll { flex: 1; overflow-y: auto; padding-top: var(--sp-1); }
+.c-sidebar__footer { padding: var(--sp-2); }

@@ -174,10 +174,10 @@ export function AgentTile({ icon, name, state, hint }: { icon: ReactNode; name: 
 }
 
 /* ---------- EnvListItem ---------- */
-export function EnvListItem({ name, region, state, meta, selected }: {
-  name: string; region: string; state: 'ok' | 'off' | 'warn' | 'bad'; meta?: string; selected?: boolean;
+export function EnvListItem({ name, region, state, meta, selected, label }: {
+  name: string; region: string; state: 'ok' | 'off' | 'warn' | 'bad'; meta?: string; selected?: boolean; label?: string;
 }) {
-  const stateText = { ok: '已就绪', off: '已停止', warn: '有提醒', bad: '故障' }[state];
+  const stateText = label ?? { ok: '已就绪', off: '已停止', warn: '有提醒', bad: '故障' }[state];
   return (
     <button className={`c-env-item ${selected ? 'c-env-item--selected' : ''}`}>
       <span className="c-env-item__main">
@@ -193,8 +193,8 @@ export function EnvListItem({ name, region, state, meta, selected }: {
 }
 
 /* ---------- EmptyState ---------- */
-export function EmptyState({ icon, title, desc, primary, secondary }: {
-  icon: ReactNode; title: string; desc: string; primary?: ReactNode; secondary?: ReactNode;
+export function EmptyState({ icon, title, desc, primary, secondary, hint }: {
+  icon: ReactNode; title: string; desc: string; primary?: ReactNode; secondary?: ReactNode; hint?: ReactNode;
 }) {
   return (
     <div className="c-empty">
@@ -202,6 +202,7 @@ export function EmptyState({ icon, title, desc, primary, secondary }: {
       <h2 className="c-empty__title">{title}</h2>
       <p className="c-empty__desc">{desc}</p>
       {(primary || secondary) && <div className="c-empty__actions">{primary}{secondary}</div>}
+      {hint && <p className="c-empty__hint">{hint}</p>}
     </div>
   );
 }

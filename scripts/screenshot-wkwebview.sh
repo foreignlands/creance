@@ -18,7 +18,7 @@ xcrun swiftc -sdk "$(xcrun --sdk macosx --show-sdk-path)" \
   scripts/wkwebview-snap.swift -o /tmp/creance-wk-snap >/dev/null
 snap() {
   name="$1"; query="$2"; w="$3"; h="$4"
-  /tmp/creance-wk-snap "http://127.0.0.1:18080/design-mock.html?s=${query}" "$w" "$h" "$OUT/${name}.png" 2>/dev/null
+  /tmp/creance-wk-snap "http://127.0.0.1:18080/design-mock.html?s=${query}&motion=0" "$w" "$h" "$OUT/${name}.png" 2>/dev/null
 }
 snap s1a-dark-1440x900 's1&theme=dark' 1440 900
 snap s1b-dark-1440x900 's1b&theme=dark' 1440 900
@@ -36,6 +36,9 @@ snap w4-dark-1440x900 'w4&theme=dark' 1440 900
 snap w5-dark-1440x900 'w5&theme=dark' 1440 900
 snap login-dark-1440x900 'login&theme=dark' 1440 900
 snap first-dark-1440x900 'first&theme=dark' 1440 900
+snap palette-dark-1440x900 'palette&theme=dark' 1440 900
+snap palette-light-1440x900 'palette&theme=light' 1440 900
+snap s5-light-1440x900 's5&theme=light' 1440 900
 snap s1a-light-1440x900 's1&theme=light' 1440 900
 snap s1b-light-1440x900 's1b&theme=light' 1440 900
 snap w2-light-1440x900 'w&theme=light' 1440 900

@@ -2,6 +2,7 @@
 // 仅开发模式可达——这是静态陈列，不接任何后端。
 import { createRoot } from 'react-dom/client';
 import '../ui/tokens.css';
+import '../ui/tokens-modern.css';
 import '../ui/components/base.css';
 import '../ui/components/button.css';
 import '../ui/components/icon-button.css';

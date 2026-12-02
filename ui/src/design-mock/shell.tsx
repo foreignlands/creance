@@ -5,7 +5,7 @@ import {
   ShieldIndicator, StatusBarItem, StatusBarSep, Tab, EnvListItem, AgentTile,
 } from '../ui/react';
 import {
-  Boxes, Folder, Bot, UserRound, Settings, Terminal, AppWindow, Globe, Plus, MoreHorizontal, ChevronRight,
+  Boxes, Folder, Bot, UserRound, Settings, Terminal, AppWindow, Globe, Plus, MoreHorizontal, ChevronRight, Search,
 } from '../ui/icons';
 
 /* 活动栏（S1 未设置态可整体禁用） */
@@ -35,26 +35,34 @@ export function ActivityBar({ active = 'env', disabled = false }: { active?: str
 }
 
 /* 侧栏：环境列表 + Agent */
-export function Sidebar({ children }: { children?: ReactNode }) {
+export function Sidebar({ title = '环境', envState = 'ok', children }: { title?: string; envState?: 'ok' | 'warn' | 'bad'; children?: ReactNode }) {
   return (
     <div className="c-sidebar">
+      <div className="c-sidebar__header">
+        <span className="c-sidebar__title">{title}</span>
+        <button className="c-icon-button" aria-label="更多"><MoreHorizontal size={16} /></button>
+      </div>
+      <button className="c-sidebar__search">
+        <Search size={14} />
+        <span className="c-sidebar__searchtext">搜索或执行操作</span>
+        <kbd className="c-kbd">⌘K</kbd>
+      </button>
       <div className="c-sidebar__scroll">
         {children ?? (
           <>
             <div className="c-sidebar__section">
-              <div className="c-sidebar__heading">环境</div>
-              <EnvListItem name="主号-US" region="US" state="ok" meta="3.2 / 24 GB" selected />
+              <EnvListItem name="主号-US" region="美国" state={envState} label={envState === 'bad' ? '网络已断开' : undefined} meta="3.2 / 24 GB" selected />
             </div>
             <div className="c-sidebar__section">
               <div className="c-sidebar__heading">Agent</div>
-              <AgentTile icon={<Bot size={24} />} name="Claude Code" state="installed" />
-              <AgentTile icon={<Bot size={24} />} name="Codex" state="not-installed" />
-              <AgentTile icon={<AppWindow size={24} />} name="桌面" state="installed" />
-              <AgentTile icon={<Globe size={24} />} name="浏览器" state="installed" />
+              <AgentTile icon={<Bot size={16} />} name="Claude Code" state="running" />
+              <AgentTile icon={<Bot size={16} />} name="Codex" state="not-installed" hint="点击安装" />
+              <AgentTile icon={<AppWindow size={16} />} name="桌面" state="installed" />
+              <AgentTile icon={<Globe size={16} />} name="浏览器" state="installed" />
             </div>
             <div className="c-sidebar__section">
               <div className="c-sidebar__heading">高级</div>
-              <AgentTile icon={<Terminal size={24} />} name="终端" state="running" />
+              <AgentTile icon={<Terminal size={16} />} name="终端" state="installed" />
             </div>
           </>
         )}
@@ -64,10 +72,10 @@ export function Sidebar({ children }: { children?: ReactNode }) {
 }
 
 /* 页签条 */
-export function TabBar({ children }: { children?: ReactNode }) {
+export function TabBar({ children, terminal = true }: { children?: ReactNode; terminal?: boolean }) {
   return (
-    <div className="c-tabbar c-tabbar--terminal">
-      {children ?? (
+    <div className={`c-tabbar ${terminal ? 'c-tabbar--terminal' : ''}`}>
+      {children !== undefined ? children : (
         <>
           <Tab label="Claude Code" icon={<Bot size={14} />} active onClose={() => {}} />
           <Tab label="终端" icon={<Terminal size={14} />} hasOutput onClose={() => {}} />
@@ -75,9 +83,9 @@ export function TabBar({ children }: { children?: ReactNode }) {
           <Tab label="浏览器" icon={<Globe size={14} />} onClose={() => {}} />
         </>
       )}
-      <button className="c-icon-button" style={{ alignSelf: 'center' }}><Plus size={16} /></button>
-      <div style={{ flex: 1 }} />
-      <button className="c-icon-button" style={{ alignSelf: 'center' }}><MoreHorizontal size={16} /></button>
+      <button className="c-icon-button c-tabbar__action" aria-label="新建页签"><Plus size={16} /></button>
+      <div className="c-tabbar__spacer" />
+      <button className="c-icon-button c-tabbar__action" aria-label="更多"><MoreHorizontal size={16} /></button>
     </div>
   );
 }
@@ -85,12 +93,12 @@ export function TabBar({ children }: { children?: ReactNode }) {
 /* 底部抽屉 */
 export function Drawer({ expanded = false, taskCount = 0, children }: { expanded?: boolean; taskCount?: number; children?: ReactNode }) {
   return (
-    <div className={`c-drawer ${expanded ? '' : 'c-drawer--collapsed'}`}>
+    <div className={`c-drawer ${expanded ? 'c-drawer--expanded' : 'c-drawer--collapsed'}`}>
       <div className="c-drawer__header">
-        <span className="c-drawer__chev" style={{ transform: expanded ? 'rotate(90deg)' : 'none', transition: 'transform var(--dur-med) var(--ease)' }}><ChevronRight size={14} /></span>
-        <span>任务 <span className="c-drawer__count">{expanded ? String(taskCount) : '0'}</span></span>
-        <span>审批 <span className="c-drawer__count">0</span></span>
-        <span>日志</span>
+        <span className="c-drawer__chev"><ChevronRight size={14} /></span>
+        <span className={`c-drawer__tab ${expanded ? 'c-drawer__tab--active' : ''}`}>任务<span className={`c-drawer__count ${taskCount ? 'c-drawer__count--live' : ''}`}>{taskCount}</span></span>
+        <span className="c-drawer__tab">审批<span className="c-drawer__count">0</span></span>
+        <span className="c-drawer__tab">日志</span>
       </div>
       {expanded && <div className="c-drawer__body">{children}</div>}
     </div>
@@ -111,6 +119,8 @@ export function StatusBar({ children }: { children?: ReactNode }) {
             <StatusBarItem>出口 US · 12 秒前验证</StatusBarItem>
             <StatusBarSep />
             <StatusBarItem>安全检查 通过 18 项 · 未覆盖 2 项</StatusBarItem>
+            <span className="c-statusbar__spacer" />
+            <StatusBarItem>creance 0.10</StatusBarItem>
           </>
         )}
       </div>
@@ -119,19 +129,22 @@ export function StatusBar({ children }: { children?: ReactNode }) {
 }
 
 /* 整壳 */
-export function Shell({ workspace, drawer, statusbar, sidebar, active = 'env', native, drawerExpanded = false, taskCount = 0 }: {
-  workspace: ReactNode; drawer?: ReactNode; statusbar?: ReactNode; sidebar?: ReactNode;
-  active?: string; native?: boolean; drawerExpanded?: boolean; taskCount?: number;
+export function Shell({ workspace, drawer, statusbar, sidebar, sidebarTitle, envState, active = 'env', native, drawerExpanded = false, taskCount = 0, overlay }: {
+  workspace: ReactNode; drawer?: ReactNode; statusbar?: ReactNode; sidebar?: ReactNode; sidebarTitle?: string; envState?: 'ok' | 'warn' | 'bad';
+  active?: string; native?: boolean; drawerExpanded?: boolean; taskCount?: number; overlay?: ReactNode;
 }) {
   const isNative = native ?? new URLSearchParams(location.search).get('native') === '1';
   return (
     <div className="c-shell" data-shell={isNative ? 'native' : 'browser'}>
       <div className="c-shell__drag" />
       <ActivityBar active={active} />
-      <Sidebar>{sidebar}</Sidebar>
-      <div className="c-workspace">{workspace}</div>
-      <Drawer expanded={drawerExpanded} taskCount={taskCount}>{drawer}</Drawer>
+      <Sidebar title={sidebarTitle} envState={envState}>{sidebar}</Sidebar>
+      <div className="c-workspace">
+        <div className="c-workspace__main">{workspace}</div>
+        <Drawer expanded={drawerExpanded} taskCount={taskCount}>{drawer}</Drawer>
+      </div>
       <StatusBar>{statusbar}</StatusBar>
+      {overlay}
     </div>
   );
 }

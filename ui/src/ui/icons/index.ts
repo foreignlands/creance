@@ -31,3 +31,4 @@ export { UserRound } from './UserRound';
 export { Wifi } from './Wifi';
 export { WifiOff } from './WifiOff';
 export { X } from './X';
+export { Check } from './Check';

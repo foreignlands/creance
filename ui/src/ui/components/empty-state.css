@@ -1,9 +1,15 @@
-/* EmptyState — 居中：图标 24、标题 16/500、一句说明、一个主按钮。 */
+/* EmptyState — 居中：图标块 48（内含 24 图标）、标题 20/600、一句说明、一个主按钮。 */
 .c-empty {
-  display: flex; flex-direction: column; align-items: center; justify-content: center;
-  gap: var(--sp-2); padding: var(--sp-8); text-align: center; height: 100%;
+  flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: var(--sp-2); padding: var(--sp-8) var(--sp-8) 12vh; text-align: center;
 }
-.c-empty__icon { color: var(--text-3); margin-bottom: var(--sp-1); }
-.c-empty__title { font-size: var(--text-lg); line-height: var(--text-lg-lh); font-weight: 500; color: var(--text); }
-.c-empty__desc { font-size: var(--text-base); line-height: var(--text-base-lh); color: var(--text-2); max-width: 340px; }
-.c-empty__actions { display: flex; gap: var(--sp-2); margin-top: var(--sp-3); }
+.c-empty__icon {
+  width: 48px; height: 48px; margin-bottom: var(--sp-3);
+  display: inline-flex; align-items: center; justify-content: center;
+  border-radius: var(--radius-panel); background-color: var(--bg-elevated); background-image: var(--sheen);
+  border: 1px solid var(--border); color: var(--text); box-shadow: var(--hl), var(--shadow-control);
+}
+.c-empty__title { font-size: var(--text-xl); line-height: var(--text-xl-lh); font-weight: 600; letter-spacing: -.01em; color: var(--text); }
+.c-empty__desc { font-size: var(--text-base); line-height: var(--text-base-lh); color: var(--text-2); max-width: 380px; }
+.c-empty__actions { display: flex; gap: var(--sp-2); margin-top: var(--sp-4); }
+.c-empty__hint { margin-top: var(--sp-4); font-size: var(--text-xs); line-height: var(--text-xs-lh); color: var(--text-3); display: inline-flex; align-items: center; gap: 6px; }

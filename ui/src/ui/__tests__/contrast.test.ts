@@ -100,6 +100,12 @@ describe.each(themes)('contrast %s theme', (_name, selector) => {
       expect(contrast(solid(vars, '--text-2'), solid(vars, s)), `--text-2 on ${s}`).toBeGreaterThanOrEqual(4.5);
   });
 
+  // 现代化外壳里侧栏、活动栏、状态栏直接落在窗口材质（--bg-window）上。
+  it('chrome text on --bg-window: --text-2 >= 4.5:1, --text-3 >= 3:1', () => {
+    expect(contrast(solid(vars, '--text-2'), solid(vars, '--bg-window')), '--text-2 on window').toBeGreaterThanOrEqual(4.5);
+    expect(contrast(solid(vars, '--text-3'), solid(vars, '--bg-window')), '--text-3 on window').toBeGreaterThanOrEqual(3);
+  });
+
   it('--text-3 on panel >= 3:1', () => {
     expect(contrast(solid(vars, '--text-3'), solid(vars, '--bg-panel'))).toBeGreaterThanOrEqual(3);
   });

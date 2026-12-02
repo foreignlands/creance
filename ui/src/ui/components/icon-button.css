@@ -3,7 +3,7 @@
   display: inline-flex; align-items: center; justify-content: center;
   width: 28px; height: 28px; padding: 0;
   color: var(--text-2); background: transparent; border: none;
-  border-radius: var(--radius-sm); cursor: pointer;
+  border-radius: var(--radius-control); cursor: pointer;
   transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 .c-icon-button:hover { background: var(--bg-hover); color: var(--text); }

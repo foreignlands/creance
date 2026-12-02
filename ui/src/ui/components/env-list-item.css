@@ -1,12 +1,13 @@
 /* EnvListItem — 名称 14/500，第二行盾牌点加地区，右侧资源小字。 */
 .c-env-item {
   display: flex; align-items: center; gap: var(--sp-2); width: 100%;
-  padding: var(--sp-2) var(--sp-3); background: transparent; border: none;
-  cursor: pointer; text-align: left;
+  padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-3); background: transparent; border: none;
+  border-radius: var(--radius-panel); cursor: pointer; color: var(--text); text-align: left;
   transition: background var(--dur-fast) var(--ease);
 }
 .c-env-item:hover { background: var(--bg-hover); }
-.c-env-item--selected { background: var(--bg-selected); }
+.c-env-item--selected { background: var(--bg-active); box-shadow: var(--hl); }
+.c-env-item--selected .c-env-item__meta { color: var(--text-2); }
 .c-env-item:focus-visible { outline: none; box-shadow: var(--focus-ring); }
 .c-env-item__main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .c-env-item__name { font-size: var(--text-base); line-height: var(--text-base-lh); font-weight: 500; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
