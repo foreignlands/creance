@@ -2,6 +2,20 @@
 
 ## [0.10.0-stage0] - 2026-11-29（未发布，阶段 0 工作批）
 
+### 2026-12-02 生产首启现代化与基础加固
+
+- **生产 `FirstRun` 采用现代化设计**：浮起右栏、药丸步骤 + 连线、底部操作条、
+  `color-mix`/`@starting-style`/`text-wrap`；`tokens-modern` 并入 `tokens.css`
+  成为单一 token 源；设计稿视觉回归 0 像素差异。
+- **`/api/status` 暴露 gate 状态**：`gate {state, reason, epoch, open_for_s,
+  max_open_s, counts}`，解除 stage-1 阻塞项（盾牌与安全步骤的数据来源）。
+- **CSP 收紧**：去掉 `script-src 'unsafe-inline'`（Vite 产物无内联脚本）。
+- **Datadog 遥测拦截落地**：`DOMAIN-SUFFIX,datadoghq.com|datadoghq.eu|ddog-gov.com
+  ,REJECT`，在 `MATCH` 之前，任何出口都 fail closed（BAN-DEFENSE 缺口 4）；
+  `THREAT-MODEL` 记录「用户群同构」残余风险。
+- **托管 CI**：`.github/workflows/ci.yml` 在 macOS + Linux 上跑 `scripts/ci.sh`，
+  「跑过 CI」不再依赖记忆。
+
 ### 前端管线落地（ADR-2026-11-29，阶段 0）
 
 - **`ui/` 工程建立**：TypeScript strict + React 18（仅核心两包）+ Vite 5，

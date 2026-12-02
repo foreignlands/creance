@@ -2,7 +2,6 @@
 // 用法：design-mock.html?s=s2&theme=dark
 import { createRoot } from 'react-dom/client';
 import '../ui/tokens.css';
-import '../ui/tokens-modern.css';
 import '../ui/components/base.css';
 import '../ui/components/button.css';
 import '../ui/components/icon-button.css';

@@ -1,7 +1,24 @@
 import { useState } from 'react';
+import { Boxes, Check, ExternalLink, ShieldCheck } from '../ui/icons';
 
-type Check = { status: 'ok' | 'warn' | 'fail'; name: string; detail: string };
+type CheckResult = { status: 'ok' | 'warn' | 'fail'; name: string; detail: string };
 type Step = 'welcome' | 'doctor' | 'setup' | 'up' | 'done';
+
+const STEPS = [
+  { title: '检查与准备', desc: '确认这台 Mac 能把环境跑起来。' },
+  { title: '创建环境', desc: '分配内存和 CPU，下载镜像并建盘。' },
+  { title: '启动', desc: '首次启动、自检，然后进入工作台。' },
+];
+
+const STEP_INDEX: Record<Step, number> = { welcome: 1, doctor: 1, setup: 2, up: 3, done: 3 };
+
+const STEP_META: Record<Step, { title: string; desc: string }> = {
+  welcome: { title: '先确认这台 Mac 能跑起来', desc: '检查通过后创建环境；不通过的项目会给出修复动作。不会建议你关闭任何系统安全设置。' },
+  doctor: { title: '前置检查', desc: '逐项确认运行条件；不通过的项目会给出修复动作。' },
+  setup: { title: '创建环境', desc: '给这台机器分配内存和 CPU；创建后可以在设置里调整。' },
+  up: { title: '启动环境', desc: '首次启动会下载镜像并初始化，可能需要几分钟。' },
+  done: { title: '环境已就绪', desc: '进入工作台，选择项目，写下第一件事。' },
+};
 
 function token(): string {
   return document.querySelector('meta[name="creance-token"]')?.getAttribute('content') ?? '';
@@ -18,9 +35,29 @@ async function post(path: string, body: unknown): Promise<{ ok?: boolean; error?
   return json;
 }
 
+function Stepper({ current }: { current: number }) {
+  return (
+    <ol className="fr__steps">
+      {STEPS.map((s, i) => {
+        const n = i + 1;
+        const state = n < current ? 'done' : n === current ? 'current' : 'todo';
+        return (
+          <li key={s.title} className={`fr__step fr__step--${state}`} aria-current={state === 'current' ? 'step' : undefined}>
+            <span className="fr__marker">{state === 'done' ? <Check size={14} /> : n}</span>
+            <span className="fr__steptext">
+              <span className="fr__stepname">{s.title}</span>
+              {state === 'current' && <span className="fr__stepdesc">{s.desc}</span>}
+            </span>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
 export function FirstRun() {
   const [step, setStep] = useState<Step>('welcome');
-  const [checks, setChecks] = useState<Check[]>([]);
+  const [checks, setChecks] = useState<CheckResult[]>([]);
   const [memory, setMemory] = useState(8);
   const [cpus, setCpus] = useState(4);
   const [busy, setBusy] = useState(false);
@@ -91,92 +128,106 @@ export function FirstRun() {
     }
   }
 
-  const idx = { welcome: 1, doctor: 1, setup: 2, up: 3, done: 3 }[step];
+  const idx = STEP_INDEX[step];
+  const meta = STEP_META[step];
 
   return (
     <div className="fr">
-      <div className="fr__left">
-        <div className="fr__brand">creance</div>
-        <h1 className="fr__title">让 AI 在笼子里干活</h1>
-        <p className="fr__desc">每个账号一台专属的隔离机器：有自己的身份、固定出口和登录态，碰不到你的主机和钥匙。</p>
-        <ol className="fr__steps">
-          <li className={`fr__step ${idx >= 1 ? (idx > 1 ? 'fr__step--done' : 'fr__step--current') : ''}`}><span className="fr__num">1</span>检查与准备</li>
-          <li className={`fr__step ${idx >= 2 ? (idx > 2 ? 'fr__step--done' : 'fr__step--current') : ''}`}><span className="fr__num">2</span>创建环境</li>
-          <li className={`fr__step ${idx >= 3 ? (idx > 3 ? 'fr__step--done' : 'fr__step--current') : ''}`}><span className="fr__num">3</span>启动</li>
-        </ol>
-      </div>
+      <aside className="fr__left">
+        <div className="fr__brand">
+          <span className="fr__mark"><Boxes size={16} /></span>
+          creance
+        </div>
+        <Stepper current={idx} />
+        <div className="fr__foot">
+          <div className="fr__assure">
+            <span className="fr__assureicon"><ShieldCheck size={16} /></span>
+            <span>
+              <span className="fr__assuretitle">你的 Mac 保持原样</span>
+              <span className="fr__assuretext">不改系统安全设置，不碰主机上的钥匙。</span>
+            </span>
+          </div>
+          <button className="fr__help" type="button">设置遇到问题？查看指南 <ExternalLink size={14} /></button>
+        </div>
+      </aside>
       <div className="fr__right">
-        <div className="fr__card">
-          {step === 'welcome' && (
-            <>
-              <h2 className="fr__h2">先确认这台 Mac 能跑起来</h2>
-              <p className="fr__p">检查通过后创建环境；不通过的项目会给出修复动作。不会建议你关闭任何系统安全设置。</p>
-              <div className="fr__actions">
-                <button className="fr__btn fr__btn--primary" disabled={busy} onClick={start}>开始设置</button>
-              </div>
-              <p className="fr__hint">需要约 10–20 分钟；环境磁盘约 25 GB，不会立刻占满。</p>
-            </>
-          )}
-          {step === 'doctor' && (
-            <>
-              <h2 className="fr__h2">前置检查</h2>
-              <div className="fr__checks">
-                {checks.length === 0 && <div className="fr__check"><span className="fr__dot" /><span className="fr__check-detail">检查完成，继续即可</span></div>}
-                {checks.map((c) => (
-                  <div className="fr__check" key={c.name}>
-                    <span className={`fr__dot ${c.status === 'ok' ? '' : `fr__dot--${c.status}`}`} />
-                    <span className="fr__check-name">{c.name}</span>
-                    <span className="fr__check-detail">{c.detail}</span>
-                  </div>
-                ))}
-              </div>
-              <div className="fr__actions">
-                <button className="fr__btn" disabled={busy} onClick={start}>重新检查</button>
-                <button className="fr__btn fr__btn--primary" disabled={busy} onClick={() => setStep('setup')}>继续</button>
-              </div>
-            </>
-          )}
-          {step === 'setup' && (
-            <>
-              <h2 className="fr__h2">创建环境</h2>
-              <p className="fr__p">给这台机器分配内存和 CPU；创建后可以在设置里调整。</p>
-              <div className="fr__row">
-                <label className="fr__field">内存（GB）<input className="fr__input" type="number" min={4} max={32} value={memory} onChange={(e) => setMemory(Number(e.target.value) || 8)} /></label>
-                <label className="fr__field">CPU<input className="fr__input" type="number" min={2} max={16} value={cpus} onChange={(e) => setCpus(Number(e.target.value) || 4)} /></label>
-              </div>
-              <div className="fr__actions">
-                <button className="fr__btn fr__btn--primary" disabled={busy} onClick={setup}>创建</button>
-              </div>
-            </>
-          )}
-          {step === 'up' && (
-            <>
-              <h2 className="fr__h2">启动环境</h2>
-              <p className="fr__p">首次启动会下载镜像并初始化，可能需要几分钟。</p>
-              <div className="fr__feed">
-                {feed.map((e, i) => (
-                  <div className="fr__feedrow" key={`${e.at}-${i}`}>
-                    <span className={`fr__dot ${e.ok ? '' : 'fr__dot--fail'}`} />
-                    <span className="fr__feedaction">{e.action}</span>
-                    <span className="fr__feedok">{e.ok ? 'ok' : 'failed'}</span>
-                  </div>
-                ))}
-              </div>
-              <div className="fr__actions">
-                <button className="fr__btn fr__btn--primary" disabled={busy} onClick={up}>启动</button>
-              </div>
-            </>
-          )}
-          {step === 'done' && (
-            <>
-              <h2 className="fr__h2">环境已就绪</h2>
-              <p className="fr__p">进入工作台，选择项目，写下第一件事。</p>
-              <div className="fr__actions">
-                <button className="fr__btn fr__btn--primary" onClick={() => window.location.reload()}>进入工作台</button>
-              </div>
-            </>
-          )}
-          {error && <p className="fr__error">{error}</p>}
+        <div className="fr__scroll">
+          <div className="fr__col">
+            <span className="fr__eyebrow">第 {idx} 步，共 3 步</span>
+            <h1 className="fr__title">{meta.title}</h1>
+            <p className="fr__desc">{meta.desc}</p>
+            <div className="fr__body">
+              {step === 'welcome' && (
+                <p className="fr__hint">需要约 10–20 分钟；环境磁盘约 25 GB，不会立刻占满。</p>
+              )}
+              {step === 'doctor' && (
+                <div className="fr__checks">
+                  {checks.length === 0 && (
+                    <div className="fr__check">
+                      <span className="fr__dot" />
+                      <span className="fr__check-detail">检查完成，继续即可</span>
+                    </div>
+                  )}
+                  {checks.map((c) => (
+                    <div className="fr__check" key={c.name}>
+                      <span className={`fr__dot ${c.status === 'ok' ? '' : `fr__dot--${c.status}`}`} />
+                      <span className="fr__check-name">{c.name}</span>
+                      <span className="fr__check-detail">{c.detail}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {step === 'setup' && (
+                <div className="fr__row">
+                  <label className="fr__field">
+                    内存（GB）
+                    <input className="fr__input" type="number" min={4} max={32} value={memory} onChange={(e) => setMemory(Number(e.target.value) || 8)} />
+                  </label>
+                  <label className="fr__field">
+                    CPU
+                    <input className="fr__input" type="number" min={2} max={16} value={cpus} onChange={(e) => setCpus(Number(e.target.value) || 4)} />
+                  </label>
+                </div>
+              )}
+              {step === 'up' && (
+                <div className="fr__feed" aria-live="polite">
+                  {feed.length === 0 && <div className="fr__feedrow"><span className="fr__dot" /><span className="fr__feedaction">等待启动…</span></div>}
+                  {feed.map((e, i) => (
+                    <div className="fr__feedrow" key={`${e.at}-${i}`}>
+                      <span className={`fr__dot ${e.ok ? '' : 'fr__dot--fail'}`} />
+                      <span className="fr__feedaction">{e.action}</span>
+                      <span className="fr__feedok">{e.ok ? 'ok' : 'failed'}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {step === 'done' && <p className="fr__hint">之后可以在工作台里切换项目、查看任务和日志。</p>}
+            </div>
+          </div>
+        </div>
+        <div className="fr__bar">
+          <div className="fr__barinner">
+            {error && <span className="fr__error" role="alert">{error}</span>}
+            <div className="fr__barspacer" />
+            {step === 'doctor' && (
+              <button className="fr__btn" disabled={busy} onClick={start}>重新检查</button>
+            )}
+            {step === 'welcome' && (
+              <button className="fr__btn fr__btn--primary" disabled={busy} onClick={start}>开始设置</button>
+            )}
+            {step === 'doctor' && (
+              <button className="fr__btn fr__btn--primary" disabled={busy} onClick={() => setStep('setup')}>继续</button>
+            )}
+            {step === 'setup' && (
+              <button className="fr__btn fr__btn--primary" disabled={busy} onClick={setup}>创建</button>
+            )}
+            {step === 'up' && (
+              <button className="fr__btn fr__btn--primary" disabled={busy} onClick={up}>启动</button>
+            )}
+            {step === 'done' && (
+              <button className="fr__btn fr__btn--primary" onClick={() => window.location.reload()}>进入工作台</button>
+            )}
+          </div>
         </div>
       </div>
     </div>

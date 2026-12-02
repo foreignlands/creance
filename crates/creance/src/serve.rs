@@ -917,6 +917,23 @@ fn status_json(ctx: &ServeCtx) -> serde_json::Value {
     let instance = vm::instance_name(&ctx.profile, &vm::environment_dir(&ctx.profile));
     // VM liveness is what the first-run UI needs after the async /api/up.
     let vm_running = vm::instance_running(&ctx.profile, &instance);
+    // Stage-1 blocker (HANDOFF 2026-11-30 #8): the shield and the wizard's
+    // security step need the gate state. Report it whole; a stopped daemon
+    // is "closed", never an error that hides the rest of the status.
+    let gate = (|| {
+        let dir = creance_vm::paths::join(&creance_vm::vm::instances_root(&ctx.profile), &instance);
+        let client = creance_gate::gate::GateClient::open(&dir).ok()?;
+        let status = client.status().ok()?;
+        Some(json!({
+            "state": status.state,
+            "reason": status.reason,
+            "epoch": status.epoch,
+            "open_for_s": status.open_for_s,
+            "max_open_s": status.max_open_s,
+            "counts": status.counts,
+        }))
+    })()
+    .unwrap_or_else(|| json!({"state": "closed", "reason": "gate daemon not running"}));
     let mut value = json!({
         "instance": instance,
         "sources": store.sources.len(),
@@ -925,6 +942,7 @@ fn status_json(ctx: &ServeCtx) -> serde_json::Value {
         "core_running": false,
         "applied": false,
         "vm_running": vm_running,
+        "gate": gate,
     });
     if let Ok(cfg) = cfg {
         let applied = cfg

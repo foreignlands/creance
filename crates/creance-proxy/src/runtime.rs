@@ -107,7 +107,16 @@ pub fn generate(store: &Store, profile: &str) -> Result<Vec<u8>, String> {
         "proxy-groups".into(),
         Yaml::Sequence(vec![Yaml::Mapping(group)]),
     );
-    root.insert("rules".into(), yaml_strings(&[format!("MATCH,{GROUP}")]));
+    // BAN-DEFENSE gap 4: telemetry is the only channel that can be blocked
+    // losslessly. Datadog is independent of the inference path, so the
+    // REJECT rules sit before MATCH and fail closed for every exit.
+    let rules = vec![
+        "DOMAIN-SUFFIX,datadoghq.com,REJECT".to_owned(),
+        "DOMAIN-SUFFIX,datadoghq.eu,REJECT".to_owned(),
+        "DOMAIN-SUFFIX,ddog-gov.com,REJECT".to_owned(),
+        format!("MATCH,{GROUP}"),
+    ];
+    root.insert("rules".into(), yaml_strings(&rules));
     // Measure a request on the established connection rather than folding
     // protocol and TLS setup into the node's displayed HTTP latency.
     root.insert("unified-delay".into(), Yaml::from(true));
@@ -219,10 +228,17 @@ mod tests {
         let auth = v["authentication"].as_sequence().unwrap();
         assert!(auth[0].as_str().unwrap().starts_with("session:"));
         assert!(v["skip-auth-prefixes"].as_sequence().unwrap().is_empty());
-        // MATCH routes to the group holding exactly the selected exit.
+        // MATCH routes to the group holding exactly the selected exit; the
+        // Datadog REJECT rules precede it so they cannot be shadowed.
+        let rules = v["rules"].as_sequence().unwrap();
         assert_eq!(
-            v["rules"].as_sequence().unwrap()[0],
-            Yaml::String(format!("MATCH,{GROUP}"))
+            rules.last().unwrap(),
+            &Yaml::String(format!("MATCH,{GROUP}"))
+        );
+        assert!(
+            rules
+                .iter()
+                .any(|r| r.as_str() == Some("DOMAIN-SUFFIX,datadoghq.com,REJECT"))
         );
         let groups = v["proxy-groups"].as_sequence().unwrap();
         assert_eq!(groups[0]["name"], GROUP);

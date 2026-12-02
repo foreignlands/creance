@@ -24,8 +24,7 @@ function* walk(dir: string): Generator<string> {
 const COLOR_LITERAL =
   /#[0-9a-fA-F]{3,8}\b|\brgba?\s*\(|\bhsla?\s*\(|\b(white|black|red|green|blue|yellow|orange|gray|grey)\b(?![-\w])/g;
 
-// tokens-modern.css 是待评审的现代化提案层（只新增 token），同属定义处。
-const WHITELIST_FILES = new Set(['tokens.css', 'tokens-modern.css']);
+const WHITELIST_FILES = new Set(['tokens.css']);
 // legacy/ 是阶段 0 原样迁移的旧界面，已在替换流程上（DESIGN-SPEC §2 的
 // 反模式清单就是它的罪状）——新规只管新组件，扫它是误伤。
 const WHITELIST_DIRS = new Set(['legacy']);

@@ -3,6 +3,8 @@
 
 /* ---- 排版（主题无关） ---- */
 :root {
+  /* 浮层层级 */
+  --z-base: 0; --z-sticky: 10; --z-overlay: 20; --z-popover: 30; --z-modal: 40; --z-toast: 50;
   --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC",
              "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
   --font-mono: "SF Mono", ui-monospace, Menlo, "Cascadia Code", monospace;
@@ -116,4 +118,46 @@
     --dur-med: 0ms;
     --dur-slow: 0ms;
   }
+}
+
+/* 2026-12-02 modern layer, merged into the single token source. */
+
+
+:root {
+  /* 圆角分层：控件 8 → 面板 12 → 浮层 16，同心收敛 */
+  --radius-control: 8px;
+  --radius-panel: 12px;
+  --radius-xl: 16px;
+  /* 内嵌面板与窗口边缘的间距 */
+  --inset: 8px;
+  --ease-out: cubic-bezier(.2, .8, .2, 1);
+  --ease-spring: cubic-bezier(.34, 1.36, .64, 1);
+  --glass-blur: saturate(180%) blur(24px);
+}
+
+:root, :root[data-theme="dark"] {
+  /* 顶部 1px 高光：浮起的表面「受光」，取代粗边框 */
+  --hl: inset 0 1px 0 rgba(255,255,255,.07);
+  --sheen: linear-gradient(180deg, rgba(255,255,255,.09), rgba(255,255,255,0) 70%);
+  --shadow-control: 0 1px 2px rgba(0,0,0,.40);
+  --shadow-panel: 0 0 0 1px rgba(255,255,255,.07), 0 1px 2px rgba(0,0,0,.35), 0 12px 32px -12px rgba(0,0,0,.55);
+  --shadow-float: 0 0 0 1px rgba(255,255,255,.08), 0 24px 64px -12px rgba(0,0,0,.70);
+  --shadow-inset: inset 0 1px 2px rgba(0,0,0,.30);
+  --bg-input: rgba(0,0,0,.24);
+  --bg-glass: rgba(32,32,37,.82);
+  --scrim-soft: rgba(0,0,0,.38);
+  --ring-accent: 0 0 0 4px rgba(76,141,255,.22);
+}
+
+:root[data-theme="light"] {
+  --hl: inset 0 1px 0 rgba(255,255,255,.85);
+  --sheen: linear-gradient(180deg, rgba(255,255,255,.22), rgba(255,255,255,0) 70%);
+  --shadow-control: 0 1px 2px rgba(0,0,0,.08), 0 0 0 .5px rgba(0,0,0,.04);
+  --shadow-panel: 0 0 0 1px rgba(0,0,0,.06), 0 1px 2px rgba(0,0,0,.05), 0 12px 32px -14px rgba(0,0,0,.16);
+  --shadow-float: 0 0 0 1px rgba(0,0,0,.08), 0 24px 64px -12px rgba(0,0,0,.28);
+  --shadow-inset: inset 0 1px 2px rgba(0,0,0,.05);
+  --bg-input: rgba(0,0,0,.025);
+  --bg-glass: rgba(255,255,255,.90);
+  --scrim-soft: rgba(0,0,0,.18);
+  --ring-accent: 0 0 0 4px rgba(0,113,227,.18);
 }

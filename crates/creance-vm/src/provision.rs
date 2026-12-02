@@ -1367,9 +1367,7 @@ mod tests {
             "the browser start must load the injection extension"
         );
         assert!(
-            s.contains("\"world\": \"MAIN\"")
-                || s.contains("\"world\":\"MAIN\"")
-                || s.contains("world"),
+            s.contains("\"world\": \"MAIN\"") || s.contains("\"world\":\"MAIN\""),
             "manifest pins not found"
         );
         let manifest = s.split("FPMANIFEST").nth(1).expect("manifest heredoc");

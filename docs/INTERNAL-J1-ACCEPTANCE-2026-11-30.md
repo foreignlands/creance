@@ -54,3 +54,14 @@
 - oMLX：宿主 `127.0.0.1:7999` 经 `ssh -R 18080` 进新用户 guest；guest 内 `curl /v1/models` 返回 `Qwen3.8-27B-4bit`。
 - **aider 跳过**：新用户未登录 GUI 会话，`creance proxy-start` 的 launchd 启动失败（"无法启动 creance 自带代理核心"），guest 无外网，无法安装 aider。按业主指示「卡住就换思路/跳过」，记录为已知缺口；aider 链路此前已在本机当前用户验证通过。
 - 清理：删除临时用户、home 与 `/tmp` 可执行目录；VM 随 home 一并移除。
+
+## 2026-12-02 生产 UI 与基础
+
+- 生产首启现代化（`FirstRun`）：浮起右栏、药丸步骤、底部操作条；tokens 单一来源
+  （`tokens-modern` 并入 `tokens.css`）；设计稿视觉回归 0 px。
+- `/api/status` 暴露 `gate {state, reason, epoch, open_for_s, max_open_s, counts}`
+  —— HANDOFF 记录的 stage-1 阻塞项解除。
+- CSP 去掉 `script-src 'unsafe-inline'`（Vite 产物无内联脚本）。
+- Datadog 遥测 `DOMAIN-SUFFIX,...,REJECT` 规则落地（BAN-DEFENSE 缺口 4），
+  威胁模型记录「用户群同构」残余风险。
+- 托管 CI：`.github/workflows/ci.yml`，macOS + Linux 跑 `scripts/ci.sh`。
