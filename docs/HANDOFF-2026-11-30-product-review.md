@@ -133,6 +133,9 @@ creance 把 AI 编程 agent 放进一台隔离的 Linux 虚拟机里运行。这
 7. **文档漂移**：README 的 Status 段还写 v0.6.0；QUICKSTART 还写「90s 租期」；
    THREAT-MODEL 的「分歧定罪」和续约时的行为不一致；harness 攻击面地图的 F2
    还写着旧的精确匹配规则。
+8. **`/api/status` 的 gate 暴露**（2026-12-02 Linux 回填评审追加）：状态机
+   需要的 `gate: {state, lease_remaining_s, opened_at}` 尚未暴露；向导和
+   工作台无法如实解释「为什么还不能联网」。归入阶段 1 状态栏闭环。
 
 ## 6. 独立评审的七条判断，和我的评估
 

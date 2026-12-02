@@ -403,6 +403,9 @@ creance 的空位：VM 级隔离 × 稳定身份 × 固定出口 × 多账号 ×
 - 网络配置移到「设置 › 网络」，保留 0.8.3 的全部导入方式，补上删除来源和
   刷新订阅。
 - 状态栏显示真实字段：闸状态、出口 IP 和国别、最近验证时间、VM 运行态。
+- `/api/status` 后端补齐 `gate: {state, lease_remaining_s, opened_at}`；
+  这是状态栏与向导判断「为什么还不能联网」的唯一事实源。未落地前，
+  界面不得编造「可联网/开闸中」。
 - 修掉：init 缺失的死路、隐藏四步序列合并为一个动作、向导失败仍宣告完成、
   成功用错误样式、错误只进日志。
 - 4.5 的关闭语义落地。
@@ -516,9 +519,9 @@ creance 的空位：VM 级隔离 × 稳定身份 × 固定出口 × 多账号 ×
    clippy 版本差（`collapsible_if` let-chains）让 macOS `-D warnings` 全红。
    规则：
    - 引用 `#[cfg]` 门控模块/函数的测试，自身必须在同一 cfg 门控内。
-   - 推送前在**当前执行平台**跑：`cargo test --workspace`、
-     `cargo clippy --workspace --all-targets`（ warnings 即失败）、
-     `cargo fmt --check`、`scripts/check-probe-inventory.sh`。
+   - 推送前在**当前执行平台**跑 `sh scripts/ci.sh`；Mac 推送前同样必须跑，
+     不得以拆开的单项命令替代这道复合门禁。跨平台改动需要 macOS + Linux
+     两侧各自最新绿；另一侧未跑时，交接必须显式标「未验证平台」。
    - 〔平台〕Linux 执行者额外自查：`git diff` 里每个新增的 `crate::` 引用，
      确认目标符号在 macOS 编译配置下存在；macOS 侧验证按 8.2 交接。
    - 不要用 `#[allow]` 或删测试来消平台编译错误——cfg 门控是唯一正确姿势。
