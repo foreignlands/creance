@@ -26,12 +26,13 @@ import '../ui/components/skeleton.css';
 import '../ui/components/log-viewer.css';
 import '../ui/components/sidebar.css';
 import '../ui/components/drawer.css';
+import '../ui/components/command-palette.css';
 import './mock.css';
 import { Shell, TabBar } from './shell';
 import { S1a, S1b, W, W3, W4, W5 } from './wizard';
 import {
   Button, EmptyState, Banner, TaskRow, NodeTable, Field, Input, Switch,
-  SegmentedControl, ShieldIndicator, StatusBarItem, StatusBarSep, Tab,
+  SegmentedControl, ShieldIndicator, StatusBarItem, StatusBarSep, Tab, CommandPalette,
 } from '../ui/react';
 import {
   Terminal, Info, Bot, Folder, Globe, Shield, ChevronDown, ChevronRight, Search, ShieldCheck, Settings,
@@ -43,7 +44,7 @@ function Login() {
     <Shell
       workspace={
         <>
-          <TabBar terminal={false}><Tab label="Claude Code" icon={<Bot size={14} />} active onClose={() => {}} /></TabBar>
+          <TabBar><Tab label="Claude Code" icon={<Bot size={14} />} active onClose={() => {}} /></TabBar>
           <div className="mock-center">
             <div className="mock-center__col">
               <span className="mock-tile"><Bot size={24} /></span>
@@ -73,7 +74,7 @@ function First() {
     <Shell
       workspace={
         <>
-          <TabBar terminal={false}><Tab label="新任务" icon={<Bot size={14} />} active onClose={() => {}} /></TabBar>
+          <TabBar><Tab label="新任务" icon={<Bot size={14} />} active onClose={() => {}} /></TabBar>
           <div className="mock-first">
             <div className="mock-first__col">
               <h1 className="mock-first__title">你想让它做什么？</h1>
@@ -164,7 +165,7 @@ function S3() {
     <Shell
       workspace={
         <>
-          <TabBar terminal={false}>{null}</TabBar>
+          <TabBar>{null}</TabBar>
           <EmptyState
             icon={<Bot size={24} />}
             title="让 Agent 开始工作"
@@ -337,37 +338,25 @@ function S6() {
 
 /* ---------- ⌘K 命令面板（在 S2 之上） ---------- */
 function Palette() {
-  const item = (icon: JSX.Element, label: JSX.Element, meta: string, active = false) => (
-    <div className={`mock-palette__item ${active ? 'mock-palette__item--active' : ''}`}>
-      <span className="mock-palette__icon">{icon}</span>
-      <span className="mock-palette__label">{label}</span>
-      <span className="mock-palette__meta">{meta}</span>
-    </div>
-  );
+  const node = ['出口', '节点'];
   return (
     <Shell
       workspace={<><TabBar /><div className="mock-workspace-fill"><MockTerminal /></div></>}
       overlay={
-        <div className="mock-palette-scrim">
-          <div className="mock-palette" role="dialog" aria-label="命令面板">
-            <div className="mock-palette__input"><Search size={18} /><input defaultValue="出口" aria-label="搜索" /><kbd className="c-kbd">esc</kbd></div>
-            <div className="mock-palette__list">
-              <div className="mock-palette__group">动作</div>
-              {item(<Globe size={16} />, <>切换<mark>出口</mark>节点</>, '当前 香港-01', true)}
-              {item(<ShieldCheck size={16} />, <>重新验证<mark>出口</mark></>, '12 秒前验证')}
-              <div className="mock-palette__group">节点</div>
-              {item(<Globe size={16} />, <>美国-洛杉矶 01</>, 'US · vless')}
-              {item(<Globe size={16} />, <>日本-东京 02</>, 'JP · trojan')}
-              <div className="mock-palette__group">设置</div>
-              {item(<Settings size={16} />, <>设置 › 网络 › <mark>出口</mark>节点</>, '')}
-            </div>
-            <div className="mock-palette__foot">
-              <span><kbd className="c-kbd">↑</kbd><kbd className="c-kbd">↓</kbd>选择</span>
-              <span><kbd className="c-kbd">↵</kbd>执行</span>
-              <span><kbd className="c-kbd">⌘K</kbd>随时打开</span>
-            </div>
-          </div>
-        </div>
+        <CommandPalette open initialQuery="出口" autoFocus={false} onRun={() => {}} onClose={() => {}} groups={[
+          { label: '动作', items: [
+            { id: 'switch-exit', label: '切换出口节点', icon: <Globe size={16} />, meta: '当前 香港-01' },
+            { id: 'verify-exit', label: '重新验证出口', icon: <ShieldCheck size={16} />, meta: '12 秒前验证' },
+            { id: 'open-terminal', label: '打开终端', icon: <Terminal size={16} />, meta: '⌘T' },
+          ] },
+          { label: '节点', items: [
+            { id: 'node-us', label: '美国-洛杉矶 01', icon: <Globe size={16} />, meta: 'US · vless', keywords: node },
+            { id: 'node-jp', label: '日本-东京 02', icon: <Globe size={16} />, meta: 'JP · trojan', keywords: node },
+          ] },
+          { label: '设置', items: [
+            { id: 'settings-exit', label: '设置 › 网络 › 出口节点', icon: <Settings size={16} /> },
+          ] },
+        ]} />
       }
     />
   );

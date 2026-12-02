@@ -5,6 +5,8 @@
   border-bottom: 1px solid var(--border);
   padding: 0 6px; gap: 2px; overflow-x: auto; overflow-y: hidden;
 }
+.c-tabbar__tabs { display: flex; align-items: center; gap: 2px; flex: none; }
+.c-tabbar__tabs:empty { display: none; }
 .c-tabbar__action { flex: none; }
 .c-tabbar__spacer { flex: 1; }
 .c-tab {
@@ -19,6 +21,11 @@
 .c-tab--active, .c-tab--active:hover {
   background: var(--bg-active); color: var(--text); font-weight: 500; box-shadow: var(--hl);
 }
+.c-tab__main {
+  display: flex; align-items: center; gap: var(--sp-2); min-width: 0; height: 100%;
+  padding: 0; border: none; background: none; font: inherit; color: inherit; cursor: pointer;
+}
+.c-tab__main:focus-visible { outline: none; }
 .c-tab__label { overflow: hidden; text-overflow: ellipsis; }
 .c-tab__close {
   opacity: 0;
@@ -32,5 +39,5 @@
 .c-tab__dot { width: 6px; height: 6px; border-radius: var(--radius-full); background: var(--accent-text); flex: none; }
 .c-tab--closing { opacity: .4; }
 
-.c-tab:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+.c-tab:has(> .c-tab__main:focus-visible) { box-shadow: var(--focus-ring); }
 .c-tab__close:focus-visible { outline: none; box-shadow: var(--focus-ring); }

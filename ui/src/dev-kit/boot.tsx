@@ -26,6 +26,7 @@ import '../ui/components/skeleton.css';
 import '../ui/components/log-viewer.css';
 import '../ui/components/sidebar.css';
 import '../ui/components/drawer.css';
+import '../ui/components/command-palette.css';
 import './dev-kit.css';
 import {
   Button, IconButton, Field, Input, Switch, SegmentedControl, Badge,

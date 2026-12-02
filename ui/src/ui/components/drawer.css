@@ -1,5 +1,9 @@
 /* 底部抽屉标题行：任务/审批/日志三个页签，计数用胶囊。 */
-.c-drawer__chev { display: inline-flex; align-items: center; color: var(--text-3); transition: transform var(--dur-med) var(--ease); }
+.c-drawer__chev {
+  display: inline-flex; align-items: center; padding: 0; border: none; background: none; cursor: pointer;
+  color: var(--text-3); transition: transform var(--dur-med) var(--ease);
+}
+.c-drawer__chev:focus-visible, .c-drawer__tab:focus-visible { outline: none; box-shadow: var(--focus-ring); }
 .c-drawer--expanded .c-drawer__chev { transform: rotate(90deg); }
 .c-drawer__header {
   display: flex; align-items: center; gap: var(--sp-1);
@@ -11,6 +15,7 @@
 .c-drawer__tab {
   display: inline-flex; align-items: center; gap: 6px;
   height: 24px; padding: 0 var(--sp-2); border-radius: var(--radius-sm);
+  border: none; background: transparent; font: inherit; color: inherit; cursor: pointer;
 }
 .c-drawer__tab:hover { background: var(--bg-hover); color: var(--text); }
 .c-drawer__tab--active { background: var(--bg-active); color: var(--text); font-weight: 500; }

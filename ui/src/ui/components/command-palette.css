@@ -1,0 +1,43 @@
+/* CommandPalette — ⌘K 毛玻璃浮层；组合框 + 列表框。 */
+.c-palette-scrim {
+  position: fixed; inset: 0; z-index: var(--z-modal, 50);
+  display: flex; justify-content: center; align-items: flex-start; padding-top: 16vh;
+  background: var(--scrim-soft); backdrop-filter: blur(2px); -webkit-backdrop-filter: blur(2px);
+}
+.c-palette {
+  width: min(620px, calc(100vw - 64px)); display: flex; flex-direction: column; overflow: hidden;
+  border-radius: var(--radius-xl); background: var(--bg-glass);
+  backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
+  box-shadow: var(--hl), var(--shadow-float);
+  transition: opacity var(--dur-med) var(--ease-out), scale var(--dur-med) var(--ease-spring);
+}
+@starting-style { .c-palette { opacity: 0; scale: .97; } }
+.c-palette__input {
+  display: flex; align-items: center; gap: var(--sp-3); height: 56px; padding: 0 var(--sp-5);
+  border-bottom: 1px solid var(--border); color: var(--text-3);
+}
+.c-palette__input input {
+  flex: 1; border: none; outline: none; background: transparent; color: var(--text);
+  font: inherit; font-size: var(--text-lg);
+}
+.c-palette__list { padding: var(--sp-2); display: flex; flex-direction: column; gap: 1px; max-height: 380px; overflow-y: auto; }
+.c-palette__list > [role='group'] { display: flex; flex-direction: column; gap: 1px; }
+.c-palette__item { cursor: pointer; }
+.c-palette__empty { padding: var(--sp-6) var(--sp-3); text-align: center; font-size: var(--text-sm); color: var(--text-3); }
+.c-palette__group { padding: var(--sp-2) var(--sp-3) var(--sp-1);
+  margin-top: var(--sp-1); font-size: var(--text-xs); line-height: var(--text-xs-lh); font-weight: 500; color: var(--text-3); }
+.c-palette__item {
+  display: flex; align-items: center; gap: var(--sp-3); height: 40px; padding: 0 var(--sp-3);
+  border-radius: var(--radius-control); font-size: var(--text-base); color: var(--text);
+}
+.c-palette__item--active { background: var(--bg-selected); }
+.c-palette__icon { display: flex; color: var(--text-2); }
+.c-palette__item--active .c-palette__icon { color: var(--accent-text); }
+.c-palette__label { flex: 1; }
+.c-palette__label mark { background: transparent; color: var(--accent-text); font-weight: 600; }
+.c-palette__meta { font-size: var(--text-xs); color: var(--text-3); font-variant-numeric: tabular-nums; }
+.c-palette__foot {
+  display: flex; align-items: center; gap: var(--sp-4); height: 40px; padding: 0 var(--sp-4);
+  border-top: 1px solid var(--border); font-size: var(--text-xs); color: var(--text-3);
+}
+.c-palette__foot span { display: inline-flex; align-items: center; gap: 6px; }

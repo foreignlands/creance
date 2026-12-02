@@ -1,7 +1,9 @@
 // creance 组件库 — DESIGN-SPEC-0.10 §5 的 React 形态。
 // 视觉全部走 tokens.css + components/*.css 的类，这里只做结构和状态拼装。
 import type { ReactNode, ButtonHTMLAttributes, InputHTMLAttributes } from 'react';
-import { LoaderCircle, CircleCheck, TriangleAlert, CircleAlert, Info, ShieldCheck, ShieldAlert, ShieldX, Shield, X } from '../icons';
+import { LoaderCircle, CircleCheck, TriangleAlert, CircleAlert, Info, ShieldCheck, ShieldAlert, ShieldX, Shield } from '../icons';
+
+export * from './shell';
 
 /* ---------- Button ---------- */
 type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger';
@@ -75,37 +77,6 @@ export function ShieldIndicator({ state, text, onClick }: { state: ShieldState; 
     <button className={`c-shield c-shield--${state}`} onClick={onClick}>
       <Icon size={14} />
       <span>{text}</span>
-    </button>
-  );
-}
-
-/* ---------- Tab ---------- */
-export function Tab({ label, icon, active, hasOutput, closing, onClose }: {
-  label: string; icon?: ReactNode; active?: boolean; hasOutput?: boolean; closing?: boolean; onClose?: () => void;
-}) {
-  return (
-    <button className={`c-tab ${active ? 'c-tab--active' : ''} ${closing ? 'c-tab--closing' : ''}`}>
-      {icon}
-      <span className="c-tab__label">{label}</span>
-      {hasOutput && <span className="c-tab__dot" />}
-      {onClose && (
-        <span
-          className="c-tab__close"
-          role="button"
-          tabIndex={0}
-          aria-label={`关闭 ${label}`}
-          onClick={(e) => { e.stopPropagation(); onClose(); }}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-              e.preventDefault();
-              e.stopPropagation();
-              onClose();
-            }
-          }}
-        >
-          <X size={12} />
-        </span>
-      )}
     </button>
   );
 }
