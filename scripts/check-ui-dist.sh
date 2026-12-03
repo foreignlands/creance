@@ -1,7 +1,7 @@
 #!/bin/sh
 # ui/dist freshness gate: the committed artifacts must match what the
-# committed sources produce. Run locally and in night review; the repo has
-# no hosted CI (see docs/PRODUCT-PROMPT-0.10 §3.3). Needs node on PATH.
+# committed sources produce. Run locally, in night review, and in hosted CI.
+# Needs node on PATH.
 set -e
 cd "$(dirname "$0")/../ui"
 if ! command -v node >/dev/null 2>&1; then

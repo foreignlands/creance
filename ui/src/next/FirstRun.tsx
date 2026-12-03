@@ -2,10 +2,10 @@ import { useState } from 'react';
 import { Boxes, Check, ExternalLink, ShieldCheck } from '../ui/icons';
 
 type CheckResult = { status: 'ok' | 'warn' | 'fail'; name: string; detail: string };
-type Step = 'welcome' | 'doctor' | 'setup' | 'up' | 'done';
+export type Step = 'welcome' | 'doctor' | 'setup' | 'up' | 'done';
 
 const STEPS = [
-  { title: '检查与准备', desc: '确认这台 Mac 能把环境跑起来。' },
+  { title: '检查与准备', desc: '确认这台电脑能把环境跑起来。' },
   { title: '创建环境', desc: '分配内存和 CPU，下载镜像并建盘。' },
   { title: '启动', desc: '首次启动、自检，然后进入工作台。' },
 ];
@@ -13,10 +13,10 @@ const STEPS = [
 const STEP_INDEX: Record<Step, number> = { welcome: 1, doctor: 1, setup: 2, up: 3, done: 3 };
 
 const STEP_META: Record<Step, { title: string; desc: string }> = {
-  welcome: { title: '先确认这台 Mac 能跑起来', desc: '检查通过后创建环境；不通过的项目会给出修复动作。不会建议你关闭任何系统安全设置。' },
+  welcome: { title: '先确认这台电脑能跑起来', desc: '检查通过后创建环境；不通过的项目会给出修复动作。不会建议你关闭任何系统安全设置。' },
   doctor: { title: '前置检查', desc: '逐项确认运行条件；不通过的项目会给出修复动作。' },
   setup: { title: '创建环境', desc: '给这台机器分配内存和 CPU；创建后可以在设置里调整。' },
-  up: { title: '启动环境', desc: '首次启动会下载镜像并初始化，可能需要几分钟。' },
+  up: { title: '启动环境', desc: '首次启动会下载镜像并初始化，可能需要 10–20 分钟。' },
   done: { title: '环境已就绪', desc: '进入工作台，选择项目，写下第一件事。' },
 };
 
@@ -55,8 +55,8 @@ function Stepper({ current }: { current: number }) {
   );
 }
 
-export function FirstRun() {
-  const [step, setStep] = useState<Step>('welcome');
+export function FirstRun({ initialStep = 'welcome' }: { initialStep?: Step }) {
+  const [step, setStep] = useState<Step>(initialStep);
   const [checks, setChecks] = useState<CheckResult[]>([]);
   const [memory, setMemory] = useState(8);
   const [cpus, setCpus] = useState(4);
@@ -105,21 +105,24 @@ export function FirstRun() {
       // /api/up is accepted asynchronously (202); poll status/events so the
       // wizard reflects the VM actually coming up instead of lying "done".
       await post('/api/up', {});
-      for (let i = 0; i < 120; i++) {
+      // First boot downloads and provisions a VM image; the wizard itself
+      // tells the user this can take 10–20 minutes. Polling for only four
+      // minutes used to fall silent and invite a duplicate /api/up click.
+      let completed = false;
+      for (let i = 0; i < 600; i++) {
         await new Promise((r) => setTimeout(r, 2000));
-        const status = await fetch('/api/status').then((r) => r.json()).catch(() => ({}));
         const events = await fetch('/api/events').then((r) => r.json()).catch(() => ({ events: [] }));
         setFeed(events.events ?? []);
         const done = (events.events ?? []).filter((e: { action: string }) => e.action === 'up').pop();
         if (done) {
           if (!done.ok) throw new Error('启动失败；详情见 workbench 日志');
           setStep('done');
+          completed = true;
           break;
         }
-        if (status.vm_running) {
-          setStep('done');
-          break;
-        }
+      }
+      if (!completed) {
+        throw new Error('启动等待超过 20 分钟仍未完成；请查看事件日志后重试，不要重复点击启动。');
       }
     } catch (e) {
       setError(String(e));
@@ -143,7 +146,7 @@ export function FirstRun() {
           <div className="fr__assure">
             <span className="fr__assureicon"><ShieldCheck size={16} /></span>
             <span>
-              <span className="fr__assuretitle">你的 Mac 保持原样</span>
+              <span className="fr__assuretitle">你的电脑保持原样</span>
               <span className="fr__assuretext">不改系统安全设置，不碰主机上的钥匙。</span>
             </span>
           </div>

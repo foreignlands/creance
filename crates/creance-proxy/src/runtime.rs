@@ -110,10 +110,13 @@ pub fn generate(store: &Store, profile: &str) -> Result<Vec<u8>, String> {
     // BAN-DEFENSE gap 4: telemetry is the only channel that can be blocked
     // losslessly. Datadog is independent of the inference path, so the
     // REJECT rules sit before MATCH and fail closed for every exit.
+    // Browser/RUM intake hosts are not subdomains in the DNS sense
+    // (`browser-intake-us3-datadoghq.com`), so DOMAIN-SUFFIX misses the
+    // exact telemetry family it was meant to close. KEYWORD is intentionally
+    // broader: any hostname carrying the vendor marker is telemetry-shaped.
     let rules = vec![
-        "DOMAIN-SUFFIX,datadoghq.com,REJECT".to_owned(),
-        "DOMAIN-SUFFIX,datadoghq.eu,REJECT".to_owned(),
-        "DOMAIN-SUFFIX,ddog-gov.com,REJECT".to_owned(),
+        "DOMAIN-KEYWORD,datadoghq,REJECT".to_owned(),
+        "DOMAIN-KEYWORD,ddog-gov,REJECT".to_owned(),
         format!("MATCH,{GROUP}"),
     ];
     root.insert("rules".into(), yaml_strings(&rules));
@@ -238,7 +241,7 @@ mod tests {
         assert!(
             rules
                 .iter()
-                .any(|r| r.as_str() == Some("DOMAIN-SUFFIX,datadoghq.com,REJECT"))
+                .any(|r| r.as_str() == Some("DOMAIN-KEYWORD,datadoghq,REJECT"))
         );
         let groups = v["proxy-groups"].as_sequence().unwrap();
         assert_eq!(groups[0]["name"], GROUP);

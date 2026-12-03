@@ -1687,3 +1687,33 @@ fn splice_copies_bidirectionally() {
         libc::close(y);
     }
 }
+
+#[test]
+fn status_exposes_wall_open_time_and_lease_remaining() {
+    let mut inner = GateInner {
+        state: GateState::Open,
+        reason: String::new(),
+        epoch: 0,
+        opened_at: Some(Instant::now() - Duration::from_secs(5)),
+        lease: Duration::from_secs(60),
+        authorized_at: Some(Instant::now()),
+        report: None,
+        check_id: String::new(),
+        counts: std::collections::BTreeMap::new(),
+        recorded: None,
+    };
+    let status = inner.status("run");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    assert!(status.opened_at > 0 && status.opened_at <= now);
+    assert!(
+        (50..=60).contains(&status.lease_remaining_s),
+        "lease remaining must count down: {status:?}"
+    );
+    inner.close("test");
+    let closed = inner.status("run");
+    assert_eq!(closed.opened_at, 0);
+    assert_eq!(closed.lease_remaining_s, 0);
+}

@@ -379,6 +379,18 @@ pub fn cmd_up() -> i32 {
             Err(e) => return fail(e),
         }
         sync_guest_gate(&profile, &instance, &instance_dir);
+        // First-run routing needs one durable fact: this environment has
+        // completed the full up pipeline at least once. The marker is not a
+        // liveness signal (stop must not remove it); it only ends onboarding.
+        let state_dir = creance_vm::vm::state_dir(&profile);
+        if let Err(e) = std::fs::create_dir_all(&state_dir).and_then(|_| {
+            std::fs::write(
+                creance_vm::paths::join(&state_dir, "environment-ready"),
+                b"ok\n",
+            )
+        }) {
+            return fail(format!("cannot write environment readiness marker: {e}"));
+        }
         println!(
             "Environment is up. The guest's only route out is the managed core (`creance escape-test` proves it)."
         );

@@ -28,6 +28,27 @@ const CHECK_BUDGET: Duration = Duration::from_secs(25);
 // needs no node toolchain.
 use crate::ui_assets;
 
+fn root_asset(ctx: &ServeCtx) -> &'static str {
+    let instance = vm::instance_name(&ctx.profile, &vm::environment_dir(&ctx.profile));
+    if config::load(&ctx.config_path).is_ok() && environment_ready(&ctx.profile, &instance) {
+        "index.html"
+    } else {
+        "next.html"
+    }
+}
+
+fn environment_ready(profile: &str, instance: &str) -> bool {
+    let state = vm::state_dir(profile);
+    if std::path::Path::new(&creance_vm::paths::join(&state, "environment-ready")).exists() {
+        return true;
+    }
+    // Migration fallback for environments completed before the marker existed:
+    // cage-running.json is written only after a successful backend start. New
+    // installations use the explicit marker above as the source of truth.
+    let dir = creance_vm::paths::join(&vm::instances_root(profile), instance);
+    std::path::Path::new(&creance_vm::paths::join(&dir, "cage-running.json")).exists()
+}
+
 fn embedded_asset(path: &str) -> Option<(&'static str, &'static [u8])> {
     ui_assets::ASSETS
         .iter()
@@ -55,6 +76,7 @@ pub fn serve(profile: &str, config_path: &str, port: u16) -> Result<(), String> 
     // One event ring for the whole serve (each connection used to get its
     // own, so /api/events only ever saw its own "serve" event).
     let events = std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new()));
+    let up_in_flight = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     push_event(&events, "serve", 0, serde_json::Value::Null);
     for stream in listener.incoming().flatten() {
         // A local process must not be able to thread-flood the workbench.
@@ -69,6 +91,7 @@ pub fn serve(profile: &str, config_path: &str, port: u16) -> Result<(), String> 
             profile: profile.to_owned(),
             config_path: config_path.to_owned(),
             events: events.clone(),
+            up_in_flight: up_in_flight.clone(),
             token: token.clone(),
         };
         std::thread::spawn(move || {
@@ -84,6 +107,9 @@ struct ServeCtx {
     config_path: String,
     /// Recent first-run/lifecycle events for the UI's progress view.
     events: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<serde_json::Value>>>,
+    /// First boot can take minutes; concurrent /api/up callers must attach to
+    /// the same boot instead of racing two backend setup/start paths.
+    up_in_flight: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// 变更请求令牌：serve 启动时生成的随机值，只注入它自己返回的页面。
     /// 跨域调用方读不到；带自定义头的跨域请求需预检，serve 不响应预检。
     /// 背景见 docs/STRICT-REVIEW-2026-11-29-D3.md §5.3——回环 Origin 放宽
@@ -292,7 +318,15 @@ fn handle(mut stream: std::net::TcpStream, ctx: ServeCtx) {
         return;
     }
     let (status, content_type, payload) = route(&ctx, &method, &path, &body);
-    let sec = security_headers(content_type);
+    // next/desktop are fully external-script bundles; the legacy workbench
+    // still emits inline event handlers and keeps its documented transitional
+    // CSP until the React replacement owns that surface too.
+    let strict_scripts = match path.as_str() {
+        "/" => root_asset(&ctx) != "index.html",
+        "/next.html" | "/desktop.html" => true,
+        _ => false,
+    };
+    let sec = security_headers(content_type, strict_scripts);
     let _ = stream.write_all(
         format!(
             "HTTP/1.1 {} {}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n{sec}\r\n",
@@ -492,13 +526,11 @@ fn origin_is_loopback(origin: &str) -> bool {
 fn route(ctx: &ServeCtx, method: &str, path: &str, body: &[u8]) -> (u16, &'static str, Vec<u8>) {
     match (method, path) {
         ("GET", "/") => {
-            // D5: an unconfigured profile lands on the first-run wizard at
-            // the root; configured profiles keep the legacy workbench.
-            let asset = if config::load(&ctx.config_path).is_ok() {
-                "index.html"
-            } else {
-                "next.html"
-            };
+            // D5: onboarding ends only after the environment has completed a
+            // full up once. Config creation is just the first wizard action;
+            // routing on config existence used to make a reload mid-setup
+            // strand the user in the legacy workbench with no way back.
+            let asset = root_asset(ctx);
             embedded_asset(asset)
                 .map(|(m, b)| (200, m, inject_token(b, &ctx.token)))
                 .unwrap_or((500, "text/plain", b"frontend assets missing".to_vec()))
@@ -530,7 +562,15 @@ fn route(ctx: &ServeCtx, method: &str, path: &str, body: &[u8]) -> (u16, &'stati
             }
         }
         ("POST", "/api/init") => {
-            let (status, value) = cli_json(cmds::cmd_init);
+            // init is idempotent at the serve boundary: the wizard may be
+            // re-entered after a reload, and an existing valid profile is a
+            // resumed setup, not a 409 dead end. cmd_init itself still uses
+            // create_new for the CLI's explicit create semantics.
+            let (status, value) = if config::load(&ctx.config_path).is_ok() {
+                (200, json!({"ok": true, "already_exists": true}))
+            } else {
+                cli_json(cmds::cmd_init)
+            };
             ctx.push_event("init", status, &value);
             (status, "application/json", value.to_string().into_bytes())
         }
@@ -543,8 +583,30 @@ fn route(ctx: &ServeCtx, method: &str, path: &str, body: &[u8]) -> (u16, &'stati
         }),
         ("POST", "/api/up") => {
             // VM start blocks for minutes; accept and report through events.
+            // A reload/double-click attaches to the same in-flight boot rather
+            // than racing a second backend start against the first one.
+            if ctx
+                .up_in_flight
+                .swap(true, std::sync::atomic::Ordering::SeqCst)
+            {
+                return (
+                    202,
+                    "application/json",
+                    json!({"accepted": true, "already_running": true})
+                        .to_string()
+                        .into_bytes(),
+                );
+            }
             let events = ctx.events.clone();
+            let flag = ctx.up_in_flight.clone();
+            struct ResetFlag(std::sync::Arc<std::sync::atomic::AtomicBool>);
+            impl Drop for ResetFlag {
+                fn drop(&mut self) {
+                    self.0.store(false, std::sync::atomic::Ordering::SeqCst);
+                }
+            }
             std::thread::spawn(move || {
+                let _reset = ResetFlag(flag);
                 let status = cmds::cmd_up();
                 push_event(&events, "up", status, serde_json::Value::Null);
             });
@@ -928,14 +990,32 @@ fn status_json(ctx: &ServeCtx) -> serde_json::Value {
             "state": status.state,
             "reason": status.reason,
             "epoch": status.epoch,
+            "opened_at": status.opened_at,
+            "lease_remaining_s": status.lease_remaining_s,
             "open_for_s": status.open_for_s,
             "max_open_s": status.max_open_s,
             "counts": status.counts,
         }))
     })()
-    .unwrap_or_else(|| json!({"state": "closed", "reason": "gate daemon not running"}));
+    .unwrap_or_else(|| {
+        json!({
+            "state": "closed",
+            "reason": "gate daemon not running",
+            "opened_at": 0,
+            "lease_remaining_s": 0,
+        })
+    });
+    let setup_completed = std::path::Path::new(&creance_vm::paths::join(
+        &vm::state_dir(&ctx.profile),
+        "fingerprint.txt",
+    ))
+    .exists();
+    let ready = environment_ready(&ctx.profile, &instance);
     let mut value = json!({
         "instance": instance,
+        "configured": cfg.is_ok(),
+        "setup_completed": setup_completed,
+        "environment_ready": ready,
         "sources": store.sources.len(),
         "nodes": store.count(),
         "selected": store.selected,
@@ -995,16 +1075,21 @@ fn reason(status: u16) -> &'static str {
 
 /// 安全响应头（STRICT-REVIEW §5.3 第三层）。CSP 只对 HTML 载荷下发；
 /// legacy 冻结 UI 依赖内联事件处理（在替换流程上——DESIGN-SPEC §2 的
-/// 反模式清单即其罪状），unsafe-inline 是显式过渡形态，React 工作台
-/// 接管后移除。frame-ancestors 'self'：工作台自身 iframe 内嵌 desktop.html
-/// 是同源框架，跨站框架嵌入（clickjacking）被拒绝。
-fn security_headers(content_type: &str) -> String {
+/// 反模式清单即其罪状），unsafe-inline 只保留给 legacy；next/desktop
+/// 已无内联脚本，直接走严格 script-src。frame-ancestors 'self'：工作台
+/// 自身 iframe 内嵌 desktop.html 是同源框架，跨站框架嵌入被拒绝。
+fn security_headers(content_type: &str, strict_scripts: bool) -> String {
     let mut out =
         String::from("X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n");
     if content_type.starts_with("text/html") {
-        out.push_str(
-            "Cache-Control: no-store\r\nContent-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'\r\n",
-        );
+        let script_src = if strict_scripts {
+            "script-src 'self'"
+        } else {
+            "script-src 'self' 'unsafe-inline'"
+        };
+        out.push_str(&format!(
+            "Cache-Control: no-store\r\nContent-Security-Policy: default-src 'self'; {script_src}; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'\r\n"
+        ));
     }
     out
 }
@@ -1043,6 +1128,7 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let ctx = ServeCtx {
             events: std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
+            up_in_flight: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             // A relative profile would resolve against the crate dir —
             // route handlers that touch the profile (gate close on
             // select) then litter the repo tree with t/proxy/.lock.
@@ -1063,6 +1149,42 @@ mod tests {
         let mut buf = String::new();
         let _ = c.read_to_string(&mut buf);
         buf
+    }
+
+    #[test]
+    fn first_run_routing_is_ready_based_and_init_is_idempotent() {
+        let profile = std::env::temp_dir().join(format!(
+            "creance-first-run-test-{}-{}",
+            std::process::id(),
+            creance_vm::token()[..8].to_owned()
+        ));
+        std::fs::create_dir_all(&profile).unwrap();
+        let config_path = creance_vm::paths::join(&profile.to_string_lossy(), "config.json");
+        std::fs::write(
+            &config_path,
+            serde_json::to_vec(&config::default_config()).unwrap(),
+        )
+        .unwrap();
+        let ctx = ServeCtx {
+            profile: profile.to_string_lossy().into_owned(),
+            config_path: config_path.clone(),
+            events: std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
+            up_in_flight: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            token: "test-mutation-token".into(),
+        };
+        assert_eq!(root_asset(&ctx), "next.html");
+        let (status, _, body) = route(&ctx, "POST", "/api/init", b"{}");
+        assert_eq!(status, 200);
+        assert!(String::from_utf8_lossy(&body).contains("already_exists"));
+        let state = vm::state_dir(&ctx.profile);
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(
+            creance_vm::paths::join(&state, "environment-ready"),
+            b"ok\n",
+        )
+        .unwrap();
+        assert_eq!(root_asset(&ctx), "index.html");
+        std::fs::remove_dir_all(&profile).unwrap();
     }
 
     #[test]
@@ -1293,6 +1415,22 @@ mod tests {
                 "missing security header {needle} in {r}"
             );
         }
+        // The scratch profile has no config, so / is the next first-run shell:
+        // strict script CSP. The frozen legacy surface remains the one documented
+        // transitional exception until React replaces it.
+        let csp = r.to_ascii_lowercase();
+        assert!(csp.contains("script-src 'self'"), "strict CSP missing: {r}");
+        assert!(
+            !csp.contains("script-src 'self' 'unsafe-inline'"),
+            "first-run must not allow inline scripts: {r}"
+        );
+        let legacy = roundtrip("GET /index.html HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+        assert!(
+            legacy
+                .to_ascii_lowercase()
+                .contains("script-src 'self' 'unsafe-inline'"),
+            "legacy transitional CSP missing: {legacy}"
+        );
         // JSON 载荷不纳 CSP，但 nosniff 与 referrer 必须在。
         let j = roundtrip("GET /api/status HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
         assert!(

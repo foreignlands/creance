@@ -7,14 +7,25 @@
 - **生产 `FirstRun` 采用现代化设计**：浮起右栏、药丸步骤 + 连线、底部操作条、
   `color-mix`/`@starting-style`/`text-wrap`；`tokens-modern` 并入 `tokens.css`
   成为单一 token 源；设计稿视觉回归 0 像素差异。
-- **`/api/status` 暴露 gate 状态**：`gate {state, reason, epoch, open_for_s,
-  max_open_s, counts}`，解除 stage-1 阻塞项（盾牌与安全步骤的数据来源）。
-- **CSP 收紧**：去掉 `script-src 'unsafe-inline'`（Vite 产物无内联脚本）。
-- **Datadog 遥测拦截落地**：`DOMAIN-SUFFIX,datadoghq.com|datadoghq.eu|ddog-gov.com
-  ,REJECT`，在 `MATCH` 之前，任何出口都 fail closed（BAN-DEFENSE 缺口 4）；
-  `THREAT-MODEL` 记录「用户群同构」残余风险。
+- **`/api/status` 暴露 gate 状态**：`gate {state, reason, epoch, opened_at,
+  lease_remaining_s, open_for_s, max_open_s, counts}`，解除 stage-1 阻塞项
+  （盾牌与安全步骤的数据来源；`opened_at/lease_remaining_s` 在 12-03 评审
+  回填后补齐）。
+- **CSP 收紧**：`next` 首启与 `desktop` 通道的 serve CSP 去掉
+  `script-src 'unsafe-inline'`（Vite 产物无内联脚本）；legacy 工作台仍保留
+  显式过渡例外，直到 React 替换完成。Tauri 配置同步收紧。
+- **Datadog 遥测拦截落地**：`DOMAIN-KEYWORD,datadoghq|ddog-gov,REJECT`
+  在 `MATCH` 之前，任何出口都 fail closed（BAN-DEFENSE 缺口 4）；
+  `THREAT-MODEL` 记录「用户群同构」残余风险；12-03 评审确认必须用
+  KEYWORD——Browser/RUM intake 形如 `browser-intake-us3-datadoghq.com`，
+  不是 `datadoghq.com` 的 DNS 子域，初版 suffix 规则会漏拦。
 - **托管 CI**：`.github/workflows/ci.yml` 在 macOS + Linux 上跑 `scripts/ci.sh`，
-  「跑过 CI」不再依赖记忆。
+  「跑过 CI」不再依赖记忆。12-03 评审修正 macOS runner 为 `macos-15`
+  （`macos-14` 已于 2026-11-02 退役，首个 macOS job 实际未运行）。
+- **首启续跑回填**：serve 侧 `init` 幂等；`/api/up` 运行在途去重；首次启动
+  轮询从 4 分钟扩到 20 分钟并给出显式超时；首次完整 `up` 写入
+  `environment-ready`，向导在就绪前可重入，不再因 config 已创建而丢回
+  legacy 工作台。
 
 ### 前端管线落地（ADR-2026-11-29，阶段 0）
 

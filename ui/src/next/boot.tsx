@@ -14,14 +14,14 @@ async function boot() {
     const status = await fetch('/api/status')
       .then((r) => r.json())
       .catch(() => ({}));
-    const configured = Boolean(status.applied || status.sources > 0 || status.timezone);
-    if (configured) {
-      // The legacy workbench still owns the configured experience; the next
-      // shell only owns first-run until the D3 direction is approved (D4).
+    const ready = Boolean(status.environment_ready);
+    if (ready) {
+      // The legacy workbench owns the post-onboarding experience; first-run
+      // stays reachable until the environment has completed one full up.
       window.location.replace('/');
       return;
     }
-    root.render(<FirstRun />);
+    root.render(<FirstRun initialStep={status.setup_completed ? 'up' : 'welcome'} />);
   } catch (e) {
     root.render(<div style={{ padding: 40, color: '#ff5d5d' }}>boot failed: {String(e)}</div>);
   }

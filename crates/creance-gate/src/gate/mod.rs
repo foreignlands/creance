@@ -95,6 +95,15 @@ pub struct GateStatus {
     /// Identifies the open check window; a grant must carry it back.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub check_id: String,
+    /// Unix epoch seconds when the current check/open window started;
+    /// 0 when the gate is closed. This is display/diagnostic metadata, not
+    /// an authorization input.
+    #[serde(default)]
+    pub opened_at: u64,
+    /// Seconds left on the current renewable check/open lease; 0 when closed
+    /// or expired. Renewal resets this clock only after evidence passes.
+    #[serde(default)]
+    pub lease_remaining_s: u64,
     /// Seconds since the current one-shot authorization; the hard-cap clock.
     #[serde(default)]
     pub open_for_s: u64,
@@ -177,6 +186,22 @@ struct GateInner {
 
 impl GateInner {
     fn status(&self, run_id: &str) -> GateStatus {
+        let (opened_at, lease_remaining_s) = if let Some(opened) = self.opened_at {
+            let elapsed = opened.elapsed();
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            (
+                now.saturating_sub(elapsed.as_secs()),
+                self.lease
+                    .checked_sub(elapsed)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0),
+            )
+        } else {
+            (0, 0)
+        };
         GateStatus {
             state: self.state.clone(),
             reason: self.reason.clone(),
@@ -184,6 +209,8 @@ impl GateInner {
             policy: POLICY.to_owned(),
             epoch: self.epoch,
             check_id: self.check_id.clone(),
+            opened_at,
+            lease_remaining_s,
             open_for_s: self
                 .authorized_at
                 .map(|t| t.elapsed().as_secs())

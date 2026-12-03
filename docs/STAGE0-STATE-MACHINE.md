@@ -38,7 +38,7 @@
 
 | 指示 | 后端依据 | 现状 |
 |---|---|---|
-| 闸状态（允许联网/断开/开闸中） | gate daemon 控制 socket 的 status 动作（控制桥已暴露 status）；lease 剩余在 daemon 内存 | **需新增**：`/api/status` 轮询控制桥并暴露 `gate: {state, lease_remaining_s, opened_at}` |
+| 闸状态（允许联网/断开/开闸中） | gate daemon 控制 socket 的 status 动作（控制桥已暴露 status）；lease 剩余在 daemon 内存 | ✅ `/api/status` 已暴露 `gate: {state, lease_remaining_s, opened_at}`（另带 reason/epoch/open_for_s/max_open_s/counts） |
 | 出口 IP/国别 | 最近一次 `observe_full` 证据 | **需新增**：证据持久化（现在观测完即弃）+ `exit: {ip, country, observed_at}` 字段 |
 | 出口是否漂移 | 证据与 exit-bind 锚定的比较 | **需新增**：`exit_bind` 状态暴露（`exit_policy` 已在 config，锚定比较逻辑已存在） |
 | VM 运行态 | `limactl list` / qemu 进程 | **需新增**：`vm_state` 字段（`running_instance` 帮助函数已存在，未暴露） |
