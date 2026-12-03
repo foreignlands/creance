@@ -21,7 +21,7 @@ pub fn state_dir(profile: &str) -> String {
 /// request is in flight. It is intentionally a small stable key, not a log.
 pub fn write_setup_progress(profile: &str, phase: &str) {
     let state = state_dir(profile);
-    let _ = std::fs::create_dir_all(&state);
+    let _ = crate::private::ensure_private_dir(&state);
     let path = paths::join(&state, "setup-progress");
     let _ = crate::write_private_atomic(&path, phase.as_bytes());
 }
