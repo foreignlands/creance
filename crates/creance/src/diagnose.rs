@@ -65,7 +65,11 @@ pub fn diagnose(profile: &str, config_path: &str) -> Vec<Check> {
             } else {
                 Status::Fail
             },
-            name: tool,
+            name: if tool == creance_vm::qemu::runner::qemu_binary() {
+                "qemu"
+            } else {
+                tool
+            },
             detail: if which(tool).is_some() {
                 format!("{tool} available")
             } else {
