@@ -122,7 +122,7 @@ export function FirstRun({ initialStep = 'welcome' }: { initialStep?: Step }) {
         }
       }
       if (!completed) {
-        throw new Error('启动等待超过 20 分钟仍未完成；请查看事件日志后重试，不要重复点击启动。');
+        throw new Error('启动等待超过 20 分钟仍未完成；请先查看事件日志。若启动线程仍在运行，重新点击只会恢复等待，不会重复启动。');
       }
     } catch (e) {
       setError(String(e));
@@ -133,6 +133,7 @@ export function FirstRun({ initialStep = 'welcome' }: { initialStep?: Step }) {
 
   const idx = STEP_INDEX[step];
   const meta = STEP_META[step];
+  const hasBlockingCheck = checks.some((c) => c.status === 'fail');
 
   return (
     <div className="fr">
@@ -171,8 +172,8 @@ export function FirstRun({ initialStep = 'welcome' }: { initialStep?: Step }) {
                       <span className="fr__check-detail">检查完成，继续即可</span>
                     </div>
                   )}
-                  {checks.map((c) => (
-                    <div className="fr__check" key={c.name}>
+                  {checks.map((c, i) => (
+                    <div className="fr__check" key={`${c.name}-${i}`}>
                       <span className={`fr__dot ${c.status === 'ok' ? '' : `fr__dot--${c.status}`}`} />
                       <span className="fr__check-name">{c.name}</span>
                       <span className="fr__check-detail">{c.detail}</span>
@@ -219,7 +220,14 @@ export function FirstRun({ initialStep = 'welcome' }: { initialStep?: Step }) {
               <button className="fr__btn fr__btn--primary" disabled={busy} onClick={start}>开始设置</button>
             )}
             {step === 'doctor' && (
-              <button className="fr__btn fr__btn--primary" disabled={busy} onClick={() => setStep('setup')}>继续</button>
+              <button
+                className="fr__btn fr__btn--primary"
+                disabled={busy || hasBlockingCheck}
+                title={hasBlockingCheck ? '先修复检查失败的项目' : undefined}
+                onClick={() => setStep('setup')}
+              >
+                继续
+              </button>
             )}
             {step === 'setup' && (
               <button className="fr__btn fr__btn--primary" disabled={busy} onClick={setup}>创建</button>
