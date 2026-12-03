@@ -22,7 +22,10 @@ async function boot() {
       window.location.replace('/');
       return;
     }
-    root.render(<FirstRun initialStep={status.setup_completed ? 'up' : 'welcome'} />);
+    const resumeStep = status.setup_completed
+      ? (status.selected ? 'up' : 'proxy')
+      : (status.selected ? 'setup' : 'welcome');
+    root.render(<FirstRun initialStep={resumeStep} />);
   } catch (e) {
     root.render(<div style={{ padding: 40, color: '#ff5d5d' }}>boot failed: {String(e)}</div>);
   }

@@ -1,22 +1,24 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Boxes, Check, ExternalLink, ShieldCheck } from '../ui/icons';
-import type { AcceptedResponse, DoctorCheck, EventsResponse } from '../api/types.gen';
+import type { AcceptedResponse, DoctorCheck, EventsResponse, ImportedResponse, NodeInfo, ScanLocalResponse, StatusResponse } from '../api/types.gen';
 
 type CheckResult = DoctorCheck;
-export type Step = 'welcome' | 'doctor' | 'setup' | 'up' | 'done';
+export type Step = 'welcome' | 'doctor' | 'setup' | 'proxy' | 'up' | 'done';
 
 const STEPS = [
   { title: '检查与准备', desc: '确认这台电脑能把环境跑起来。' },
+  { title: '接入代理', desc: '导入订阅并选择一个出口节点。' },
   { title: '创建环境', desc: '分配内存和 CPU，下载镜像并建盘。' },
   { title: '启动', desc: '首次启动、自检，然后进入工作台。' },
 ];
 
-const STEP_INDEX: Record<Step, number> = { welcome: 1, doctor: 1, setup: 2, up: 3, done: 3 };
+const STEP_INDEX: Record<Step, number> = { welcome: 1, doctor: 1, proxy: 2, setup: 3, up: 4, done: 4 };
 
 const STEP_META: Record<Step, { title: string; desc: string }> = {
   welcome: { title: '先确认这台电脑能跑起来', desc: '检查通过后创建环境；不通过的项目会给出修复动作。不会建议你关闭任何系统安全设置。' },
   doctor: { title: '前置检查', desc: '逐项确认运行条件；不通过的项目会给出修复动作。' },
   setup: { title: '创建环境', desc: '给这台机器分配内存和 CPU；创建后可以在设置里调整。' },
+  proxy: { title: '接入代理节点', desc: '粘贴订阅链接即可导入；首次配置还没有代理时，可以勾选通过主机网络下载订阅文本。' },
   up: { title: '启动环境', desc: '首次启动会下载镜像并初始化，可能需要 10–20 分钟。' },
   done: { title: '环境已就绪', desc: '进入工作台，选择项目，写下第一件事。' },
 };
@@ -64,6 +66,15 @@ export function FirstRun({ initialStep = 'welcome' }: { initialStep?: Step }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [feed, setFeed] = useState<Array<{ action: string; ok: boolean; at: number }>>([]);
+  const [nodes, setNodes] = useState<NodeInfo[]>([]);
+  const [selectedNode, setSelectedNode] = useState('');
+  const [subName, setSubName] = useState('我的订阅');
+  const [subUrl, setSubUrl] = useState('');
+  const [hostDownload, setHostDownload] = useState(true);
+  const [pasteName, setPasteName] = useState('粘贴配置');
+  const [pasteContent, setPasteContent] = useState('');
+  const [localConfigs, setLocalConfigs] = useState<ScanLocalResponse['found']>([]);
+  const [proxyNotice, setProxyNotice] = useState('');
 
   async function start() {
     setBusy(true);
@@ -92,6 +103,128 @@ export function FirstRun({ initialStep = 'welcome' }: { initialStep?: Step }) {
     try {
       await post('/api/setup', { memory, cpus });
       setStep('up');
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  useEffect(() => {
+    if (step !== 'proxy') return;
+    void refreshProxy();
+  }, [step]);
+
+  async function refreshProxy() {
+    try {
+      const [nodeList, status] = await Promise.all([
+        fetch('/api/nodes').then((r) => r.json()).catch(() => []) as Promise<NodeInfo[]>,
+        fetch('/api/status').then((r) => r.json()).catch(() => ({})) as Promise<Partial<StatusResponse>>,
+      ]);
+      setNodes(Array.isArray(nodeList) ? nodeList : []);
+      setSelectedNode((current) => current || status.selected || '');
+    } catch {
+      setNodes([]);
+    }
+  }
+
+  function importError(e: unknown, hostDownloadMode = false): string {
+    let msg = e instanceof Error ? e.message : String(e);
+    if (/代理|proxy|SOCKS|connect|timeout|timed out/i.test(msg)) {
+      msg += hostDownloadMode
+        ? '\n→ 主机网络也没有拿到订阅；检查链接是否过期，或改用粘贴/本机配置导入。'
+        : '\n→ 首次配置还没有可用代理；勾选「通过主机网络下载」只下载订阅文本，不会把流量改为直连。';
+    }
+    return msg;
+  }
+
+  async function importSubscription() {
+    if (!subName.trim() || !subUrl.trim()) {
+      setError('订阅名称和链接都不能为空');
+      return;
+    }
+    setBusy(true);
+    setError('');
+    setProxyNotice('');
+    try {
+      const r = await post<ImportedResponse>('/api/proxy/import', {
+        name: subName.trim(),
+        url: subUrl.trim(),
+        host_download: hostDownload,
+      });
+      setSubUrl('');
+      setProxyNotice(`导入成功，共 ${r.nodes} 个节点；请在下方选择一个出口。`);
+      await refreshProxy();
+    } catch (e) {
+      setError(importError(e, hostDownload));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function importPaste() {
+    if (!pasteName.trim() || !pasteContent.trim()) {
+      setError('配置名称和内容都不能为空');
+      return;
+    }
+    setBusy(true);
+    setError('');
+    setProxyNotice('');
+    try {
+      const r = await post<ImportedResponse>('/api/proxy/import-paste', {
+        name: pasteName.trim(),
+        content: pasteContent,
+      });
+      setPasteContent('');
+      setProxyNotice(`导入成功，共 ${r.nodes} 个节点；请在下方选择一个出口。`);
+      await refreshProxy();
+    } catch (e) {
+      setError(`${e instanceof Error ? e.message : String(e)}\n→ 支持 Clash YAML 或每行一条分享链接。`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function scanLocal() {
+    setBusy(true);
+    setError('');
+    try {
+      const r = (await fetch('/api/proxy/scan-local').then((res) => res.json())) as ScanLocalResponse;
+      setLocalConfigs(r.found ?? []);
+      if ((r.found ?? []).length === 0) setProxyNotice('没有发现 Clash Verge / Clash 的本机配置。');
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function importLocal(path: string) {
+    setBusy(true);
+    setError('');
+    setProxyNotice('');
+    try {
+      const name = path.split('/').pop()?.replace(/\.(yaml|yml|txt)$/i, '') || '本机配置';
+      const r = await post<ImportedResponse>('/api/proxy/import-local', { path, name });
+      setProxyNotice(`已从本机配置导入，共 ${r.nodes} 个节点；请在下方选择一个出口。`);
+      await refreshProxy();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function chooseNodeAndContinue() {
+    if (!selectedNode) {
+      setError('请先点击选择一个出口节点');
+      return;
+    }
+    setBusy(true);
+    setError('');
+    try {
+      await post('/api/proxy/select', { node: selectedNode });
+      setStep('setup');
     } catch (e) {
       setError(String(e));
     } finally {
@@ -165,7 +298,7 @@ export function FirstRun({ initialStep = 'welcome' }: { initialStep?: Step }) {
       <div className="fr__right">
         <div className="fr__scroll">
           <div className="fr__col">
-            <span className="fr__eyebrow">第 {idx} 步，共 3 步</span>
+            <span className="fr__eyebrow">第 {idx} 步，共 4 步</span>
             <h1 className="fr__title">{meta.title}</h1>
             <p className="fr__desc">{meta.desc}</p>
             <div className="fr__body">
@@ -201,6 +334,97 @@ export function FirstRun({ initialStep = 'welcome' }: { initialStep?: Step }) {
                   </label>
                 </div>
               )}
+              {step === 'proxy' && (
+                <>
+                  <section className="fr__panel">
+                    <div className="fr__paneltitle">订阅链接</div>
+                    <label className="fr__field">
+                      订阅链接
+                      <input
+                        className="fr__input"
+                        type="url"
+                        placeholder="https://…"
+                        value={subUrl}
+                        onChange={(e) => setSubUrl(e.target.value)}
+                      />
+                    </label>
+                    <div className="fr__row fr__row--align">
+                      <label className="fr__field fr__field--compact">
+                        名称
+                        <input className="fr__input" value={subName} onChange={(e) => setSubName(e.target.value)} />
+                      </label>
+                      <button className="fr__btn fr__btn--primary" type="button" disabled={busy || !subUrl.trim()} onClick={importSubscription}>导入订阅</button>
+                    </div>
+                    <label className="fr__checkline">
+                      <input type="checkbox" checked={hostDownload} onChange={(e) => setHostDownload(e.target.checked)} />
+                      <span>通过主机网络下载订阅文本（只用于首次拿到订阅，不改变之后流量的出口规则）</span>
+                    </label>
+                  </section>
+
+                  <details className="fr__more">
+                    <summary>其他导入方式：粘贴配置或迁移本机 Clash</summary>
+                    <section className="fr__panel">
+                    <div className="fr__paneltitle">粘贴配置</div>
+                    <label className="fr__field">
+                      Clash YAML 或分享链接
+                      <textarea
+                        className="fr__textarea"
+                        rows={4}
+                        placeholder="proxies: … 或 ss:// / vmess:// / vless:// 每行一条"
+                        value={pasteContent}
+                        onChange={(e) => setPasteContent(e.target.value)}
+                      />
+                    </label>
+                    <div className="fr__row fr__row--align">
+                      <label className="fr__field fr__field--compact">
+                        名称
+                        <input className="fr__input" value={pasteName} onChange={(e) => setPasteName(e.target.value)} />
+                      </label>
+                      <button className="fr__btn" type="button" disabled={busy || !pasteContent.trim()} onClick={importPaste}>导入粘贴内容</button>
+                    </div>
+                  </section>
+
+                  <section className="fr__panel">
+                    <div className="fr__paneltitle">从本机 Clash / Clash Verge 迁移</div>
+                    <button className="fr__btn" type="button" disabled={busy} onClick={scanLocal}>扫描本机配置</button>
+                    {localConfigs.length > 0 && (
+                      <div className="fr__files">
+                        {localConfigs.map((f) => (
+                          <button className="fr__file" type="button" key={f.path} disabled={busy} onClick={() => importLocal(f.path)}>
+                            <span className="fr__filepath">{f.path}</span>
+                            <span className="fr__filesize">{Math.max(1, Math.round(f.size / 1024))} KB</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    </section>
+                  </details>
+
+                  {proxyNotice && <p className="fr__notice">{proxyNotice}</p>}
+                  <section className="fr__panel">
+                    <div className="fr__paneltitle">选择出口节点</div>
+                    {nodes.length === 0 ? (
+                      <p className="fr__hint">还没有节点。导入订阅、粘贴配置，或从本机 Clash 配置迁移。</p>
+                    ) : (
+                      <div className="fr__nodes" role="radiogroup" aria-label="出口节点">
+                        {nodes.map((n) => (
+                          <button
+                            type="button"
+                            key={n.id}
+                            className={`fr__node ${selectedNode === n.id ? 'fr__node--selected' : ''}`}
+                            role="radio"
+                            aria-checked={selectedNode === n.id}
+                            onClick={() => setSelectedNode(n.id)}
+                          >
+                            <span className="fr__nodename">{n.name}</span>
+                            <span className="fr__nodemeta">{n.type} · {n.source}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </section>
+                </>
+              )}
               {step === 'up' && (
                 <div className="fr__feed" aria-live="polite">
                   {feed.length === 0 && <div className="fr__feedrow"><span className="fr__dot" /><span className="fr__feedaction">等待启动…</span></div>}
@@ -232,13 +456,19 @@ export function FirstRun({ initialStep = 'welcome' }: { initialStep?: Step }) {
                 className="fr__btn fr__btn--primary"
                 disabled={busy || hasBlockingCheck}
                 title={hasBlockingCheck ? '先修复检查失败的项目' : undefined}
-                onClick={() => setStep('setup')}
+                onClick={() => setStep('proxy')}
               >
                 继续
               </button>
             )}
             {step === 'setup' && (
               <button className="fr__btn fr__btn--primary" disabled={busy} onClick={setup}>创建</button>
+            )}
+            {step === 'proxy' && (
+              <>
+                <button className="fr__btn" disabled={busy} onClick={() => setStep('setup')}>稍后配置</button>
+                <button className="fr__btn fr__btn--primary" disabled={busy || !selectedNode} onClick={chooseNodeAndContinue}>选择并继续</button>
+              </>
             )}
             {step === 'up' && (
               <button className="fr__btn fr__btn--primary" disabled={busy} onClick={up}>启动</button>
