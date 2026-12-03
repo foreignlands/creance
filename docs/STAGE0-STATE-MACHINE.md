@@ -25,9 +25,9 @@
 | 状态 | 进入条件 | 数据来源（现有/需新增） |
 |---|---|---|
 | 未配置 | `config.json` 不存在或无可达节点 | 现有：`config::load` 错误 + store.nodes==0（`/api/status` 已暴露 nodes/sources） |
-| 前置检查 | 向导第 1 屏 | 需新增：`doctor` 结果的结构化暴露（现为 CLI 文本） |
+| 前置检查 | 向导第 1 屏 | ✅ `/api/doctor` 已暴露结构化 `{status,name,detail}[]`；创建前阻塞 fail 项 |
 | 创建中 | setup 进行中 | 需新增：provision 阶段进度（现有 provision 日志行 + done 标记可派生阶段） |
-| 已停止 | 实例存在但未运行 | 现有：`limactl list` 可读；`/api/status` **未暴露**——需新增 `vm_state` 字段 |
+| 已停止 | 实例存在但未运行 | 部分现有：`/api/status.vm_running` 布尔；完整 `vm_state` 枚举仍需新增 |
 | 启动中 | up 进行中 | 需新增：长操作事件流状态 |
 | 联网验证中 | 核心启动→出口观测→开闸的序列 | 现有：`core_running`（已有）；需新增：开闸状态 |
 | 🟢 就绪 | 环境运行 + 闸开 + 出口证据在有效期 + 安全检查通过 | 见下方字段表 |
@@ -41,7 +41,7 @@
 | 闸状态（允许联网/断开/开闸中） | gate daemon 控制 socket 的 status 动作（控制桥已暴露 status）；lease 剩余在 daemon 内存 | ✅ `/api/status` 已暴露 `gate: {state, lease_remaining_s, opened_at}`（另带 reason/epoch/open_for_s/max_open_s/counts） |
 | 出口 IP/国别 | 最近一次 `observe_full` 证据 | **需新增**：证据持久化（现在观测完即弃）+ `exit: {ip, country, observed_at}` 字段 |
 | 出口是否漂移 | 证据与 exit-bind 锚定的比较 | **需新增**：`exit_bind` 状态暴露（`exit_policy` 已在 config，锚定比较逻辑已存在） |
-| VM 运行态 | `limactl list` / qemu 进程 | **需新增**：`vm_state` 字段（`running_instance` 帮助函数已存在，未暴露） |
+| VM 运行态 | `limactl list` / qemu 进程 | 部分现有：`/api/status.vm_running` 布尔；完整 `vm_state` 字段仍需新增 |
 | 核心运行态 | `service::running` | ✅ 现有：`core_running` |
 | 节点已选/已应用 | store + applied | ✅ 现有：`selected/applied/route` |
 | 安全检查 | 最近一次 escape-test 结果与时间 | **需新增**：结果持久化 + `security: {passed, total, ran_at, items[]}` |
