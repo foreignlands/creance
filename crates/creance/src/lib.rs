@@ -2,6 +2,7 @@
 //! diagnostics over the layer crates.
 
 pub mod agents;
+pub mod api;
 pub mod apply;
 pub mod approve;
 pub mod cmds;

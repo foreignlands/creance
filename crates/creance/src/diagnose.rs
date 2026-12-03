@@ -57,13 +57,16 @@ pub fn diagnose(profile: &str, config_path: &str) -> Vec<Check> {
         creance_vm::qemu::runner::qemu_binary(),
         "qemu-img",
         "ssh-keygen",
+        "ssh",
         "pgrep",
+        "curl",
     ] {
         let package = match tool {
             "qemu-system-x86_64" => "qemu-system-x86",
             "qemu-img" => "qemu-utils",
-            "ssh-keygen" => "openssh-client",
+            "ssh-keygen" | "ssh" => "openssh-client",
             "pgrep" => "procps",
+            "curl" => "curl",
             _ => tool,
         };
         out.push(Check {
@@ -80,7 +83,9 @@ pub fn diagnose(profile: &str, config_path: &str) -> Vec<Check> {
             detail: if which(tool).is_some() {
                 format!("{tool} available")
             } else {
-                format!("not installed; `sudo apt install {package}` provides {tool}")
+                format!(
+                    "not installed; on Ubuntu 24.04, `sudo apt install {package}` provides {tool}"
+                )
             },
         });
     }
@@ -300,6 +305,10 @@ mod tests {
             "qemu",
             #[cfg(not(target_os = "macos"))]
             "kvm",
+            #[cfg(not(target_os = "macos"))]
+            "ssh",
+            #[cfg(not(target_os = "macos"))]
+            "curl",
             "mihomo core",
             "config",
             "disk",

@@ -225,13 +225,28 @@ pub fn cmd_setup(memory: u32, cpus: u32) -> i32 {
     // create refuses to touch a live directory, and every "re-run setup"
     // guidance (drift, promise changes) depends on this path existing.
     // The VM disk goes; the host workspace does not.
-    if Path::new(&creance_vm::vm::instance_marker(&profile, &instance)).exists() {
+    let had_instance = Path::new(&creance_vm::vm::instance_marker(&profile, &instance)).exists();
+    if had_instance {
         println!("rebuilding existing instance {instance} (VM disk replaced; workspace untouched)");
         let code = creance_vm::vm::delete(&profile, &instance);
         if code != 0 {
             return fail(format!(
                 "cannot remove the existing instance {instance}; run `creance stop` first"
             ));
+        }
+    }
+    // A setup is a new disk and a new fingerprint promise. Invalidate the
+    // completed-up marker before building it: if creation dies halfway, the
+    // old marker must not keep routing the user into the legacy workbench.
+    if had_instance || !Path::new(&creance_vm::vm::instance_marker(&profile, &instance)).exists() {
+        let state = creance_vm::vm::state_dir(&profile);
+        for stale in ["environment-ready", "fingerprint.txt"] {
+            let path = creance_vm::paths::join(&state, stale);
+            match std::fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return fail(format!("cannot invalidate {stale}: {e}")),
+            }
         }
     }
     let code = creance_vm::vm::setup_instance(&profile, &instance, &options);

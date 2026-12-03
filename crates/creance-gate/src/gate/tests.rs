@@ -831,9 +831,12 @@ fn passing_sample_renews_open_lease() {
     );
     std::thread::sleep(Duration::from_millis(600));
     inject_sample(&handle, us_sample());
-    std::thread::sleep(Duration::from_millis(400));
+    // Leave one full watchdog tick between injections; writing the second
+    // sample into the slot at the same tick that consumes the first is a
+    // race, not evidence.
+    std::thread::sleep(Duration::from_millis(600));
     inject_sample(&handle, us_sample());
-    std::thread::sleep(Duration::from_millis(1200));
+    std::thread::sleep(Duration::from_millis(1000));
     {
         let inner = lock_or_recover(&handle.gate.inner);
         assert_eq!(
@@ -842,8 +845,8 @@ fn passing_sample_renews_open_lease() {
             "passing sample must renew the lease"
         );
         assert!(
-            inner.opened_at.unwrap().elapsed() < Duration::from_millis(2500),
-            "opened_at must be reset by the second passing sample"
+            inner.lease_started_at.unwrap().elapsed() < Duration::from_millis(2500),
+            "lease_started_at must be reset by the second passing sample"
         );
     }
     // Renewal is continuous, not one-shot: a second sample keeps it alive
@@ -886,7 +889,7 @@ fn open_lease_survives_101_seconds() {
                 inner.state.clone(),
                 inner.reason.clone(),
                 inner.epoch,
-                inner.opened_at.map(|t| t.elapsed()),
+                inner.lease_started_at.map(|t| t.elapsed()),
             )
         };
         let (streak, ticks, ev_epoch) = {
@@ -894,7 +897,7 @@ fn open_lease_survives_101_seconds() {
             (ev.streak, ev.ticks, ev.epoch)
         };
         println!(
-            "t={:?} state={:?} reason={:?} streak={} ticks={} ev_epoch={} inner_epoch={} opened={:?}",
+            "t={:?} state={:?} reason={:?} streak={} ticks={} ev_epoch={} inner_epoch={} lease_started={:?}",
             start.elapsed(),
             state,
             reason,
@@ -1695,6 +1698,7 @@ fn status_exposes_wall_open_time_and_lease_remaining() {
         reason: String::new(),
         epoch: 0,
         opened_at: Some(Instant::now() - Duration::from_secs(5)),
+        lease_started_at: Some(Instant::now() - Duration::from_secs(5)),
         lease: Duration::from_secs(60),
         authorized_at: Some(Instant::now()),
         report: None,
@@ -1712,6 +1716,11 @@ fn status_exposes_wall_open_time_and_lease_remaining() {
         (50..=60).contains(&status.lease_remaining_s),
         "lease remaining must count down: {status:?}"
     );
+    inner.lease = Duration::from_secs(3600);
+    inner.lease_started_at = Some(Instant::now());
+    inner.authorized_at = Some(Instant::now() - (OPEN_MAX - Duration::from_secs(10)));
+    let capped = inner.status("run").lease_remaining_s;
+    assert!(capped <= 10, "hard authorization cap must win: {capped}");
     inner.close("test");
     let closed = inner.status("run");
     assert_eq!(closed.opened_at, 0);

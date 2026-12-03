@@ -40,6 +40,10 @@ if [ ! -d ui/node_modules ]; then
     echo "ui gates: ui/node_modules missing — run (cd ui && npm ci) first" >&2
     exit 1
 fi
+# API wire freshness gate: ui/src/api/types.gen.ts must be the exact
+# ts-rs rendering of crates/creance/src/api.rs before the frontend typecheck
+# is allowed to consume it.
+cargo test --locked -p creance api::tests::typescript_types_are_fresh
 (cd ui && npm run typecheck && npx vitest run)
 sh scripts/check-ui-dist.sh
 echo "== semver =="

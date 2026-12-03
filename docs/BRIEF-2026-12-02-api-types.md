@@ -59,3 +59,25 @@
   （截图或 curl 原文 + 退出码）；`/api/status` 出现 `gate` 字段且值随
   开闸/关闸变化。
 - 交接按 PRODUCT-PROMPT §8.0 + §8.2；夜审入口 `docs/REVIEW-PROMPTS-0.10.md` 甲。
+
+
+## 实施记录（2026-12-03）
+
+已落地主线：
+
+- `crates/creance/src/api.rs` 定义 serve 端点请求/响应类型；`serve.rs` 的主要
+  JSON 端点改为类型构造/类型反序列化，保留线上字段形状。
+- 选型为 `ts-rs 12.0.1`：Rust 依赖、无 JS 运行时依赖；`serde_json::Value`
+  在事件错误字段中显式映射为 `unknown`，不引入额外类型谎言。
+- `ui/src/api/types.gen.ts` 由 `api::tests::typescript_types_are_fresh`
+  生成；CI 的 UI gates 先跑该测试，再跑 TypeScript typecheck。相比
+  “重新生成再 git diff”，内存内逐字节比较更直接，也不会被构建顺序污染。
+- `/api/status` 除 gate 字段外补 `onboarding_complete/up_in_flight`；`/api/up`
+  与 `/api/events` 以 `run_id` 关联异步启动结果。
+
+仍需后续完成：
+
+- T4 的统一 `ui/src/api/client.ts` 尚未抽取；当前 `FirstRun/boot/statusStore`
+  已直接消费生成类型。
+- 少数命令式端点仍经 `cmd_action/cli_json` 薄封装；响应形状已类型化，但
+  `/api/check` 等富结果尚无独立结构。

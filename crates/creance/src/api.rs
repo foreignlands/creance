@@ -1,0 +1,372 @@
+//! Typed serve API contracts. The JSON field names here are the wire format;
+//! `types.gen.ts` is generated from these structures and must never be edited
+//! by hand.
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use ts_rs::TS;
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct ErrorResponse {
+    pub error: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct OkResponse {
+    pub ok: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct InitResponse {
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub already_exists: Option<bool>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct SetupRequest {
+    pub memory: u32,
+    pub cpus: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct AcceptedResponse {
+    pub accepted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub already_running: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub run_id: Option<u64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct Event {
+    pub at: u64,
+    pub action: String,
+    pub ok: bool,
+    #[ts(type = "unknown")]
+    pub error: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub run_id: Option<u64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct EventsResponse {
+    pub events: Vec<Event>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+pub enum ApiGateState {
+    Closed,
+    Checking,
+    Open,
+}
+
+impl From<creance_gate::gate::GateState> for ApiGateState {
+    fn from(value: creance_gate::gate::GateState) -> Self {
+        match value {
+            creance_gate::gate::GateState::Closed => Self::Closed,
+            creance_gate::gate::GateState::Checking => Self::Checking,
+            creance_gate::gate::GateState::Open => Self::Open,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct GateStatusResponse {
+    pub state: ApiGateState,
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub epoch: Option<u64>,
+    pub opened_at: u64,
+    pub lease_remaining_s: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub open_for_s: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub max_open_s: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub counts: Option<BTreeMap<String, u64>>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct StatusResponse {
+    pub instance: String,
+    pub configured: bool,
+    pub setup_completed: bool,
+    pub environment_ready: bool,
+    /// True only when a loadable config and the completed-up marker agree;
+    /// the first-run router and the frontend must share this single fact.
+    pub onboarding_complete: bool,
+    pub up_in_flight: bool,
+    pub sources: usize,
+    pub nodes: usize,
+    pub selected: String,
+    pub core_running: bool,
+    pub applied: bool,
+    pub vm_running: bool,
+    pub gate: GateStatusResponse,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub timezone: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub locale: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub route: Option<Vec<String>>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct NodeInfo {
+    pub id: String,
+    pub name: String,
+    #[serde(rename = "type")]
+    pub node_type: String,
+    pub source: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct ImportRequest {
+    pub name: String,
+    pub url: String,
+    #[serde(default)]
+    pub host_download: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct ImportPasteRequest {
+    pub name: String,
+    pub content: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct ImportLocalRequest {
+    pub path: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct ImportedResponse {
+    pub ok: bool,
+    pub nodes: usize,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct LocalConfig {
+    pub path: String,
+    pub size: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct ScanLocalResponse {
+    pub found: Vec<LocalConfig>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct SelectRequest {
+    pub node: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct ExitBindResponse {
+    pub ip: String,
+    pub country: String,
+    pub bound: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct DesktopOpenResponse {
+    pub ok: bool,
+    pub port: u16,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct DesktopStatusResponse {
+    pub open: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct AgentInfo {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub installable: bool,
+    pub note: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct AgentIdRequest {
+    pub id: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct AgentDetectResponse {
+    pub installed: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+pub enum DoctorStatus {
+    Ok,
+    Warn,
+    Fail,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct DoctorCheck {
+    pub status: DoctorStatus,
+    pub name: String,
+    pub detail: String,
+}
+
+pub fn error_json(error: impl Into<String>) -> serde_json::Value {
+    serde_json::to_value(ErrorResponse {
+        error: error.into(),
+    })
+    .expect("ErrorResponse serialization cannot fail")
+}
+
+pub fn json<T: Serialize>(value: &T) -> serde_json::Value {
+    serde_json::to_value(value).expect("API response serialization cannot fail")
+}
+
+fn decl<T: TS>(out: &mut String, cfg: &ts_rs::Config) {
+    out.push_str("export ");
+    out.push_str(&T::decl(cfg));
+    out.push_str("\n\n");
+}
+
+pub fn typescript_declarations() -> String {
+    let cfg = ts_rs::Config::new().with_large_int("number");
+    let mut out =
+        "// 生成文件，勿手改。由 crates/creance/src/api.rs 经 ts-rs 生成。\n\n".to_owned();
+    decl::<ErrorResponse>(&mut out, &cfg);
+    decl::<OkResponse>(&mut out, &cfg);
+    decl::<InitResponse>(&mut out, &cfg);
+    decl::<SetupRequest>(&mut out, &cfg);
+    decl::<AcceptedResponse>(&mut out, &cfg);
+    decl::<Event>(&mut out, &cfg);
+    decl::<EventsResponse>(&mut out, &cfg);
+    decl::<ApiGateState>(&mut out, &cfg);
+    decl::<GateStatusResponse>(&mut out, &cfg);
+    decl::<StatusResponse>(&mut out, &cfg);
+    decl::<NodeInfo>(&mut out, &cfg);
+    decl::<ImportRequest>(&mut out, &cfg);
+    decl::<ImportPasteRequest>(&mut out, &cfg);
+    decl::<ImportLocalRequest>(&mut out, &cfg);
+    decl::<ImportedResponse>(&mut out, &cfg);
+    decl::<LocalConfig>(&mut out, &cfg);
+    decl::<ScanLocalResponse>(&mut out, &cfg);
+    decl::<SelectRequest>(&mut out, &cfg);
+    decl::<ExitBindResponse>(&mut out, &cfg);
+    decl::<DesktopOpenResponse>(&mut out, &cfg);
+    decl::<DesktopStatusResponse>(&mut out, &cfg);
+    decl::<AgentInfo>(&mut out, &cfg);
+    decl::<AgentIdRequest>(&mut out, &cfg);
+    decl::<AgentDetectResponse>(&mut out, &cfg);
+    decl::<DoctorStatus>(&mut out, &cfg);
+    decl::<DoctorCheck>(&mut out, &cfg);
+    out
+}
+
+pub fn typescript_path() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ui/src/api/types.gen.ts")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typescript_types_are_fresh() {
+        let path = typescript_path();
+        let generated = typescript_declarations();
+        if std::env::var_os("CREANCE_WRITE_API_TYPES").is_some() {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, generated).unwrap();
+            return;
+        }
+        let committed = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+        assert_eq!(committed, generated);
+    }
+
+    #[test]
+    fn wire_shape_snapshots() {
+        let status = StatusResponse {
+            instance: "i".into(),
+            configured: false,
+            setup_completed: false,
+            environment_ready: false,
+            onboarding_complete: false,
+            up_in_flight: false,
+            sources: 0,
+            nodes: 0,
+            selected: String::new(),
+            core_running: false,
+            applied: false,
+            vm_running: false,
+            gate: GateStatusResponse {
+                state: ApiGateState::Closed,
+                reason: "gate daemon not running".into(),
+                epoch: None,
+                opened_at: 0,
+                lease_remaining_s: 0,
+                open_for_s: None,
+                max_open_s: None,
+                counts: None,
+            },
+            timezone: None,
+            locale: None,
+            route: None,
+        };
+        let v = serde_json::to_value(&status).unwrap();
+        assert_eq!(
+            v["gate"],
+            serde_json::json!({
+                "state":"closed",
+                "reason":"gate daemon not running",
+                "opened_at":0,
+                "lease_remaining_s":0
+            })
+        );
+        assert_eq!(v["onboarding_complete"], false);
+        assert_eq!(v["up_in_flight"], false);
+        for absent in ["timezone", "locale", "route"] {
+            assert!(v.get(absent).is_none(), "{absent} must be absent");
+        }
+        let event = serde_json::to_value(Event {
+            at: 1,
+            action: "up".into(),
+            ok: true,
+            error: serde_json::Value::Null,
+            run_id: None,
+        })
+        .unwrap();
+        assert!(event.get("run_id").is_none());
+        let accepted = serde_json::to_value(AcceptedResponse {
+            accepted: true,
+            already_running: Some(true),
+            run_id: Some(7),
+        })
+        .unwrap();
+        assert_eq!(accepted["run_id"], 7);
+        let node = serde_json::to_value(NodeInfo {
+            id: "id".into(),
+            name: "n".into(),
+            node_type: "ss".into(),
+            source: "s".into(),
+        })
+        .unwrap();
+        assert_eq!(node["type"], "ss");
+        assert!(node.get("node_type").is_none());
+    }
+}

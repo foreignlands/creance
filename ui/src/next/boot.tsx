@@ -1,5 +1,6 @@
 import { createRoot } from 'react-dom/client';
 import { FirstRun } from './FirstRun';
+import type { StatusResponse } from '../api/types.gen';
 import '../ui/tokens.css';
 import './first-run.css';
 
@@ -11,10 +12,10 @@ async function boot() {
   // itself is not executing (not a first-run logic problem).
   root.render(<div style={{ padding: 40, color: '#f2f2f4', fontSize: 14 }}>creance booting…</div>);
   try {
-    const status = await fetch('/api/status')
+    const status = (await fetch('/api/status')
       .then((r) => r.json())
-      .catch(() => ({}));
-    const ready = Boolean(status.environment_ready);
+      .catch(() => ({}))) as Partial<StatusResponse>;
+    const ready = Boolean(status.onboarding_complete);
     if (ready) {
       // The legacy workbench owns the post-onboarding experience; first-run
       // stays reachable until the environment has completed one full up.

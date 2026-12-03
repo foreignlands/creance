@@ -28,7 +28,7 @@
 | 前置检查 | 向导第 1 屏 | ✅ `/api/doctor` 已暴露结构化 `{status,name,detail}[]`；创建前阻塞 fail 项 |
 | 创建中 | setup 进行中 | 需新增：provision 阶段进度（现有 provision 日志行 + done 标记可派生阶段） |
 | 已停止 | 实例存在但未运行 | 部分现有：`/api/status.vm_running` 布尔；完整 `vm_state` 枚举仍需新增 |
-| 启动中 | up 进行中 | 需新增：长操作事件流状态 |
+| 启动中 | up 进行中 | ✅ `/api/status.up_in_flight` + `/api/up` 返回 `run_id` + `/api/events[].run_id`；跨 serve 重启/CLI 并发的全局锁仍需新增 |
 | 联网验证中 | 核心启动→出口观测→开闸的序列 | 现有：`core_running`（已有）；需新增：开闸状态 |
 | 🟢 就绪 | 环境运行 + 闸开 + 出口证据在有效期 + 安全检查通过 | 见下方字段表 |
 | 🟡 降级 | 就绪但有一项以上警告 | 警告列表（下表） |
@@ -62,3 +62,7 @@
 不修好，盾牌永远绿不起来。续租实现后，「闸 lease 剩余」不作为状态栏主指示，
 但仍必须由 `/api/status` 暴露给盾牌详情与诊断；状态栏主文案替换为
 「持续取证中」的隐式健康。
+
+首启完成判定只允许一个事实源：`/api/status.onboarding_complete`（可加载配置 +
+完成过一次完整 up 的 readiness marker + 当前实例仍存在）。前端不得再自行拼接
+`configured/environment_ready`；否则坏配置或重建后的旧 marker 会把用户导回错误界面。

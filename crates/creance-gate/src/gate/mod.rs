@@ -100,8 +100,9 @@ pub struct GateStatus {
     /// an authorization input.
     #[serde(default)]
     pub opened_at: u64,
-    /// Seconds left on the current renewable check/open lease; 0 when closed
-    /// or expired. Renewal resets this clock only after evidence passes.
+    /// Seconds left before the current window closes; 0 when closed or expired.
+    /// Passing evidence renews the lease clock, but the one-shot hard cap can
+    /// make this smaller than the renewable lease remainder.
     #[serde(default)]
     pub lease_remaining_s: u64,
     /// Seconds since the current one-shot authorization; the hard-cap clock.
@@ -170,7 +171,12 @@ struct GateInner {
     state: GateState,
     reason: String,
     epoch: u64,
+    /// Wall-clock anchor of the current check/open window. Evidence renewal
+    /// must not move it; it answers "how long has this window existed".
     opened_at: Option<Instant>,
+    /// Start of the current renewable lease. Unlike opened_at, passing
+    /// evidence resets this clock.
+    lease_started_at: Option<Instant>,
     lease: Duration,
     /// Start of the current one-shot authorization; independent of the
     /// renewable lease, so a stream of passing samples cannot keep one
@@ -188,17 +194,31 @@ impl GateInner {
     fn status(&self, run_id: &str) -> GateStatus {
         let (opened_at, lease_remaining_s) = if let Some(opened) = self.opened_at {
             let elapsed = opened.elapsed();
+            let lease_elapsed = self.lease_started_at.unwrap_or(opened).elapsed();
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
-            (
-                now.saturating_sub(elapsed.as_secs()),
-                self.lease
-                    .checked_sub(elapsed)
+            let lease_remaining = self
+                .lease
+                .checked_sub(lease_elapsed)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            // The hard one-shot authorization cap wins over renewable lease
+            // time; otherwise status can promise seconds the watchdog will
+            // never actually grant.
+            let hard_cap_remaining = if self.state == GateState::Open
+                && let Some(authorized) = self.authorized_at
+            {
+                OPEN_MAX
+                    .checked_sub(authorized.elapsed())
                     .map(|d| d.as_secs())
-                    .unwrap_or(0),
-            )
+                    .unwrap_or(0)
+            } else {
+                u64::MAX
+            };
+            let remaining = lease_remaining.min(hard_cap_remaining);
+            (now.saturating_sub(elapsed.as_secs()), remaining)
         } else {
             (0, 0)
         };
@@ -225,6 +245,7 @@ impl GateInner {
         self.reason = truncate_utf8(reason, 200).to_owned();
         self.epoch += 1;
         self.opened_at = None;
+        self.lease_started_at = None;
         self.authorized_at = None;
         self.report = None;
         self.check_id.clear();

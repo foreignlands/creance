@@ -96,6 +96,7 @@ impl Gate {
                 reason: String::new(),
                 epoch: 0,
                 opened_at: None,
+                lease_started_at: None,
                 lease: CHECK_LEASE,
                 authorized_at: None,
                 report: None,
@@ -145,7 +146,7 @@ impl Gate {
                         .close_with(&mut inner, "单次授权硬上限（30 分钟）到期，需重新检查授权");
                 }
                 if let (Some(opened), lease) = (inner.opened_at, inner.lease)
-                    && opened.elapsed() > lease
+                    && inner.lease_started_at.unwrap_or(opened).elapsed() > lease
                 {
                     watchdog.close_with(&mut inner, "检测租期到期，等待重新检查");
                 }
@@ -429,7 +430,7 @@ impl Gate {
                                     // 采样失败也不续约——租期耗尽照样收闸。
                                     ev.streak = ev.streak.saturating_add(1);
                                     if ev.streak >= 2 {
-                                        inner.opened_at = Some(Instant::now());
+                                        inner.lease_started_at = Some(Instant::now());
                                     }
                                     let base_ip = inner
                                         .report
@@ -767,6 +768,7 @@ impl Gate {
                 inner.state = GateState::Checking;
                 inner.reason.clear();
                 inner.opened_at = Some(Instant::now());
+                inner.lease_started_at = Some(Instant::now());
                 inner.authorized_at = None;
                 inner.lease = CHECK_LEASE;
                 // FINDING-008: the check window gets an id; a grant must
@@ -812,6 +814,7 @@ impl Gate {
                             inner.state = GateState::Open;
                             inner.reason.clear();
                             inner.opened_at = Some(Instant::now());
+                            inner.lease_started_at = Some(Instant::now());
                             inner.authorized_at = Some(Instant::now());
                             inner.lease = OPEN_LEASE;
                             inner.report = Some(report);

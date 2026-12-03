@@ -1,13 +1,6 @@
 // 轮询 /api/status 的最小手写 store（ADR：状态管理不引依赖）。
-export interface Status {
-  instance?: string;
-  sources?: number;
-  nodes?: number;
-  selected?: string;
-  core_running?: boolean;
-  applied?: boolean;
-  [k: string]: unknown;
-}
+import type { StatusResponse } from '../api/types.gen';
+export type Status = Partial<StatusResponse>;
 
 let current: Status | null = null;
 const listeners = new Set<() => void>();

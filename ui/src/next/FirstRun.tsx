@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { Boxes, Check, ExternalLink, ShieldCheck } from '../ui/icons';
+import type { AcceptedResponse, DoctorCheck, EventsResponse } from '../api/types.gen';
 
-type CheckResult = { status: 'ok' | 'warn' | 'fail'; name: string; detail: string };
+type CheckResult = DoctorCheck;
 export type Step = 'welcome' | 'doctor' | 'setup' | 'up' | 'done';
 
 const STEPS = [
@@ -24,13 +25,13 @@ function token(): string {
   return document.querySelector('meta[name="creance-token"]')?.getAttribute('content') ?? '';
 }
 
-async function post(path: string, body: unknown): Promise<{ ok?: boolean; error?: string }> {
+async function post<T>(path: string, body: unknown): Promise<T> {
   const res = await fetch(path, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-creance-token': token() },
     body: JSON.stringify(body),
   });
-  const json = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+  const json = (await res.json().catch(() => ({}))) as T & { error?: string };
   if (!res.ok) throw new Error(json.error ?? `HTTP ${res.status}`);
   return json;
 }
@@ -104,16 +105,19 @@ export function FirstRun({ initialStep = 'welcome' }: { initialStep?: Step }) {
     try {
       // /api/up is accepted asynchronously (202); poll status/events so the
       // wizard reflects the VM actually coming up instead of lying "done".
-      await post('/api/up', {});
+      const accepted = await post<AcceptedResponse>('/api/up', {});
+      const runId = accepted.run_id;
       // First boot downloads and provisions a VM image; the wizard itself
       // tells the user this can take 10–20 minutes. Polling for only four
       // minutes used to fall silent and invite a duplicate /api/up click.
       let completed = false;
       for (let i = 0; i < 600; i++) {
         await new Promise((r) => setTimeout(r, 2000));
-        const events = await fetch('/api/events').then((r) => r.json()).catch(() => ({ events: [] }));
+        const events = (await fetch('/api/events').then((r) => r.json()).catch(() => ({ events: [] }))) as EventsResponse;
         setFeed(events.events ?? []);
-        const done = (events.events ?? []).filter((e: { action: string }) => e.action === 'up').pop();
+        const done = (events.events ?? [])
+          .filter((e) => e.action === 'up' && e.run_id === runId)
+          .pop();
         if (done) {
           if (!done.ok) throw new Error('启动失败；详情见 workbench 日志');
           setStep('done');

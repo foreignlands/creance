@@ -1,0 +1,59 @@
+// 生成文件，勿手改。由 crates/creance/src/api.rs 经 ts-rs 生成。
+
+export type ErrorResponse = { error: string, };
+
+export type OkResponse = { ok: boolean, };
+
+export type InitResponse = { ok: boolean, already_exists?: boolean, };
+
+export type SetupRequest = { memory: number, cpus: number, };
+
+export type AcceptedResponse = { accepted: boolean, already_running?: boolean, run_id?: number, };
+
+export type Event = { at: number, action: string, ok: boolean, error: unknown, run_id?: number, };
+
+export type EventsResponse = { events: Array<Event>, };
+
+export type ApiGateState = "closed" | "checking" | "open";
+
+export type GateStatusResponse = { state: ApiGateState, reason: string, epoch?: number, opened_at: number, lease_remaining_s: number, open_for_s?: number, max_open_s?: number, counts?: { [key in string]: number }, };
+
+export type StatusResponse = { instance: string, configured: boolean, setup_completed: boolean, environment_ready: boolean, 
+/**
+ * True only when a loadable config and the completed-up marker agree;
+ * the first-run router and the frontend must share this single fact.
+ */
+onboarding_complete: boolean, up_in_flight: boolean, sources: number, nodes: number, selected: string, core_running: boolean, applied: boolean, vm_running: boolean, gate: GateStatusResponse, timezone?: string, locale?: string, route?: Array<string>, };
+
+export type NodeInfo = { id: string, name: string, type: string, source: string, };
+
+export type ImportRequest = { name: string, url: string, host_download: boolean, };
+
+export type ImportPasteRequest = { name: string, content: string, };
+
+export type ImportLocalRequest = { path: string, name: string, };
+
+export type ImportedResponse = { ok: boolean, nodes: number, };
+
+export type LocalConfig = { path: string, size: number, };
+
+export type ScanLocalResponse = { found: Array<LocalConfig>, };
+
+export type SelectRequest = { node: string, };
+
+export type ExitBindResponse = { ip: string, country: string, bound: string, };
+
+export type DesktopOpenResponse = { ok: boolean, port: number, };
+
+export type DesktopStatusResponse = { open: boolean, };
+
+export type AgentInfo = { id: string, name: string, kind: string, installable: boolean, note: string, };
+
+export type AgentIdRequest = { id: string, };
+
+export type AgentDetectResponse = { installed: boolean, };
+
+export type DoctorStatus = "ok" | "warn" | "fail";
+
+export type DoctorCheck = { status: DoctorStatus, name: string, detail: string, };
+

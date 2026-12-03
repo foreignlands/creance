@@ -6,6 +6,7 @@
 //! every action goes through the same cage-core paths the CLI uses, so the
 //! no-direct-fallback and applied-revision contracts hold.
 
+use crate::api;
 use crate::cmds;
 use creance_proxy::{self};
 use creance_vm::config::{self, Config};
@@ -28,8 +29,12 @@ const CHECK_BUDGET: Duration = Duration::from_secs(25);
 // needs no node toolchain.
 use crate::ui_assets;
 
+fn onboarding_complete(ctx: &ServeCtx) -> bool {
+    config::load(&ctx.config_path).is_ok() && environment_ready(&ctx.profile)
+}
+
 fn root_asset(ctx: &ServeCtx) -> &'static str {
-    if config::load(&ctx.config_path).is_ok() && environment_ready(&ctx.profile) {
+    if onboarding_complete(ctx) {
         "index.html"
     } else {
         "next.html"
@@ -41,9 +46,13 @@ fn environment_ready(profile: &str) -> bool {
     // successful up pipeline; older environments run one short idempotent up
     // once to mint it. cage-running.json is deliberately not a fallback: it is
     // recorded before the egress proof and gate sync, so it can outlive a
-    // pipeline that failed later.
+    // pipeline that failed later. The instance marker must still exist too —
+    // a rebuilt/deleted disk invalidates the old readiness fact.
     let state = vm::state_dir(profile);
-    std::path::Path::new(&creance_vm::paths::join(&state, "environment-ready")).exists()
+    let marker = creance_vm::paths::join(&state, "environment-ready");
+    let instance = vm::instance_name(profile, &vm::environment_dir(profile));
+    std::path::Path::new(&marker).exists()
+        && std::path::Path::new(&vm::instance_marker(profile, &instance)).exists()
 }
 
 fn embedded_asset(path: &str) -> Option<(&'static str, &'static [u8])> {
@@ -73,8 +82,8 @@ pub fn serve(profile: &str, config_path: &str, port: u16) -> Result<(), String> 
     // One event ring for the whole serve (each connection used to get its
     // own, so /api/events only ever saw its own "serve" event).
     let events = std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new()));
-    let up_in_flight = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    push_event(&events, "serve", 0, serde_json::Value::Null);
+    let up_state = std::sync::Arc::new(std::sync::Mutex::new(UpState::default()));
+    push_event(&events, "serve", 0, serde_json::Value::Null, None);
     for stream in listener.incoming().flatten() {
         // A local process must not be able to thread-flood the workbench.
         if live.load(std::sync::atomic::Ordering::Relaxed) >= MAX_CONNECTIONS {
@@ -88,7 +97,7 @@ pub fn serve(profile: &str, config_path: &str, port: u16) -> Result<(), String> 
             profile: profile.to_owned(),
             config_path: config_path.to_owned(),
             events: events.clone(),
-            up_in_flight: up_in_flight.clone(),
+            up_state: up_state.clone(),
             token: token.clone(),
         };
         std::thread::spawn(move || {
@@ -99,14 +108,20 @@ pub fn serve(profile: &str, config_path: &str, port: u16) -> Result<(), String> 
     Ok(())
 }
 
+#[derive(Default)]
+struct UpState {
+    in_flight: bool,
+    run_id: u64,
+}
+
 struct ServeCtx {
     profile: String,
     config_path: String,
     /// Recent first-run/lifecycle events for the UI's progress view.
-    events: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<serde_json::Value>>>,
+    events: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<api::Event>>>,
     /// First boot can take minutes; concurrent /api/up callers must attach to
     /// the same boot instead of racing two backend setup/start paths.
-    up_in_flight: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    up_state: std::sync::Arc<std::sync::Mutex<UpState>>,
     /// 变更请求令牌：serve 启动时生成的随机值，只注入它自己返回的页面。
     /// 跨域调用方读不到；带自定义头的跨域请求需预检，serve 不响应预检。
     /// 背景见 docs/STRICT-REVIEW-2026-11-29-D3.md §5.3——回环 Origin 放宽
@@ -314,13 +329,16 @@ fn handle(mut stream: std::net::TcpStream, ctx: ServeCtx) {
         }
         return;
     }
-    let (status, content_type, payload) = route(&ctx, &method, &path, &body);
+    let chosen_root = (path == "/").then(|| root_asset(&ctx));
+    let (status, content_type, payload) = route(&ctx, &method, &path, &body, chosen_root);
     // next/desktop are fully external-script bundles; the legacy workbench
     // still emits inline event handlers and keeps its documented transitional
-    // CSP until the React replacement owns that surface too.
-    let strict_scripts = match path.as_str() {
-        "/" => root_asset(&ctx) != "index.html",
-        "/next.html" | "/desktop.html" => true,
+    // CSP until the React replacement owns that surface too. The same root
+    // asset chosen for the body must choose the CSP; otherwise a marker
+    // appearing between the two checks is a TOCTOU mismatch.
+    let strict_scripts = match (path.as_str(), chosen_root) {
+        ("/", Some(asset)) => asset != "index.html",
+        ("/next.html", _) | ("/desktop.html", _) => true,
         _ => false,
     };
     let sec = security_headers(content_type, strict_scripts);
@@ -428,7 +446,7 @@ pub(crate) fn running_instance(profile: &str) -> Result<String, String> {
 /// 扫描本机常见 Clash 系配置（0.8.3 迁移引导）：Verge/Mihomo/Clash
 /// 的 profiles 目录，返回可导入的 YAML 路径清单。只读不拷贝——
 /// 用户在 UI 确认后才经 import-paste 路径入库。
-fn scan_local_configs() -> Vec<serde_json::Value> {
+fn scan_local_configs() -> Vec<api::LocalConfig> {
     let mut out = Vec::new();
     let Some(home) = std::env::var_os("HOME") else {
         return out;
@@ -469,10 +487,10 @@ fn scan_local_configs() -> Vec<serde_json::Value> {
             if !(text.contains("proxies:") || text.contains("proxy-providers")) {
                 continue;
             }
-            out.push(json!({
-                "path": path.display().to_string(),
-                "size": ent.metadata().map(|m| m.len()).unwrap_or(0),
-            }));
+            out.push(api::LocalConfig {
+                path: path.display().to_string(),
+                size: ent.metadata().map(|m| m.len()).unwrap_or(0),
+            });
         }
     }
     out
@@ -520,14 +538,20 @@ fn origin_is_loopback(origin: &str) -> bool {
     host_is_loopback(stripped)
 }
 
-fn route(ctx: &ServeCtx, method: &str, path: &str, body: &[u8]) -> (u16, &'static str, Vec<u8>) {
+fn route(
+    ctx: &ServeCtx,
+    method: &str,
+    path: &str,
+    body: &[u8],
+    chosen_root: Option<&str>,
+) -> (u16, &'static str, Vec<u8>) {
     match (method, path) {
         ("GET", "/") => {
             // D5: onboarding ends only after the environment has completed a
             // full up once. Config creation is just the first wizard action;
             // routing on config existence used to make a reload mid-setup
             // strand the user in the legacy workbench with no way back.
-            let asset = root_asset(ctx);
+            let asset = chosen_root.unwrap_or_else(|| root_asset(ctx));
             embedded_asset(asset)
                 .map(|(m, b)| (200, m, inject_token(b, &ctx.token)))
                 .unwrap_or((500, "text/plain", b"frontend assets missing".to_vec()))
@@ -548,13 +572,25 @@ fn route(ctx: &ServeCtx, method: &str, path: &str, body: &[u8]) -> (u16, &'stati
         // the VM, and start/stop it through the exact CLI code paths. Errors
         // are fail-closed: a non-zero CLI exit is a 409, never "ok".
         ("GET", "/api/doctor") => {
-            let report = crate::diagnose::diagnose(&ctx.profile, &ctx.config_path);
+            let report: Vec<api::DoctorCheck> =
+                crate::diagnose::diagnose(&ctx.profile, &ctx.config_path)
+                    .into_iter()
+                    .map(|c| api::DoctorCheck {
+                        status: match c.status {
+                            crate::diagnose::Status::Ok => api::DoctorStatus::Ok,
+                            crate::diagnose::Status::Warn => api::DoctorStatus::Warn,
+                            crate::diagnose::Status::Fail => api::DoctorStatus::Fail,
+                        },
+                        name: c.name.to_owned(),
+                        detail: c.detail,
+                    })
+                    .collect();
             match serde_json::to_vec(&report) {
                 Ok(bytes) => (200, "application/json", bytes),
                 Err(e) => (
                     500,
                     "application/json",
-                    json!({"error": e.to_string()}).to_string().into_bytes(),
+                    api::error_json(e.to_string()).to_string().into_bytes(),
                 ),
             }
         }
@@ -564,95 +600,141 @@ fn route(ctx: &ServeCtx, method: &str, path: &str, body: &[u8]) -> (u16, &'stati
             // resumed setup, not a 409 dead end. cmd_init itself still uses
             // create_new for the CLI's explicit create semantics.
             let (status, value) = if config::load(&ctx.config_path).is_ok() {
-                (200, json!({"ok": true, "already_exists": true}))
+                (
+                    200,
+                    api::json(&api::InitResponse {
+                        ok: true,
+                        already_exists: Some(true),
+                    }),
+                )
             } else {
                 cli_json(cmds::cmd_init)
             };
             ctx.push_event("init", status, &value);
             (status, "application/json", value.to_string().into_bytes())
         }
-        ("POST", "/api/setup") => json_action(ctx, body, |ctx, v| {
-            let memory = v["memory"].as_u64().unwrap_or(0) as u32;
-            let cpus = v["cpus"].as_u64().unwrap_or(0) as u32;
-            let (status, value) = cli_json(|| cmds::cmd_setup(memory, cpus));
+        ("POST", "/api/setup") => typed_action::<api::SetupRequest>(body, |v| {
+            if up_in_flight(ctx) {
+                return (
+                    409,
+                    api::error_json("环境正在启动；等待本次启动完成后再重建"),
+                );
+            }
+            let (status, value) = cli_json(|| cmds::cmd_setup(v.memory, v.cpus));
             ctx.push_event("setup", status, &value);
             (status, value)
         }),
         ("POST", "/api/up") => {
             // VM start blocks for minutes; accept and report through events.
-            // A reload/double-click attaches to the same in-flight boot rather
-            // than racing a second backend start against the first one.
-            if ctx
-                .up_in_flight
-                .swap(true, std::sync::atomic::Ordering::SeqCst)
-            {
-                return (
+            // A reload/double-click attaches to the same run_id instead of
+            // reading whatever historical up event happens to be in the ring.
+            let (run_id, already_running) = {
+                let mut state = match ctx.up_state.lock() {
+                    Ok(s) => s,
+                    Err(e) => e.into_inner(),
+                };
+                if state.in_flight {
+                    (state.run_id, true)
+                } else {
+                    state.run_id = state.run_id.saturating_add(1);
+                    state.in_flight = true;
+                    (state.run_id, false)
+                }
+            };
+            if already_running {
+                return api_bytes(
                     202,
-                    "application/json",
-                    json!({"accepted": true, "already_running": true})
-                        .to_string()
-                        .into_bytes(),
+                    &api::AcceptedResponse {
+                        accepted: true,
+                        already_running: Some(true),
+                        run_id: Some(run_id),
+                    },
                 );
             }
             let events = ctx.events.clone();
-            let flag = ctx.up_in_flight.clone();
-            struct ResetFlag(std::sync::Arc<std::sync::atomic::AtomicBool>);
-            impl Drop for ResetFlag {
-                fn drop(&mut self) {
-                    self.0.store(false, std::sync::atomic::Ordering::SeqCst);
+            let up_state = ctx.up_state.clone();
+            let spawned = std::thread::Builder::new()
+                .name(format!("creance-up-{run_id}"))
+                .spawn(move || {
+                    let outcome =
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(cmds::cmd_up));
+                    let (status, value) = match outcome {
+                        Ok(code) => (code, serde_json::Value::Null),
+                        Err(_) => (
+                            1,
+                            api::error_json("启动线程异常退出；详情见 workbench 日志"),
+                        ),
+                    };
+                    push_event(&events, "up", status, value, Some(run_id));
+                    let mut state = up_state.lock().unwrap_or_else(|e| e.into_inner());
+                    if state.run_id == run_id {
+                        state.in_flight = false;
+                    }
+                });
+            if let Err(e) = spawned {
+                let mut state = ctx.up_state.lock().unwrap_or_else(|e| e.into_inner());
+                if state.run_id == run_id {
+                    state.in_flight = false;
                 }
+                return api_bytes(
+                    409,
+                    &api::ErrorResponse {
+                        error: format!("无法创建启动线程：{e}"),
+                    },
+                );
             }
-            std::thread::spawn(move || {
-                let _reset = ResetFlag(flag);
-                let status = cmds::cmd_up();
-                push_event(&events, "up", status, serde_json::Value::Null);
-            });
-            (
+            api_bytes(
                 202,
-                "application/json",
-                json!({"accepted": true}).to_string().into_bytes(),
+                &api::AcceptedResponse {
+                    accepted: true,
+                    already_running: None,
+                    run_id: Some(run_id),
+                },
             )
         }
         ("POST", "/api/stop") => {
+            if up_in_flight(ctx) {
+                return api_bytes(
+                    409,
+                    &api::ErrorResponse {
+                        error: "环境正在启动；等待本次启动完成后再停止".into(),
+                    },
+                );
+            }
             let (status, value) = cli_json(|| cmds::cmd_stop(false));
             ctx.push_event("stop", status, &value);
             (status, "application/json", value.to_string().into_bytes())
         }
-        ("GET", "/api/events") => (
+        ("GET", "/api/events") => api_bytes(
             200,
-            "application/json",
-            json!({"events": ctx.events.lock().map(|e| e.clone()).unwrap_or_default()})
-                .to_string()
-                .into_bytes(),
+            &api::EventsResponse {
+                events: ctx
+                    .events
+                    .lock()
+                    .map(|e| e.iter().cloned().collect())
+                    .unwrap_or_default(),
+            },
         ),
-        ("GET", "/api/status") => (
-            200,
-            "application/json",
-            status_json(ctx).to_string().into_bytes(),
-        ),
-        ("GET", "/api/nodes") => (
-            200,
-            "application/json",
-            nodes_json(ctx).to_string().into_bytes(),
-        ),
-        ("POST", "/api/proxy/import") => json_action(ctx, body, |ctx, v| {
-            let name = v["name"].as_str().unwrap_or_default();
-            let url = v["url"].as_str().unwrap_or_default();
+        ("GET", "/api/status") => api_bytes(200, &status_json(ctx)),
+        ("GET", "/api/nodes") => api_bytes(200, &nodes_json(ctx)),
+        ("POST", "/api/proxy/import") => typed_action::<api::ImportRequest>(body, |v| {
+            let name = v.name.as_str();
+            let url = v.url.as_str();
             if name.is_empty() || url.is_empty() {
-                return (400, json!({"error": "name and url required"}));
+                return (400, api::error_json("name and url required"));
             }
             let cfg = match config::load(&ctx.config_path) {
                 Ok(c) => c,
-                Err(e) => return (409, json!({"error": e})),
+                Err(e) => return (409, api::error_json(e)),
             };
-            let host_download = v["host_download"].as_bool().unwrap_or(false);
+            let host_download = v.host_download;
             let data = match if host_download {
                 creance_proxy::fetch::fetch_subscription_host(url)
             } else {
                 creance_proxy::fetch::fetch_subscription(&cfg, url)
             } {
                 Ok(d) => d,
-                Err(e) => return (502, json!({"error": e})),
+                Err(e) => return (502, api::error_json(e)),
             };
             let saved = creance_proxy::with_store_lock(&ctx.profile, || {
                 let mut store = creance_proxy::load(&ctx.profile)?;
@@ -662,20 +744,25 @@ fn route(ctx: &ServeCtx, method: &str, path: &str, body: &[u8]) -> (u16, &'stati
                 Ok(count)
             });
             match saved {
-                Ok(count) => (200, json!({"ok": true, "nodes": count})),
-                Err(e) => (409, json!({"error": e})),
+                Ok(count) => (
+                    200,
+                    api::json(&api::ImportedResponse {
+                        ok: true,
+                        nodes: count,
+                    }),
+                ),
+                Err(e) => (409, api::error_json(e)),
             }
         }),
         ("POST", "/api/desktop/open") => {
-            json_action(ctx, body, |ctx, _v| match desktop_open(ctx) {
-                Ok(port) => (200, json!({"ok": true, "port": port})),
-                Err(e) => (409, json!({"error": e})),
+            typed_action::<serde_json::Value>(body, |_v| match desktop_open(ctx) {
+                Ok(port) => (200, api::json(&api::DesktopOpenResponse { ok: true, port })),
+                Err(e) => (409, api::error_json(e)),
             })
         }
-        ("POST", "/api/agents/launch-desktop") => json_action(ctx, body, |ctx, v| {
-            let id = v["id"].as_str().unwrap_or_default();
-            let Some(agent) = crate::agents::find(id) else {
-                return (404, json!({"error": "unknown agent"}));
+        ("POST", "/api/agents/launch-desktop") => typed_action::<api::AgentIdRequest>(body, |v| {
+            let Some(agent) = crate::agents::find(&v.id) else {
+                return (404, api::error_json("unknown agent"));
             };
             // launch 模板是注册表常量；setsid 脱离 ssh 会话存活，DISPLAY 与
             // creance-oauth 栈同值
@@ -684,50 +771,60 @@ fn route(ctx: &ServeCtx, method: &str, path: &str, body: &[u8]) -> (u16, &'stati
                 agent.launch
             );
             match guest_exec(ctx, &script) {
-                Ok(out) if out.status.success() => (200, json!({"ok": true})),
-                Ok(_) => (409, json!({"error": "启动失败——应用已安装吗？"})),
-                Err(e) => (409, json!({"error": e})),
+                Ok(out) if out.status.success() => (200, api::json(&api::OkResponse { ok: true })),
+                Ok(_) => (409, api::error_json("启动失败——应用已安装吗？")),
+                Err(e) => (409, api::error_json(e)),
             }
         }),
-        ("POST", "/api/desktop/close") => json_action(ctx, body, |ctx, _v| {
+        ("POST", "/api/desktop/close") => typed_action::<serde_json::Value>(body, |_v| {
             desktop_close(ctx);
-            (200, json!({"ok": true}))
+            (200, api::json(&api::OkResponse { ok: true }))
         }),
-        ("GET", "/api/desktop/status") => (
+        ("GET", "/api/desktop/status") => api_bytes(
             200,
-            "application/json",
-            json!({"open": DESKTOP_OPEN.load(std::sync::atomic::Ordering::Relaxed)})
-                .to_string()
-                .into_bytes(),
+            &api::DesktopStatusResponse {
+                open: DESKTOP_OPEN.load(std::sync::atomic::Ordering::Relaxed),
+            },
         ),
-        ("GET", "/api/agents") => (
+        ("GET", "/api/agents") => api_bytes(
             200,
-            "application/json",
-            crate::agents::registry_json().to_string().into_bytes(),
+            &crate::agents::REGISTRY
+                .iter()
+                .map(|a| api::AgentInfo {
+                    id: a.id.to_owned(),
+                    name: a.name.to_owned(),
+                    kind: a.kind.to_owned(),
+                    installable: !a.install.is_empty(),
+                    note: a.note.to_owned(),
+                })
+                .collect::<Vec<_>>(),
         ),
-        ("POST", "/api/agents/detect") => json_action(ctx, body, |ctx, v| {
-            let id = v["id"].as_str().unwrap_or_default();
-            let Some(agent) = crate::agents::find(id) else {
-                return (404, json!({"error": "unknown agent"}));
+        ("POST", "/api/agents/detect") => typed_action::<api::AgentIdRequest>(body, |v| {
+            let Some(agent) = crate::agents::find(&v.id) else {
+                return (404, api::error_json("unknown agent"));
             };
             match guest_exec(ctx, agent.detect) {
-                Ok(out) => (200, json!({"installed": out.status.success()})),
-                Err(e) => (409, json!({"error": e})),
+                Ok(out) => (
+                    200,
+                    api::json(&api::AgentDetectResponse {
+                        installed: out.status.success(),
+                    }),
+                ),
+                Err(e) => (409, api::error_json(e)),
             }
         }),
-        ("POST", "/api/agents/install") => json_action(ctx, body, |ctx, v| {
-            let id = v["id"].as_str().unwrap_or_default();
-            let Some(agent) = crate::agents::find(id) else {
-                return (404, json!({"error": "unknown agent"}));
+        ("POST", "/api/agents/install") => typed_action::<api::AgentIdRequest>(body, |v| {
+            let Some(agent) = crate::agents::find(&v.id) else {
+                return (404, api::error_json("unknown agent"));
             };
             if agent.install.is_empty() {
                 return (
                     409,
-                    json!({"error": format!("{} 需要手工安装——{}", agent.name, agent.note)}),
+                    api::error_json(format!("{} 需要手工安装——{}", agent.name, agent.note)),
                 );
             }
             match guest_exec(ctx, &format!("set -eo pipefail; {}", agent.install)) {
-                Ok(out) if out.status.success() => (200, json!({"ok": true})),
+                Ok(out) if out.status.success() => (200, api::json(&api::OkResponse { ok: true })),
                 Ok(out) => {
                     let err_tail = String::from_utf8_lossy(&out.stderr);
                     let out_tail = String::from_utf8_lossy(&out.stdout);
@@ -745,20 +842,22 @@ fn route(ctx: &ServeCtx, method: &str, path: &str, body: &[u8]) -> (u16, &'stati
                         .collect::<String>();
                     (
                         409,
-                        json!({"error": format!("安装失败：{tail} → 检查 guest 出口连通性（节点是否已应用并启动核心）")}),
+                        api::error_json(format!(
+                            "安装失败：{tail} → 检查 guest 出口连通性（节点是否已应用并启动核心）"
+                        )),
                     )
                 }
-                Err(e) => (409, json!({"error": e})),
+                Err(e) => (409, api::error_json(e)),
             }
         }),
-        ("POST", "/api/proxy/import-paste") => json_action(ctx, body, |ctx, v| {
-            let name = v["name"].as_str().unwrap_or_default();
-            let content = v["content"].as_str().unwrap_or_default();
+        ("POST", "/api/proxy/import-paste") => typed_action::<api::ImportPasteRequest>(body, |v| {
+            let name = v.name.as_str();
+            let content = v.content.as_str();
             if name.is_empty() || content.is_empty() {
-                return (400, json!({"error": "name and content required"}));
+                return (400, api::error_json("name and content required"));
             }
             if content.len() > creance_proxy::MAX_IMPORT {
-                return (400, json!({"error": "配置超过 8 MiB 上限"}));
+                return (400, api::error_json("配置超过 8 MiB 上限"));
             }
             let saved = creance_proxy::with_store_lock(&ctx.profile, || {
                 let mut store = creance_proxy::load(&ctx.profile)?;
@@ -768,25 +867,31 @@ fn route(ctx: &ServeCtx, method: &str, path: &str, body: &[u8]) -> (u16, &'stati
                 Ok(count)
             });
             match saved {
-                Ok(count) => (200, json!({"ok": true, "nodes": count})),
-                Err(e) => (409, json!({"error": e})),
+                Ok(count) => (
+                    200,
+                    api::json(&api::ImportedResponse {
+                        ok: true,
+                        nodes: count,
+                    }),
+                ),
+                Err(e) => (409, api::error_json(e)),
             }
         }),
-        ("POST", "/api/proxy/import-local") => json_action(ctx, body, |ctx, v| {
-            let path = v["path"].as_str().unwrap_or_default();
-            let name = v["name"].as_str().unwrap_or_default();
+        ("POST", "/api/proxy/import-local") => typed_action::<api::ImportLocalRequest>(body, |v| {
+            let path = v.path.as_str();
+            let name = v.name.as_str();
             if path.is_empty() || name.is_empty() {
-                return (400, json!({"error": "path and name required"}));
+                return (400, api::error_json("path and name required"));
             }
             // 只允许导入 scan-local 刚扫描出的路径——这个端点不是通用文件读取器。
             let allowed = scan_local_configs();
-            if !allowed.iter().any(|f| f["path"].as_str() == Some(path)) {
-                return (403, json!({"error": "路径不在本机配置扫描结果内"}));
+            if !allowed.iter().any(|f| f.path == path) {
+                return (403, api::error_json("路径不在本机配置扫描结果内"));
             }
             let data = match std::fs::read(path) {
                 Ok(d) if d.len() <= creance_proxy::MAX_IMPORT => d,
-                Ok(_) => return (400, json!({"error": "配置超过 8 MiB 上限"})),
-                Err(e) => return (409, json!({"error": format!("读取失败：{e}")})),
+                Ok(_) => return (400, api::error_json("配置超过 8 MiB 上限")),
+                Err(e) => return (409, api::error_json(format!("读取失败：{e}"))),
             };
             let saved = creance_proxy::with_store_lock(&ctx.profile, || {
                 let mut store = creance_proxy::load(&ctx.profile)?;
@@ -796,52 +901,56 @@ fn route(ctx: &ServeCtx, method: &str, path: &str, body: &[u8]) -> (u16, &'stati
                 Ok(count)
             });
             match saved {
-                Ok(count) => (200, json!({"ok": true, "nodes": count})),
-                Err(e) => (409, json!({"error": e})),
+                Ok(count) => (
+                    200,
+                    api::json(&api::ImportedResponse {
+                        ok: true,
+                        nodes: count,
+                    }),
+                ),
+                Err(e) => (409, api::error_json(e)),
             }
         }),
-        ("GET", "/api/proxy/scan-local") => {
-            let found = scan_local_configs();
-            (
-                200,
-                "application/json",
-                json!({"found": found}).to_string().into_bytes(),
-            )
-        }
-        ("POST", "/api/proxy/select") => json_action(ctx, body, |ctx, v| {
-            let node = v["node"].as_str().unwrap_or_default();
+        ("GET", "/api/proxy/scan-local") => api_bytes(
+            200,
+            &api::ScanLocalResponse {
+                found: scan_local_configs(),
+            },
+        ),
+        ("POST", "/api/proxy/select") => typed_action::<api::SelectRequest>(body, |v| {
+            let node = &v.node;
             // F-043/F-047: revoke first, fatally — the CLI's transactional
             // order (close fails → the selection never lands).
             match creance_gate::gate::close_gates(&ctx.profile) {
                 Ok(()) => {
                     match creance_proxy::select_and_apply(&ctx.profile, &ctx.config_path, node) {
-                        Ok(_) => (200, json!({"ok": true})),
-                        Err(e) => (409, json!({"error": e})),
+                        Ok(_) => (200, api::json(&api::OkResponse { ok: true })),
+                        Err(e) => (409, api::error_json(e)),
                     }
                 }
-                Err(e) => (409, json!({"error": e})),
+                Err(e) => (409, api::error_json(e)),
             }
         }),
-        ("POST", "/api/exit-bind") => json_action(ctx, body, |ctx, _v| {
+        ("POST", "/api/exit-bind") => typed_action::<serde_json::Value>(body, |_v| {
             // 0.9.2：出口绑定的 workbench 入口。动态政策要求用户显式确认
             // 出口国别——这是安全决策不是可自动化的步骤。确认后写入
             // bind_missing（只补空白，已绑字段不动），返回实测落点供 UI
             // 复述。绑定本身不开闸：用户随后点检查走完整证据流。
-            let r: Result<serde_json::Value, String> = (|| {
+            let r: Result<api::ExitBindResponse, String> = (|| {
                 let mut cfg = config::load(&ctx.config_path)?;
                 let (location, _corroborated) = crate::evidence::observe_full(&cfg)
                     .map_err(|e| format!("出口观测失败：{e}"))?;
                 cfg.exit_policy = cfg.exit_policy.bind_missing(&location);
                 config::write_private_config(&ctx.config_path, &cfg)?;
-                Ok(json!({
-                    "ip": location.ip,
-                    "country": location.country_code,
-                    "bound": cfg.exit_policy.country_code,
-                }))
+                Ok(api::ExitBindResponse {
+                    ip: location.ip,
+                    country: location.country_code,
+                    bound: cfg.exit_policy.country_code.clone(),
+                })
             })();
             match r {
-                Ok(v) => (200, v),
-                Err(e) => (409, json!({"error": e})),
+                Ok(v) => (200, api::json(&v)),
+                Err(e) => (409, api::error_json(e)),
             }
         }),
         ("POST", "/api/proxy/start") => cmd_action(ctx, || {
@@ -886,34 +995,39 @@ fn route(ctx: &ServeCtx, method: &str, path: &str, body: &[u8]) -> (u16, &'stati
         _ => (
             404,
             "application/json",
-            json!({"error": "not found"}).to_string().into_bytes(),
+            api::error_json("not found").to_string().into_bytes(),
         ),
     }
 }
 
 fn cli_json(action: impl FnOnce() -> i32) -> (u16, serde_json::Value) {
     match action() {
-        0 => (200, json!({"ok": true})),
-        _ => (409, json!({"error": "操作失败；详情见 workbench 日志"})),
+        0 => (200, api::json(&api::OkResponse { ok: true })),
+        _ => (409, api::error_json("操作失败；详情见 workbench 日志")),
     }
 }
 
 fn push_event(
-    events: &std::sync::Mutex<std::collections::VecDeque<serde_json::Value>>,
+    events: &std::sync::Mutex<std::collections::VecDeque<api::Event>>,
     action: &str,
     status: i32,
     value: serde_json::Value,
+    run_id: Option<u64>,
 ) {
     if let Ok(mut events) = events.lock() {
-        events.push_back(json!({
-            "at": std::time::SystemTime::now()
+        events.push_back(api::Event {
+            at: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_secs())
                 .unwrap_or(0),
-            "action": action,
-            "ok": status == 0,
-            "error": value.get("error").cloned().unwrap_or(serde_json::Value::Null),
-        }));
+            action: action.to_owned(),
+            ok: status == 0,
+            error: value
+                .get("error")
+                .cloned()
+                .unwrap_or(serde_json::Value::Null),
+            run_id,
+        });
         while events.len() > 64 {
             events.pop_front();
         }
@@ -927,28 +1041,43 @@ impl ServeCtx {
             action,
             if status == 200 { 0 } else { 1 },
             value.clone(),
+            None,
         );
     }
 }
 
-fn json_action(
-    ctx: &ServeCtx,
+fn api_bytes<T: serde::Serialize>(status: u16, value: &T) -> (u16, &'static str, Vec<u8>) {
+    (
+        status,
+        "application/json",
+        serde_json::to_vec(value).expect("API response serialization cannot fail"),
+    )
+}
+
+fn up_in_flight(ctx: &ServeCtx) -> bool {
+    ctx.up_state
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .in_flight
+}
+
+fn typed_action<T: serde::de::DeserializeOwned>(
     body: &[u8],
-    action: impl Fn(&ServeCtx, &serde_json::Value) -> (u16, serde_json::Value),
+    action: impl FnOnce(&T) -> (u16, serde_json::Value),
 ) -> (u16, &'static str, Vec<u8>) {
-    let value: serde_json::Value = match serde_json::from_slice(body) {
+    let value: T = match serde_json::from_slice(body) {
         Ok(v) => v,
         Err(e) => {
             return (
                 400,
                 "application/json",
-                json!({"error": format!("invalid body: {e}")})
+                api::error_json(format!("invalid body: {e}"))
                     .to_string()
                     .into_bytes(),
             );
         }
     };
-    let (status, reply) = action(ctx, &value);
+    let (status, reply) = action(&value);
     (status, "application/json", reply.to_string().into_bytes())
 }
 
@@ -957,50 +1086,40 @@ fn cmd_action(
     action: impl FnOnce() -> Result<(), String>,
 ) -> (u16, &'static str, Vec<u8>) {
     match action() {
-        Ok(()) => (
-            200,
-            "application/json",
-            json!({"ok": true}).to_string().into_bytes(),
-        ),
-        Err(e) => (
-            409,
-            "application/json",
-            json!({"error": e}).to_string().into_bytes(),
-        ),
+        Ok(()) => api_bytes(200, &api::OkResponse { ok: true }),
+        Err(e) => api_bytes(409, &api::ErrorResponse { error: e }),
     }
 }
 
-fn status_json(ctx: &ServeCtx) -> serde_json::Value {
+fn status_json(ctx: &ServeCtx) -> api::StatusResponse {
     let cfg: Result<Config, String> = config::load(&ctx.config_path);
     let store = creance_proxy::load(&ctx.profile).unwrap_or_default();
     let instance = vm::instance_name(&ctx.profile, &vm::environment_dir(&ctx.profile));
-    // VM liveness is what the first-run UI needs after the async /api/up.
     let vm_running = vm::instance_running(&ctx.profile, &instance);
-    // Stage-1 blocker (HANDOFF 2026-11-30 #8): the shield and the wizard's
-    // security step need the gate state. Report it whole; a stopped daemon
-    // is "closed", never an error that hides the rest of the status.
     let gate = (|| {
         let dir = creance_vm::paths::join(&creance_vm::vm::instances_root(&ctx.profile), &instance);
         let client = creance_gate::gate::GateClient::open(&dir).ok()?;
         let status = client.status().ok()?;
-        Some(json!({
-            "state": status.state,
-            "reason": status.reason,
-            "epoch": status.epoch,
-            "opened_at": status.opened_at,
-            "lease_remaining_s": status.lease_remaining_s,
-            "open_for_s": status.open_for_s,
-            "max_open_s": status.max_open_s,
-            "counts": status.counts,
-        }))
-    })()
-    .unwrap_or_else(|| {
-        json!({
-            "state": "closed",
-            "reason": "gate daemon not running",
-            "opened_at": 0,
-            "lease_remaining_s": 0,
+        Some(api::GateStatusResponse {
+            state: status.state.into(),
+            reason: status.reason,
+            epoch: Some(status.epoch),
+            opened_at: status.opened_at,
+            lease_remaining_s: status.lease_remaining_s,
+            open_for_s: Some(status.open_for_s),
+            max_open_s: Some(status.max_open_s),
+            counts: Some(status.counts),
         })
+    })()
+    .unwrap_or_else(|| api::GateStatusResponse {
+        state: api::ApiGateState::Closed,
+        reason: "gate daemon not running".into(),
+        epoch: None,
+        opened_at: 0,
+        lease_remaining_s: 0,
+        open_for_s: None,
+        max_open_s: None,
+        counts: None,
     });
     let setup_completed = std::path::Path::new(&creance_vm::paths::join(
         &vm::state_dir(&ctx.profile),
@@ -1008,52 +1127,53 @@ fn status_json(ctx: &ServeCtx) -> serde_json::Value {
     ))
     .exists();
     let ready = environment_ready(&ctx.profile);
-    let mut value = json!({
-        "instance": instance,
-        "configured": cfg.is_ok(),
-        "setup_completed": setup_completed,
-        "environment_ready": ready,
-        "sources": store.sources.len(),
-        "nodes": store.count(),
-        "selected": store.selected,
-        "core_running": false,
-        "applied": false,
-        "vm_running": vm_running,
-        "gate": gate,
-    });
+    let mut value = api::StatusResponse {
+        instance,
+        configured: cfg.is_ok(),
+        setup_completed,
+        environment_ready: ready,
+        onboarding_complete: onboarding_complete(ctx),
+        up_in_flight: up_in_flight(ctx),
+        sources: store.sources.len(),
+        nodes: store.count(),
+        selected: store.selected,
+        core_running: false,
+        applied: false,
+        vm_running,
+        gate,
+        timezone: None,
+        locale: None,
+        route: None,
+    };
     if let Ok(cfg) = cfg {
         let applied = cfg
             .resolved_proxy_url()
             .and_then(|u| creance_proxy::applied(&ctx.profile, &u, &cfg.proxy_revision));
-        value["applied"] = json!(applied.is_ok());
-        value["timezone"] = json!(cfg.timezone);
-        value["locale"] = json!(cfg.locale);
+        value.applied = applied.is_ok();
+        value.timezone = Some(cfg.timezone);
+        value.locale = Some(cfg.locale);
         if let Ok(applied) = applied {
-            value["route"] = json!(applied.route().unwrap_or_default());
-            value["core_running"] = json!(creance_proxy::service::running(&ctx.profile, &applied));
+            value.route = Some(applied.route().unwrap_or_default());
+            value.core_running = creance_proxy::service::running(&ctx.profile, &applied);
         }
     }
     value
 }
 
-fn nodes_json(ctx: &ServeCtx) -> serde_json::Value {
+fn nodes_json(ctx: &ServeCtx) -> Vec<api::NodeInfo> {
     let store = creance_proxy::load(&ctx.profile).unwrap_or_default();
-    json!(
-        store
-            .sources
-            .iter()
-            .flat_map(|s| s
-                .nodes
-                .iter()
-                .map(|n| json!({
-                    "id": n.id,
-                    "name": n.name,
-                    "type": n.node_type,
-                    "source": s.name,
-                }))
-                .collect::<Vec<_>>())
-            .collect::<Vec<_>>()
-    )
+    store
+        .sources
+        .iter()
+        .flat_map(|s| {
+            s.nodes.iter().map(|n| api::NodeInfo {
+                id: n.id.clone(),
+                name: n.name.clone(),
+                node_type: n.node_type.clone(),
+                source: s.name.clone(),
+            })
+        })
+        .collect()
 }
 
 fn reason(status: u16) -> &'static str {
@@ -1125,7 +1245,7 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let ctx = ServeCtx {
             events: std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
-            up_in_flight: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            up_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
             // A relative profile would resolve against the crate dir —
             // route handlers that touch the profile (gate close on
             // select) then litter the repo tree with t/proxy/.lock.
@@ -1166,13 +1286,20 @@ mod tests {
             profile: profile.to_string_lossy().into_owned(),
             config_path: config_path.clone(),
             events: std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
-            up_in_flight: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            up_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
             token: "test-mutation-token".into(),
         };
         assert_eq!(root_asset(&ctx), "next.html");
-        let (status, _, body) = route(&ctx, "POST", "/api/init", b"{}");
+        let (status, _, body) = route(&ctx, "POST", "/api/init", b"{}", None);
         assert_eq!(status, 200);
         assert!(String::from_utf8_lossy(&body).contains("already_exists"));
+        let (status, _, body) = route(&ctx, "GET", "/api/status", b"", None);
+        assert_eq!(status, 200);
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["onboarding_complete"], false);
+        assert_eq!(v["up_in_flight"], false);
+        assert_eq!(v["gate"]["opened_at"], 0);
+        assert_eq!(v["gate"]["lease_remaining_s"], 0);
         let state = vm::state_dir(&ctx.profile);
         std::fs::create_dir_all(&state).unwrap();
         std::fs::write(
@@ -1180,7 +1307,15 @@ mod tests {
             b"ok\n",
         )
         .unwrap();
+        assert_eq!(root_asset(&ctx), "next.html");
+        let instance = vm::instance_name(&ctx.profile, &vm::environment_dir(&ctx.profile));
+        let marker = vm::instance_marker(&ctx.profile, &instance);
+        std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
+        std::fs::write(&marker, b"ok\n").unwrap();
         assert_eq!(root_asset(&ctx), "index.html");
+        let (_, _, body) = route(&ctx, "GET", "/api/status", b"", None);
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["onboarding_complete"], true);
         std::fs::remove_dir_all(&profile).unwrap();
     }
 
