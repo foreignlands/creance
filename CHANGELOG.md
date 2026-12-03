@@ -22,7 +22,9 @@
 - **托管 CI**：`.github/workflows/ci.yml` 在 macOS + Linux 上跑 `scripts/ci.sh`，
   「跑过 CI」不再依赖记忆。12-03 评审修正 macOS runner 为 `macos-15`
   （`macos-14` 已于 2026-11-02 退役，首个 macOS job 实际未运行）。
-- **首启续跑回填**：serve 侧 `init` 幂等；`/api/up` 运行在途去重；首次启动
+- **首启续跑回填与检查闭环**：Linux doctor 四项工具不再共用 `qemu`
+  名称（避免 React duplicate key）；任一 fail 项存在时禁入创建步骤；
+  serve 侧 `init` 幂等；`/api/up` 运行在途去重；首次启动
   轮询从 4 分钟扩到 20 分钟并给出显式超时；首次完整 `up` 写入
   `environment-ready`，向导在就绪前可重入，不再因 config 已创建而丢回
   legacy 工作台。该标记不使用 `cage-running.json` 兜底：后者在 egress
