@@ -59,6 +59,13 @@ pub fn diagnose(profile: &str, config_path: &str) -> Vec<Check> {
         "ssh-keygen",
         "pgrep",
     ] {
+        let package = match tool {
+            "qemu-system-x86_64" => "qemu-system-x86",
+            "qemu-img" => "qemu-utils",
+            "ssh-keygen" => "openssh-client",
+            "pgrep" => "procps",
+            _ => tool,
+        };
         out.push(Check {
             status: if which(tool).is_some() {
                 Status::Ok
@@ -73,9 +80,7 @@ pub fn diagnose(profile: &str, config_path: &str) -> Vec<Check> {
             detail: if which(tool).is_some() {
                 format!("{tool} available")
             } else {
-                format!(
-                    "not installed; `sudo apt install qemu-system-x86 qemu-utils procps` provides {tool}"
-                )
+                format!("not installed; `sudo apt install {package}` provides {tool}")
             },
         });
     }

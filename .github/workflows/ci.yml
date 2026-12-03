@@ -31,8 +31,5 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: ui/package-lock.json
-      # Tauri-app system deps are not needed by the workspace gate, but the
-      # QEMU-backed creance-vm tests link against them on Linux.
-      - run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev
       - run: cd ui && npm ci
       - run: sh scripts/ci.sh
