@@ -8,6 +8,8 @@ export type InitResponse = { ok: boolean, already_exists?: boolean, };
 
 export type SetupRequest = { memory: number, cpus: number, };
 
+export type SetupProgressResponse = { phase: string, };
+
 export type AcceptedResponse = { accepted: boolean, already_running?: boolean, run_id?: number, };
 
 export type Event = { at: number, action: string, ok: boolean, error: unknown, run_id?: number, };

@@ -17,6 +17,28 @@ pub fn state_dir(profile: &str) -> String {
     paths::join(profile, "state")
 }
 
+/// Coarse setup phase marker consumed by the local workbench while a setup
+/// request is in flight. It is intentionally a small stable key, not a log.
+pub fn write_setup_progress(profile: &str, phase: &str) {
+    let state = state_dir(profile);
+    let _ = std::fs::create_dir_all(&state);
+    let path = paths::join(&state, "setup-progress");
+    let _ = crate::write_private_atomic(&path, phase.as_bytes());
+}
+
+pub fn read_setup_progress(profile: &str) -> Option<String> {
+    let path = paths::join(&state_dir(profile), "setup-progress");
+    std::fs::read_to_string(path)
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+}
+
+pub fn clear_setup_progress(profile: &str) {
+    let path = paths::join(&state_dir(profile), "setup-progress");
+    let _ = std::fs::remove_file(path);
+}
+
 /// What a fresh environment is built from — backend-neutral.
 #[derive(Clone, Debug)]
 pub struct SetupOptions {

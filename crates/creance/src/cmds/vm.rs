@@ -182,6 +182,7 @@ pub fn cmd_escape_test() -> i32 {
 
 pub fn cmd_setup(memory: u32, cpus: u32) -> i32 {
     let path = config::config_path();
+    creance_vm::vm::write_setup_progress(&profile(), "validating");
     let cfg = match config::load(&path) {
         Ok(c) => c,
         Err(e) => return fail(e),
@@ -213,6 +214,7 @@ pub fn cmd_setup(memory: u32, cpus: u32) -> i32 {
     // `<profile>-downloads` fallback) — Lima warns on a missing mount
     // source and QEMU's share is just as dead. Materialize it before
     // the backend sees the path.
+    creance_vm::vm::write_setup_progress(&profile, "preparing");
     if let Err(e) = std::fs::create_dir_all(&options.workspace) {
         return fail(format!(
             "cannot create environment dir {}: {e}",
@@ -227,6 +229,7 @@ pub fn cmd_setup(memory: u32, cpus: u32) -> i32 {
     // The VM disk goes; the host workspace does not.
     let had_instance = Path::new(&creance_vm::vm::instance_marker(&profile, &instance)).exists();
     if had_instance {
+        creance_vm::vm::write_setup_progress(&profile, "rebuilding");
         println!("rebuilding existing instance {instance} (VM disk replaced; workspace untouched)");
         let code = creance_vm::vm::delete(&profile, &instance);
         if code != 0 {
@@ -249,8 +252,10 @@ pub fn cmd_setup(memory: u32, cpus: u32) -> i32 {
             }
         }
     }
+    creance_vm::vm::write_setup_progress(&profile, "creating");
     let code = creance_vm::vm::setup_instance(&profile, &instance, &options);
     if code == 0 {
+        creance_vm::vm::write_setup_progress(&profile, "finalizing");
         // F-033: the fingerprint the VM was promised at creation. The
         // escape probe compares the live config against this snapshot —
         // drift after a config change means the VM and profile disagree
@@ -262,6 +267,7 @@ pub fn cmd_setup(memory: u32, cpus: u32) -> i32 {
         if let Err(e) = std::fs::write(&stamp, cfg.guest_fingerprint()) {
             return fail(format!("cannot write fingerprint stamp: {e}"));
         }
+        creance_vm::vm::write_setup_progress(&profile, "done");
         println!("instance {instance} created; run `creance up` to start it");
     }
     code

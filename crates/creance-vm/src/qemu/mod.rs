@@ -203,7 +203,9 @@ pub fn setup_instance(
     // the profile dir's 0700 already fences it, this is defense-in-depth.
     crate::private::ensure_private_dir(&state).map_err(|e| e.to_string())?;
     crate::private::ensure_private_dir(&vm::instances_root(profile)).map_err(|e| e.to_string())?;
+    vm::write_setup_progress(profile, "downloading-image");
     image::ensure_base_image(&state)?;
+    vm::write_setup_progress(profile, "creating-disk");
     std::fs::create_dir_all(&options.workspace).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     crate::private::ensure_private_dir(&dir).map_err(|e| e.to_string())?;

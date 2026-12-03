@@ -27,7 +27,7 @@
 | 未配置 | `config.json` 不存在或无可达节点 | 现有：`config::load` 错误 + store.nodes==0（`/api/status` 已暴露 nodes/sources） |
 | 前置检查 | 向导第 1 屏 | ✅ `/api/doctor` 已暴露结构化 `{status,name,detail}[]`；创建前阻塞 fail 项 |
 | 接入代理 | 向导第 2 屏 | ✅ `/api/nodes` + `selected` + import/select 端点已接入向导；联网验证、出口地区绑定仍未整合进该屏 |
-| 创建中 | setup 进行中 | 需新增：provision 阶段进度（现有 provision 日志行 + done 标记可派生阶段） |
+| 创建中 | setup 进行中 | ✅ `/api/setup-progress` 暴露粗粒度阶段（镜像下载/建盘/收尾）；setup 仍非异步任务，跨重续跑与 provision 内细粒度进度仍需新增 |
 | 已停止 | 实例存在但未运行 | 部分现有：`/api/status.vm_running` 布尔；完整 `vm_state` 枚举仍需新增 |
 | 启动中 | up 进行中 | ✅ `/api/status.up_in_flight` + `/api/up` 返回 `run_id` + `/api/events[].run_id`；跨 serve 重启/CLI 并发的全局锁仍需新增；当前 stop/setup 在启动在途时返回 409，避免把半途环境撕开，后续需要真正的取消/超时语义 |
 | 联网验证中 | 核心启动→出口观测→开闸的序列 | 现有：`core_running`（已有）；需新增：开闸状态 |

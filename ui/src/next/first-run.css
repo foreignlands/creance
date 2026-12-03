@@ -146,3 +146,4 @@
 .fr__more { display: flex; flex-direction: column; gap: var(--sp-3); }
 .fr__more > summary { cursor: pointer; color: var(--text-2); font-size: var(--text-sm); line-height: var(--text-sm-lh); }
 .fr__more[open] > summary { margin-bottom: var(--sp-3); }
+.fr__progressrow { display: flex; align-items: center; gap: var(--sp-2); font-size: var(--text-sm); line-height: var(--text-sm-lh); color: var(--text); }

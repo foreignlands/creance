@@ -701,6 +701,13 @@ fn route(
             ctx.push_event("stop", status, &value);
             (status, "application/json", value.to_string().into_bytes())
         }
+        ("GET", "/api/setup-progress") => api_bytes(
+            200,
+            &api::SetupProgressResponse {
+                phase: creance_vm::vm::read_setup_progress(&ctx.profile)
+                    .unwrap_or_else(|| "idle".to_owned()),
+            },
+        ),
         ("GET", "/api/events") => api_bytes(
             200,
             &api::EventsResponse {
@@ -1330,6 +1337,31 @@ mod tests {
         let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(v["onboarding_complete"], true);
         std::fs::remove_dir_all(&profile).unwrap();
+    }
+
+    #[test]
+    fn setup_progress_endpoint_reads_the_profile_marker() {
+        let profile = std::env::temp_dir()
+            .join(format!("creance-progress-test-{}", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
+        creance_vm::vm::write_setup_progress(&profile, "downloading-image");
+        let ctx = ServeCtx {
+            profile: profile.clone(),
+            config_path: "/nonexistent".into(),
+            events: std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
+            up_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
+            token: "test-mutation-token".into(),
+        };
+        let (status, _, body) = route(&ctx, "GET", "/api/setup-progress", b"", None);
+        assert_eq!(status, 200);
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["phase"], "downloading-image");
+        creance_vm::vm::clear_setup_progress(&profile);
+        let (_, _, body) = route(&ctx, "GET", "/api/setup-progress", b"", None);
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["phase"], "idle");
+        let _ = std::fs::remove_dir_all(profile);
     }
 
     #[test]

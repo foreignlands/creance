@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Boxes, Check, ExternalLink, ShieldCheck } from '../ui/icons';
-import type { AcceptedResponse, DoctorCheck, EventsResponse, ImportedResponse, NodeInfo, ScanLocalResponse, StatusResponse } from '../api/types.gen';
+import type { AcceptedResponse, DoctorCheck, EventsResponse, ImportedResponse, NodeInfo, ScanLocalResponse, SetupProgressResponse, StatusResponse } from '../api/types.gen';
 
 type CheckResult = DoctorCheck;
 export type Step = 'welcome' | 'doctor' | 'setup' | 'proxy' | 'up' | 'done';
@@ -58,6 +58,22 @@ function Stepper({ current }: { current: number }) {
   );
 }
 
+function setupPhaseLabel(phase: string): string {
+  const labels: Record<string, string> = {
+    starting: '正在提交创建请求…',
+    idle: '等待创建开始…',
+    validating: '检查配置与身份…',
+    preparing: '准备工作目录…',
+    rebuilding: '清理旧环境磁盘…',
+    creating: '创建虚拟磁盘…',
+    'downloading-image': '下载 Ubuntu 镜像（仅首次）…',
+    'creating-disk': '写入虚拟磁盘与 cloud-init…',
+    finalizing: '写入环境指纹…',
+    done: '创建完成',
+  };
+  return labels[phase] ?? `正在创建：${phase}`;
+}
+
 export function FirstRun({ initialStep = 'welcome' }: { initialStep?: Step }) {
   const [step, setStep] = useState<Step>(initialStep);
   const [checks, setChecks] = useState<CheckResult[]>([]);
@@ -75,6 +91,7 @@ export function FirstRun({ initialStep = 'welcome' }: { initialStep?: Step }) {
   const [pasteContent, setPasteContent] = useState('');
   const [localConfigs, setLocalConfigs] = useState<ScanLocalResponse['found']>([]);
   const [proxyNotice, setProxyNotice] = useState('');
+  const [setupPhase, setSetupPhase] = useState('idle');
 
   async function start() {
     setBusy(true);
@@ -100,12 +117,20 @@ export function FirstRun({ initialStep = 'welcome' }: { initialStep?: Step }) {
   async function setup() {
     setBusy(true);
     setError('');
+    setSetupPhase('starting');
+    const timer = window.setInterval(() => {
+      void fetch('/api/setup-progress')
+        .then((r) => r.json())
+        .then((p: SetupProgressResponse) => setSetupPhase(p.phase || 'idle'))
+        .catch(() => {});
+    }, 1000);
     try {
       await post('/api/setup', { memory, cpus });
       setStep('up');
     } catch (e) {
       setError(String(e));
     } finally {
+      window.clearInterval(timer);
       setBusy(false);
     }
   }
@@ -323,16 +348,24 @@ export function FirstRun({ initialStep = 'welcome' }: { initialStep?: Step }) {
                 </div>
               )}
               {step === 'setup' && (
-                <div className="fr__row">
-                  <label className="fr__field">
-                    内存（GB）
-                    <input className="fr__input" type="number" min={4} max={32} value={memory} onChange={(e) => setMemory(Number(e.target.value) || 8)} />
-                  </label>
-                  <label className="fr__field">
-                    CPU
-                    <input className="fr__input" type="number" min={2} max={16} value={cpus} onChange={(e) => setCpus(Number(e.target.value) || 4)} />
-                  </label>
-                </div>
+                busy ? (
+                  <div className="fr__panel" aria-live="polite">
+                    <div className="fr__paneltitle">正在创建环境</div>
+                    <div className="fr__progressrow"><span className="fr__dot" />{setupPhaseLabel(setupPhase)}</div>
+                    <p className="fr__hint">首次创建需要下载 Ubuntu 镜像并写入虚拟磁盘；镜像缓存后，重建会快很多。</p>
+                  </div>
+                ) : (
+                  <div className="fr__row">
+                    <label className="fr__field">
+                      内存（GB）
+                      <input className="fr__input" type="number" min={4} max={32} value={memory} onChange={(e) => setMemory(Number(e.target.value) || 8)} />
+                    </label>
+                    <label className="fr__field">
+                      CPU
+                      <input className="fr__input" type="number" min={2} max={16} value={cpus} onChange={(e) => setCpus(Number(e.target.value) || 4)} />
+                    </label>
+                  </div>
+                )
               )}
               {step === 'proxy' && (
                 <>

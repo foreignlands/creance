@@ -31,6 +31,11 @@ pub struct SetupRequest {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct SetupProgressResponse {
+    pub phase: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
 pub struct AcceptedResponse {
     pub accepted: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -252,6 +257,7 @@ pub fn typescript_declarations() -> String {
     decl::<OkResponse>(&mut out, &cfg);
     decl::<InitResponse>(&mut out, &cfg);
     decl::<SetupRequest>(&mut out, &cfg);
+    decl::<SetupProgressResponse>(&mut out, &cfg);
     decl::<AcceptedResponse>(&mut out, &cfg);
     decl::<Event>(&mut out, &cfg);
     decl::<EventsResponse>(&mut out, &cfg);
