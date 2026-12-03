@@ -665,11 +665,7 @@ fn route(
                             api::error_json("启动线程异常退出；详情见 workbench 日志"),
                         ),
                     };
-                    push_event(&events, "up", status, value, Some(run_id));
-                    let mut state = up_state.lock().unwrap_or_else(|e| e.into_inner());
-                    if state.run_id == run_id {
-                        state.in_flight = false;
-                    }
+                    finish_up_run(&events, &up_state, run_id, status, value);
                 });
             if let Err(e) = spawned {
                 let mut state = ctx.up_state.lock().unwrap_or_else(|e| e.into_inner());
@@ -1034,6 +1030,23 @@ fn push_event(
     }
 }
 
+fn finish_up_run(
+    events: &std::sync::Mutex<std::collections::VecDeque<api::Event>>,
+    up_state: &std::sync::Mutex<UpState>,
+    run_id: u64,
+    status: i32,
+    value: serde_json::Value,
+) {
+    // Event publication and clearing in_flight are one state transition:
+    // otherwise a request squeezing between them can attach to the finished
+    // run_id and immediately consume its terminal event as if it were new.
+    let mut state = up_state.lock().unwrap_or_else(|e| e.into_inner());
+    push_event(events, "up", status, value, Some(run_id));
+    if state.run_id == run_id {
+        state.in_flight = false;
+    }
+}
+
 impl ServeCtx {
     fn push_event(&self, action: &str, status: u16, value: &serde_json::Value) {
         push_event(
@@ -1317,6 +1330,22 @@ mod tests {
         let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(v["onboarding_complete"], true);
         std::fs::remove_dir_all(&profile).unwrap();
+    }
+
+    #[test]
+    fn finishing_up_publishes_terminal_event_and_clears_in_flight() {
+        let events = std::sync::Mutex::new(std::collections::VecDeque::new());
+        let up_state = std::sync::Mutex::new(UpState {
+            in_flight: true,
+            run_id: 7,
+        });
+        finish_up_run(&events, &up_state, 7, 0, serde_json::Value::Null);
+        assert!(!up_state.lock().unwrap().in_flight);
+        let events = events.lock().unwrap();
+        let event = events.back().unwrap();
+        assert_eq!(event.action, "up");
+        assert_eq!(event.run_id, Some(7));
+        assert!(event.ok);
     }
 
     #[test]
