@@ -29,24 +29,21 @@ const CHECK_BUDGET: Duration = Duration::from_secs(25);
 use crate::ui_assets;
 
 fn root_asset(ctx: &ServeCtx) -> &'static str {
-    let instance = vm::instance_name(&ctx.profile, &vm::environment_dir(&ctx.profile));
-    if config::load(&ctx.config_path).is_ok() && environment_ready(&ctx.profile, &instance) {
+    if config::load(&ctx.config_path).is_ok() && environment_ready(&ctx.profile) {
         "index.html"
     } else {
         "next.html"
     }
 }
 
-fn environment_ready(profile: &str, instance: &str) -> bool {
+fn environment_ready(profile: &str) -> bool {
+    // Only the explicit marker ends onboarding. It is written at the end of a
+    // successful up pipeline; older environments run one short idempotent up
+    // once to mint it. cage-running.json is deliberately not a fallback: it is
+    // recorded before the egress proof and gate sync, so it can outlive a
+    // pipeline that failed later.
     let state = vm::state_dir(profile);
-    if std::path::Path::new(&creance_vm::paths::join(&state, "environment-ready")).exists() {
-        return true;
-    }
-    // Migration fallback for environments completed before the marker existed:
-    // cage-running.json is written only after a successful backend start. New
-    // installations use the explicit marker above as the source of truth.
-    let dir = creance_vm::paths::join(&vm::instances_root(profile), instance);
-    std::path::Path::new(&creance_vm::paths::join(&dir, "cage-running.json")).exists()
+    std::path::Path::new(&creance_vm::paths::join(&state, "environment-ready")).exists()
 }
 
 fn embedded_asset(path: &str) -> Option<(&'static str, &'static [u8])> {
@@ -1010,7 +1007,7 @@ fn status_json(ctx: &ServeCtx) -> serde_json::Value {
         "fingerprint.txt",
     ))
     .exists();
-    let ready = environment_ready(&ctx.profile, &instance);
+    let ready = environment_ready(&ctx.profile);
     let mut value = json!({
         "instance": instance,
         "configured": cfg.is_ok(),
