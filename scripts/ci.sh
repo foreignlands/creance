@@ -1,4 +1,5 @@
 #!/bin/sh
+unset CREANCE_WRITE_API_TYPES 2>/dev/null || true
 # One-command verification: formatting, lints, tests, release build.
 #
 # --locked everywhere: CI verifies the LOCKFILE we ship; accidental

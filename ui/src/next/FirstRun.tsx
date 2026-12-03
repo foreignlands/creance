@@ -113,8 +113,8 @@ export function FirstRun({ initialStep = 'welcome' }: { initialStep?: Step }) {
       let completed = false;
       for (let i = 0; i < 600; i++) {
         await new Promise((r) => setTimeout(r, 2000));
-        const events = (await fetch('/api/events').then((r) => r.json()).catch(() => ({ events: [] }))) as EventsResponse;
         const status = (await fetch('/api/status').then((r) => r.json()).catch(() => ({}))) as { up_in_flight?: boolean };
+        const events = (await fetch('/api/events').then((r) => r.json()).catch(() => ({ events: [] }))) as EventsResponse;
         setFeed(events.events ?? []);
         const done = (events.events ?? [])
           .filter((e) => e.action === 'up' && e.run_id === runId)
