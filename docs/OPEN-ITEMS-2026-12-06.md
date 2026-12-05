@@ -10,8 +10,8 @@
 | P0 vz-native spike：macOS 直接驱动 Virtualization.framework，补单出口第二层；同时是 suspend/resume 性能卖点的前提 | ❌ | `docs/BRIEF-2026-12-02-vz-native.md` |
 | P1 指纹纠偏 | 🟡 | `docs/BRIEF-2026-12-02-fingerprint-fixes.md` |
 | ├ F7 Datadog 遥测拦截 | ✅ | `TELEMETRY_KEYWORDS` REJECT 已落地 |
-| ├ MAIN world + all_frames 注入覆盖、弱断言修复 | ✅ | provision.rs `fingerprint_injection_leg_is_present_and_armed` |
-| ├ F1 GPU 串仍是 Windows Direct3D11（4 处，Linux 环境自相矛盾） | ❌ | `crates/creance-vm/src/deviceprofile.rs` |
+| ├ MAIN world + all_frames 注入覆盖、弱断言修复 | ✅（消亡） | 2026-12-06 起 JS 注入整体移除，Worker/iframe/toString 旁路随攻击面消失 |
+| ├ F1 GPU 串仍是 Windows Direct3D11（4 处，Linux 环境自相矛盾） | ✅ | 采用任务书 b 的扩展版：删除 GPU/硬件 JS 伪造，真实 Linux 回答优先于自相矛盾伪装 |
 | ├ F2 Xvnc 仍固定 1280x800，未跟随伪装分辨率 | ✅ | 已跟随 DeviceProfile；availHeight 不再做 Windows 任务栏假设 |
 | └ F6 浏览器仍带 `--no-sandbox` | ✅ | CfT `chrome_sandbox` 改 root-setuid，启动参数已移除 |
 | macOS 单出口第二层短期宿主侧方案 | ❌ | 等 P0 spike 结论 |
@@ -19,11 +19,11 @@
 ## 二、stage0 / serve（`docs/REVIEW-2026-12-05-stage0.md` 明示保留）
 
 - **network-verify 正路径未端到端验证**——需业主在 macOS 用真实订阅跑一次；唯一阻塞「首启可信」的验证缺口，AI 无法自闭环
-- setup 仍是同步长请求，不是跨重入可恢复的异步任务
+- ~~setup 仍是同步长请求~~ ✅ `/api/setup` 已按 run_id 异步化，重载/重复点击可恢复等待；但与 up 的互斥仍只在同一 serve 进程内成立
 - up/setup/stop 跨进程互斥不完整
 - `/api/check` 无结构化分阶段结果
-- 安全检查结果持久化、完整 `vm_state` 枚举、显式出口 drift 布尔
-- `ui/src/api/client.ts` 统一客户端未抽取（`types.gen.ts` 已生成且有新鲜度测试，底座已就位）
+- 安全检查结果持久化未做；`vm_state` 枚举与配置指纹 drift 布尔已进 `/api/status` ✅（出口证据 drift 仍由 exit policy/escape 探针分层表达）
+- ~~`ui/src/api/client.ts` 统一客户端未抽取~~ ✅ 已抽取并由 next/boot/statusStore/FirstRun 使用；legacy vanilla JS 仍保留自有封装，随 React 化淘汰
 - `docs/design` 体积膨胀未治理
 
 ## 三、前端与产品
@@ -56,7 +56,6 @@
 ## 建议顺序
 
 1. 业主在 macOS 用真实订阅验证 network-verify 正路径（唯一非 AI 闭环项）
-2. F1/F2/F6 指纹纠偏：小改动、负收益转正，一个执行者会话可完成
-3. P0 vz spike：同时解锁安全缺口与性能卖点
-4. 签名公证：决定同事能否试用
-5. legacy 工作台 React 化：决定产品卖相
+2. P0 vz spike：同时解锁安全缺口与性能卖点
+3. 签名公证：决定同事能否试用
+4. legacy 工作台 React 化：决定产品卖相

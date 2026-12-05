@@ -57,13 +57,11 @@ pub fn guest_bootstrap(
         .iter()
         .map(|h| format!("    - {h}/32\n"))
         .collect::<String>();
-    // B 类 L1：浏览器指纹注入扩展——设备画像从 username（本身是种子
-    // 派生、跨重建稳定）派生；JS 模板在 format! 之外拼装，绕开
-    // 大括号转义地狱。
+    // B 类 L1 纠偏后的设备画像：只提供 provision 能变成事实的
+    // 稳定屏幕尺寸（由 username 派生、跨重建稳定）；不再渲染 JS 注入。
     let device = crate::deviceprofile::DeviceProfile::derive(username);
     let screen_width = device.screen_width;
     let screen_height = device.screen_height;
-    let inject_js = crate::deviceprofile::INJECT_JS.replace("__DEVICEJSON__", &device.json());
     format!(
         r#"#!/bin/sh
 set -e
@@ -112,7 +110,6 @@ case "${{1:-start}}" in
     CREANCE_TZ="$(cat "${{HOME:-/tmp}}/.creance-tz" 2>/dev/null || echo "$SESSION_TZ")"
     setsid env TZ="$CREANCE_TZ" DISPLAY=:99 LANG="$SESSION_LOCALE" \
       /usr/local/bin/creance-browser --lang="$SESSION_LANGUAGE" \
-      --load-extension=/usr/local/share/creance-fp \
       --start-maximized about:blank >>"$TL" 2>&1 &
     # STRICT-REVIEW §5.3 第二层：guest 不再有 websockify/Python 串流面——
     # Xvnc:5900 由宿主 Rust 桥经 ssh -W 直抵，noVNC 资产宿主内嵌。
@@ -261,17 +258,6 @@ RestartSec=3
 WantedBy=default.target
 GATEWIREUNIT
 systemctl --global enable creance-gatewire.service
-# B 类 L1：浏览器指纹注入扩展（path-c 诚实范围：JS 层钩子覆盖浅
-# 中层指纹采集，深度对抗不承诺——见 docs/B-CLASS-RESEARCH.md）。
-# manifest 走 MV3 MAIN world document_start——isolated world 的覆盖
-# 影响不到页面 navigator，必须 MAIN。
-mkdir -p /usr/local/share/creance-fp
-cat > /usr/local/share/creance-fp/manifest.json <<'FPMANIFEST'
-{{"manifest_version": 3, "name": "creance-fp", "version": "1.0", "content_scripts": [{{"matches": ["<all_urls>"], "js": ["inject.js"], "run_at": "document_start", "world": "MAIN", "all_frames": true, "match_origin_as_fallback": true}}]}}
-FPMANIFEST
-cat > /usr/local/share/creance-fp/inject.js <<'FPJS'
-__INJECTJS__
-FPJS
 # Toolchain installs are best-effort (F-031) AND time-bounded (F-054):
 # `|| true` guards against failure, but a network BLACKHOLE neither
 # fails nor succeeds — the provisioner's own timeout then killed the
@@ -566,7 +552,6 @@ GUEST_HOME=$(getent passwd {username} | cut -d: -f6)
 [ -n "$GUEST_HOME" ] && rm -f "$GUEST_HOME/password" || true
 "#
     )
-    .replace("__INJECTJS__", &inject_js)
 }
 
 #[cfg(test)]
@@ -820,8 +805,8 @@ mod tests {
         let norm: String = s.chars().filter(|c| *c != '\'' && *c != '"').collect();
         assert_eq!(
             norm.matches("cat >").count(),
-            14,
-            "9 件原有 + creance-egress 四件（0.9.4）+ DNS drop-in 一件（TUN 接管 systemd-resolved 上游）——{s}"
+            12,
+            "原基础文件 + creance-egress 四件（0.9.4）+ DNS drop-in 一件；浏览器指纹扩展两件已随 JS 注入移除——{s}"
         );
         // Navigation/side-write verbs are banned outright: a `cd` into
         // the unit dir plus a relative `cat > x` writes a second unit
@@ -1357,37 +1342,13 @@ mod tests {
     }
 
     #[test]
-    fn fingerprint_injection_leg_is_present_and_armed() {
-        // B-L1 mutation pins: dropping the extension leg, the load flag,
-        // or downgrading world/run_at must all fail here.
+    fn browser_surface_is_real_and_self_consistent() {
+        // Mutation pins: the browser must not load a JS fingerprint-extension
+        // at all; the real X display carries the stable screen answer instead.
         let s = script();
-        assert!(
-            s.contains("mkdir -p /usr/local/share/creance-fp"),
-            "extension dir leg"
-        );
-        assert!(
-            s.contains("--load-extension=/usr/local/share/creance-fp"),
-            "the browser start must load the injection extension"
-        );
-        assert!(
-            s.contains("\"world\": \"MAIN\"") || s.contains("\"world\":\"MAIN\""),
-            "manifest pins not found"
-        );
-        let manifest = s.split("FPMANIFEST").nth(1).expect("manifest heredoc");
-        assert!(
-            manifest.contains("\"run_at\": \"document_start\""),
-            "{manifest}"
-        );
-        assert!(manifest.contains("\"world\": \"MAIN\""), "{manifest}");
-        assert!(manifest.contains("\"all_frames\": true"), "{manifest}");
-        assert!(
-            manifest.contains("\"match_origin_as_fallback\": true"),
-            "{manifest}"
-        );
-        assert!(
-            manifest.contains("\"matches\": [\"<all_urls>\"]"),
-            "{manifest}"
-        );
+        assert!(!s.contains("--load-extension=/usr/local/share/creance-fp"));
+        assert!(!s.contains("match_origin_as_fallback"));
+        assert!(!s.contains("__INJECTJS__"));
         let device = crate::deviceprofile::DeviceProfile::derive("dev0123abcd");
         assert!(
             s.contains(&format!(
@@ -1408,20 +1369,9 @@ mod tests {
             s.contains("chmod 4755 /usr/local/lib/creance-chrome/chrome_sandbox"),
             "the CfT sandbox helper must be setuid root"
         );
-        // the inject payload itself — main-world hooks, no VM tells
-        let js = s.split("FPJS").nth(1).expect("inject heredoc");
-        assert!(js.contains("37446"), "UNMASKED_RENDERER hook, {js}");
-        assert!(js.contains("hardwareConcurrency"), "{js}");
-        assert!(
-            !js.contains("__DEVICEJSON__"),
-            "device json must be substituted"
-        );
-        assert!(!js.contains("llvmpipe"), "{js}");
-        assert!(!js.contains("SwiftShader"), "{js}");
-        // fonts are part of the browser-plausibility surface
         assert!(
             s.contains("fonts-liberation"),
-            "fonts must ride the socat line"
+            "fonts must ride the toolchain"
         );
     }
 }

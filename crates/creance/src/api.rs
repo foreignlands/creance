@@ -127,6 +127,14 @@ pub struct ExitPolicyStatus {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+pub enum VmState {
+    Missing,
+    Stopped,
+    Running,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
 pub struct StatusResponse {
     pub instance: String,
     pub configured: bool,
@@ -136,6 +144,7 @@ pub struct StatusResponse {
     /// the first-run router and the frontend must share this single fact.
     pub onboarding_complete: bool,
     pub up_in_flight: bool,
+    pub setup_in_flight: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub config_error: Option<String>,
@@ -145,6 +154,12 @@ pub struct StatusResponse {
     pub core_running: bool,
     pub applied: bool,
     pub vm_running: bool,
+    pub vm_state: VmState,
+    /// Some(true/false) when the setup-pinned fingerprint exists and can be
+    /// compared with the current config; None means "unknown", never "clean".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub config_drift: Option<bool>,
     pub gate: GateStatusResponse,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -314,6 +329,7 @@ pub fn typescript_declarations() -> String {
     decl::<GateStatusResponse>(&mut out, &cfg);
     decl::<ExitEvidenceResponse>(&mut out, &cfg);
     decl::<ExitPolicyStatus>(&mut out, &cfg);
+    decl::<VmState>(&mut out, &cfg);
     decl::<StatusResponse>(&mut out, &cfg);
     decl::<NodeInfo>(&mut out, &cfg);
     decl::<ImportRequest>(&mut out, &cfg);
@@ -367,6 +383,7 @@ mod tests {
             environment_ready: false,
             onboarding_complete: false,
             up_in_flight: false,
+            setup_in_flight: false,
             config_error: None,
             sources: 0,
             nodes: 0,
@@ -374,6 +391,8 @@ mod tests {
             core_running: false,
             applied: false,
             vm_running: false,
+            vm_state: VmState::Missing,
+            config_drift: None,
             gate: GateStatusResponse {
                 state: ApiGateState::Closed,
                 reason: "gate daemon not running".into(),
@@ -402,6 +421,8 @@ mod tests {
         );
         assert_eq!(v["onboarding_complete"], false);
         assert_eq!(v["up_in_flight"], false);
+        assert_eq!(v["vm_state"], "missing");
+        assert!(v.get("config_drift").is_none());
         for absent in ["timezone", "locale", "route"] {
             assert!(v.get(absent).is_none(), "{absent} must be absent");
         }

@@ -1,6 +1,7 @@
 import { createRoot } from 'react-dom/client';
 import { ConfigRepair, FirstRun } from './FirstRun';
 import type { StatusResponse } from '../api/types.gen';
+import { apiGet } from '../api/client';
 import '../ui/tokens.css';
 import './first-run.css';
 
@@ -12,9 +13,7 @@ async function boot() {
   // itself is not executing (not a first-run logic problem).
   root.render(<div style={{ padding: 40, color: '#f2f2f4', fontSize: 14 }}>creance booting…</div>);
   try {
-    const status = (await fetch('/api/status')
-      .then((r) => r.json())
-      .catch(() => ({}))) as Partial<StatusResponse>;
+    const status = await apiGet<StatusResponse>('/api/status').catch(() => ({}) as Partial<StatusResponse>);
     if (status.config_error) {
       root.render(<ConfigRepair error={status.config_error} />);
       return;

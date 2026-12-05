@@ -85,3 +85,12 @@
 - 实机证据：F1–F3 的测试页截图（两种 persona 各一张），F7 探针输出与退出码。
 - CHANGELOG 条目；`docs/THREAT-MODEL.md` 增补「用户群同构」一条边界说明。
 - 平台：macOS 实测为主；Linux 未跑标「未验证平台」。
+
+## 实施结论（2026-12-06）
+
+最终选择比 F1-b 更彻底的一致性路线：不再用 JS 内容脚本伪造 GPU、
+hardwareConcurrency、deviceMemory 或 screen。Xvnc 真实几何跟随稳定设备画像，
+硬件/GPU 交给真实 Linux 环境回答。这样 MAIN world、iframe、Worker、
+`toString`、能力矩阵四类旁路整体消失；代价是浅层采集会看到普通 Linux VM
+特征。这是有意取舍：自相矛盾的强伪装比普通事实更容易定罪。后续若要加强，
+只能重新评估补丁级/浏览器层方案，不得恢复纯 JS 注入。

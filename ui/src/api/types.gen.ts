@@ -26,12 +26,19 @@ export type ExitEvidenceResponse = { ip: string, country: string, observed_at: n
 
 export type ExitPolicyStatus = { mode: string, scope: string, ip?: string, country_code?: string, };
 
+export type VmState = "missing" | "stopped" | "running";
+
 export type StatusResponse = { instance: string, configured: boolean, setup_completed: boolean, environment_ready: boolean, 
 /**
  * True only when a loadable config and the completed-up marker agree;
  * the first-run router and the frontend must share this single fact.
  */
-onboarding_complete: boolean, up_in_flight: boolean, config_error?: string, sources: number, nodes: number, selected: string, core_running: boolean, applied: boolean, vm_running: boolean, gate: GateStatusResponse, timezone?: string, locale?: string, route?: Array<string>, exit?: ExitEvidenceResponse, exit_bind?: ExitPolicyStatus, };
+onboarding_complete: boolean, up_in_flight: boolean, setup_in_flight: boolean, config_error?: string, sources: number, nodes: number, selected: string, core_running: boolean, applied: boolean, vm_running: boolean, vm_state: VmState, 
+/**
+ * Some(true/false) when the setup-pinned fingerprint exists and can be
+ * compared with the current config; None means "unknown", never "clean".
+ */
+config_drift?: boolean, gate: GateStatusResponse, timezone?: string, locale?: string, route?: Array<string>, exit?: ExitEvidenceResponse, exit_bind?: ExitPolicyStatus, };
 
 export type NodeInfo = { id: string, name: string, type: string, source: string, };
 

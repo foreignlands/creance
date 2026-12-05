@@ -4,6 +4,18 @@
 
 ### 2026-12-06 指纹与浏览器沙箱纠偏
 
+- **前端 API 客户端统一**：`ui/src/api/client.ts` 集中 GET/POST、JSON 错误
+  展开与 mutation token；首启、boot 与状态轮询不再各自拼 fetch。
+- **浏览器指纹注入整体移除**：评审结论落地——JS 层伪造 GPU/hardware/screen
+  的 Worker、iframe、`toString` 与能力矩阵旁路太多，矛盾比伪装更容易被
+  检测。现在只保留 provision 能变成事实的稳定屏幕尺寸；GPU 与硬件回答
+  交由真实 Linux 环境，后续若要加强只允许评估补丁级方案。
+- **setup 异步化与状态机补齐**：`/api/setup` 不再把浏览器挂在分钟级请求上，
+  与 `/api/up` 一样返回 `run_id` 并可跨重载恢复等待；setup/up 在同一 serve
+  进程内原子互斥，stop 会拒绝已知进行中的创建/启动；跨进程互斥仍待做。`/api/status` 增加 `setup_in_flight`、`vm_state`
+  （missing/stopped/running）与 `config_drift`（未知时省略，绝不谎称干净）。
+
+
 - **Xvnc 几何跟随设备画像**：OAuth/桌面通道不再固定 1280x800，注入的
   screen/avail 值去掉 Windows 任务栏式 `-40` 假设，Xvnc、screen 与浏览器
   窗口口径保持一致。

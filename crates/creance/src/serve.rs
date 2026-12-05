@@ -83,6 +83,8 @@ pub fn serve(profile: &str, config_path: &str, port: u16) -> Result<(), String> 
     // own, so /api/events only ever saw its own "serve" event).
     let events = std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new()));
     let up_state = std::sync::Arc::new(std::sync::Mutex::new(UpState::default()));
+    let setup_state = std::sync::Arc::new(std::sync::Mutex::new(UpState::default()));
+    let lifecycle_lock = std::sync::Arc::new(std::sync::Mutex::new(()));
     push_event(&events, "serve", 0, serde_json::Value::Null, None);
     for stream in listener.incoming().flatten() {
         // A local process must not be able to thread-flood the workbench.
@@ -98,6 +100,8 @@ pub fn serve(profile: &str, config_path: &str, port: u16) -> Result<(), String> 
             config_path: config_path.to_owned(),
             events: events.clone(),
             up_state: up_state.clone(),
+            setup_state: setup_state.clone(),
+            lifecycle_lock: lifecycle_lock.clone(),
             token: token.clone(),
         };
         std::thread::spawn(move || {
@@ -138,6 +142,11 @@ struct ServeCtx {
     /// First boot can take minutes; concurrent /api/up callers must attach to
     /// the same boot instead of racing two backend setup/start paths.
     up_state: std::sync::Arc<std::sync::Mutex<UpState>>,
+    setup_state: std::sync::Arc<std::sync::Mutex<UpState>>,
+    /// Serializes the check+begin pair for setup/up. Separate job states alone
+    /// still allow each side to pass its "other job" check before either marks
+    /// itself in-flight.
+    lifecycle_lock: std::sync::Arc<std::sync::Mutex<()>>,
     /// 变更请求令牌：serve 启动时生成的随机值，只注入它自己返回的页面。
     /// 跨域调用方读不到；带自定义头的跨域请求需预检，serve 不响应预检。
     /// 背景见 docs/STRICT-REVIEW-2026-11-29-D3.md §5.3——回环 Origin 放宽
@@ -645,35 +654,74 @@ fn route(
             }
         }
         ("POST", "/api/setup") => typed_action::<api::SetupRequest>(body, |v| {
+            let _lifecycle = ctx.lifecycle_lock.lock().unwrap_or_else(|e| e.into_inner());
             if up_in_flight(ctx) {
                 return (
                     409,
                     api::error_json("环境正在启动；等待本次启动完成后再重建"),
                 );
             }
-            let (status, value) = cli_json(|| cmds::cmd_setup(v.memory, v.cpus));
-            ctx.push_event("setup", status, &value);
-            (status, value)
+            let (run_id, already_running) = begin_job(&ctx.setup_state);
+            if already_running {
+                return (
+                    202,
+                    api::json(&api::AcceptedResponse {
+                        accepted: true,
+                        already_running: Some(true),
+                        run_id: Some(run_id),
+                    }),
+                );
+            }
+            let memory = v.memory;
+            let cpus = v.cpus;
+            let events = ctx.events.clone();
+            let setup_state = ctx.setup_state.clone();
+            let spawned = std::thread::Builder::new()
+                .name(format!("creance-setup-{run_id}"))
+                .spawn(move || {
+                    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        cmds::cmd_setup(memory, cpus)
+                    }));
+                    let (status, value) = match outcome {
+                        Ok(code) => (code, serde_json::Value::Null),
+                        Err(_) => (
+                            1,
+                            api::error_json("创建线程异常退出；详情见 workbench 日志"),
+                        ),
+                    };
+                    finish_job_run(&events, &setup_state, "setup", run_id, status, value);
+                });
+            if let Err(e) = spawned {
+                let mut state = ctx.setup_state.lock().unwrap_or_else(|e| e.into_inner());
+                if state.active_run_id == Some(run_id) {
+                    state.in_flight = false;
+                    state.active_run_id = None;
+                }
+                return (409, api::error_json(format!("无法创建环境创建线程：{e}")));
+            }
+            (
+                202,
+                api::json(&api::AcceptedResponse {
+                    accepted: true,
+                    already_running: None,
+                    run_id: Some(run_id),
+                }),
+            )
         }),
         ("POST", "/api/up") => {
+            let _lifecycle = ctx.lifecycle_lock.lock().unwrap_or_else(|e| e.into_inner());
+            if setup_in_flight(ctx) {
+                return api_bytes(
+                    409,
+                    &api::ErrorResponse {
+                        error: "环境正在创建；等待创建完成后再启动".into(),
+                    },
+                );
+            }
             // VM start blocks for minutes; accept and report through events.
             // A reload/double-click attaches to the same run_id instead of
             // reading whatever historical up event happens to be in the ring.
-            let (run_id, already_running) = {
-                let mut state = match ctx.up_state.lock() {
-                    Ok(s) => s,
-                    Err(e) => e.into_inner(),
-                };
-                if state.in_flight {
-                    (state.active_run_id.unwrap_or(0), true)
-                } else {
-                    state.counter = state.counter.saturating_add(1);
-                    let run_id = compose_run_id(state.counter);
-                    state.active_run_id = Some(run_id);
-                    state.in_flight = true;
-                    (run_id, false)
-                }
-            };
+            let (run_id, already_running) = begin_job(&ctx.up_state);
             if already_running {
                 return api_bytes(
                     202,
@@ -723,11 +771,11 @@ fn route(
             )
         }
         ("POST", "/api/stop") => {
-            if up_in_flight(ctx) {
+            if up_in_flight(ctx) || setup_in_flight(ctx) {
                 return api_bytes(
                     409,
                     &api::ErrorResponse {
-                        error: "环境正在启动；等待本次启动完成后再停止".into(),
+                        error: "环境正在创建或启动；等待完成后再停止".into(),
                     },
                 );
             }
@@ -1146,9 +1194,23 @@ fn push_event(
     }
 }
 
-fn finish_up_run(
+fn begin_job(state: &std::sync::Mutex<UpState>) -> (u64, bool) {
+    let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
+    if state.in_flight {
+        (state.active_run_id.unwrap_or(0), true)
+    } else {
+        state.counter = state.counter.saturating_add(1);
+        let run_id = compose_run_id(state.counter);
+        state.active_run_id = Some(run_id);
+        state.in_flight = true;
+        (run_id, false)
+    }
+}
+
+fn finish_job_run(
     events: &std::sync::Mutex<std::collections::VecDeque<api::Event>>,
-    up_state: &std::sync::Mutex<UpState>,
+    job_state: &std::sync::Mutex<UpState>,
+    action: &str,
     run_id: u64,
     status: i32,
     value: serde_json::Value,
@@ -1156,12 +1218,22 @@ fn finish_up_run(
     // Event publication and clearing in_flight are one state transition:
     // otherwise a request squeezing between them can attach to the finished
     // run_id and immediately consume its terminal event as if it were new.
-    let mut state = up_state.lock().unwrap_or_else(|e| e.into_inner());
-    push_event(events, "up", status, value, Some(run_id));
+    let mut state = job_state.lock().unwrap_or_else(|e| e.into_inner());
+    push_event(events, action, status, value, Some(run_id));
     if state.active_run_id == Some(run_id) {
         state.in_flight = false;
         state.active_run_id = None;
     }
+}
+
+fn finish_up_run(
+    events: &std::sync::Mutex<std::collections::VecDeque<api::Event>>,
+    up_state: &std::sync::Mutex<UpState>,
+    run_id: u64,
+    status: i32,
+    value: serde_json::Value,
+) {
+    finish_job_run(events, up_state, "up", run_id, status, value);
 }
 
 impl ServeCtx {
@@ -1186,6 +1258,13 @@ fn api_bytes<T: serde::Serialize>(status: u16, value: &T) -> (u16, &'static str,
 
 fn up_in_flight(ctx: &ServeCtx) -> bool {
     ctx.up_state
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .in_flight
+}
+
+fn setup_in_flight(ctx: &ServeCtx) -> bool {
+    ctx.setup_state
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .in_flight
@@ -1264,6 +1343,15 @@ fn status_json(ctx: &ServeCtx) -> api::StatusResponse {
     let store = creance_proxy::load(&ctx.profile).unwrap_or_default();
     let instance = vm::instance_name(&ctx.profile, &vm::environment_dir(&ctx.profile));
     let vm_running = vm::instance_running(&ctx.profile, &instance);
+    let vm_state = if vm_running {
+        api::VmState::Running
+    } else if std::path::Path::new(&creance_vm::vm::instance_marker(&ctx.profile, &instance))
+        .exists()
+    {
+        api::VmState::Stopped
+    } else {
+        api::VmState::Missing
+    };
     let gate = (|| {
         let dir = creance_vm::paths::join(&creance_vm::vm::instances_root(&ctx.profile), &instance);
         let client = creance_gate::gate::GateClient::open(&dir).ok()?;
@@ -1302,6 +1390,7 @@ fn status_json(ctx: &ServeCtx) -> api::StatusResponse {
         environment_ready: ready,
         onboarding_complete: onboarding_complete(ctx),
         up_in_flight: up_in_flight(ctx),
+        setup_in_flight: setup_in_flight(ctx),
         config_error,
         sources: store.sources.len(),
         nodes: store.count(),
@@ -1309,6 +1398,8 @@ fn status_json(ctx: &ServeCtx) -> api::StatusResponse {
         core_running: false,
         applied: false,
         vm_running,
+        vm_state,
+        config_drift: None,
         gate,
         timezone: None,
         locale: None,
@@ -1321,6 +1412,12 @@ fn status_json(ctx: &ServeCtx) -> api::StatusResponse {
             .resolved_proxy_url()
             .and_then(|u| creance_proxy::applied(&ctx.profile, &u, &cfg.proxy_revision));
         value.applied = applied.is_ok();
+        if setup_completed {
+            let stamp = creance_vm::paths::join(&vm::state_dir(&ctx.profile), "fingerprint.txt");
+            if let Ok(text) = std::fs::read_to_string(stamp) {
+                value.config_drift = Some(text.trim() != cfg.guest_fingerprint());
+            }
+        }
         value.timezone = Some(cfg.timezone);
         value.locale = Some(cfg.locale);
         let policy = cfg.exit_policy.normalized();
@@ -1418,12 +1515,32 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
 
+    #[test]
+    fn job_state_deduplicates_and_terminal_event_releases_exact_run() {
+        let events = std::sync::Mutex::new(std::collections::VecDeque::new());
+        let state = std::sync::Mutex::new(UpState::default());
+        let (first, already) = begin_job(&state);
+        assert!(!already);
+        let (second, already) = begin_job(&state);
+        assert!(already);
+        assert_eq!(first, second);
+        finish_job_run(&events, &state, "setup", first, 0, serde_json::Value::Null);
+        assert!(!state.lock().unwrap().in_flight);
+        let events = events.lock().unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].action, "setup");
+        assert_eq!(events[0].run_id, Some(first));
+        assert!(events[0].ok);
+    }
+
     fn roundtrip(request: &str) -> String {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
         let ctx = ServeCtx {
             events: std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
             up_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
+            setup_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
+            lifecycle_lock: std::sync::Arc::new(std::sync::Mutex::new(())),
             // A relative profile would resolve against the crate dir —
             // route handlers that touch the profile (gate close on
             // select) then litter the repo tree with t/proxy/.lock.
@@ -1465,6 +1582,8 @@ mod tests {
             config_path: config_path.clone(),
             events: std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
             up_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
+            setup_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
+            lifecycle_lock: std::sync::Arc::new(std::sync::Mutex::new(())),
             token: "test-mutation-token".into(),
         };
         assert_eq!(root_asset(&ctx), "next.html");
@@ -1507,6 +1626,8 @@ mod tests {
             config_path: "/nonexistent".into(),
             events: std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
             up_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
+            setup_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
+            lifecycle_lock: std::sync::Arc::new(std::sync::Mutex::new(())),
             token: "test-mutation-token".into(),
         };
         let (status, _, body) = route(&ctx, "POST", "/api/network-verify", br#"{"node":""}"#, None);
@@ -1540,6 +1661,8 @@ mod tests {
             config_path: config_path.clone(),
             events: std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
             up_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
+            setup_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
+            lifecycle_lock: std::sync::Arc::new(std::sync::Mutex::new(())),
             token: "test-mutation-token".into(),
         };
         let (_, _, body) = route(&ctx, "GET", "/api/status", b"", None);
@@ -1626,6 +1749,8 @@ mod tests {
             config_path: "/nonexistent".into(),
             events: std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
             up_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
+            setup_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
+            lifecycle_lock: std::sync::Arc::new(std::sync::Mutex::new(())),
             token: "test-mutation-token".into(),
         };
         let (status, _, body) = route(&ctx, "GET", "/api/setup-progress", b"", None);

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Boxes, Check, ExternalLink, ShieldCheck } from '../ui/icons';
 import type { AcceptedResponse, ConfigResetResponse, DoctorCheck, EventsResponse, ImportedResponse, NodeInfo, NetworkVerifyResponse, ScanLocalResponse, SetupProgressResponse, StatusResponse } from '../api/types.gen';
+import { apiGet, apiPost } from '../api/client';
 
 type CheckResult = DoctorCheck;
 export type Step = 'welcome' | 'doctor' | 'setup' | 'proxy' | 'up' | 'done';
@@ -22,21 +23,6 @@ const STEP_META: Record<Step, { title: string; desc: string }> = {
   up: { title: '启动环境', desc: '首次启动会下载镜像并初始化，可能需要 10–20 分钟。' },
   done: { title: '环境已就绪', desc: '进入工作台，选择项目，写下第一件事。' },
 };
-
-function token(): string {
-  return document.querySelector('meta[name="creance-token"]')?.getAttribute('content') ?? '';
-}
-
-async function post<T>(path: string, body: unknown): Promise<T> {
-  const res = await fetch(path, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-creance-token': token() },
-    body: JSON.stringify(body),
-  });
-  const json = (await res.json().catch(() => ({}))) as T & { error?: string };
-  if (!res.ok) throw new Error(json.error ?? `HTTP ${res.status}`);
-  return json;
-}
 
 function Stepper({ current }: { current: number }) {
   return (
@@ -83,7 +69,7 @@ export function ConfigRepair({ error }: { error: string }) {
     setBusy(true);
     setRepairError('');
     try {
-      const r = await post<ConfigResetResponse>('/api/config-reset', {});
+      const r = await apiPost<ConfigResetResponse>('/api/config-reset', {});
       setBackup(r.backup ?? '');
     } catch (e) {
       setRepairError(String(e));
@@ -168,13 +154,12 @@ export function FirstRun({ initialStep = 'welcome' }: { initialStep?: Step }) {
     setError('');
     try {
       try {
-        await post('/api/init', {});
+        await apiPost('/api/init', {});
       } catch (e) {
         // An existing profile is fine; only a real init failure blocks.
         if (!String(e).includes('exists')) throw e;
       }
-      const res = await fetch('/api/doctor');
-      const report = await res.json().catch(() => []);
+      const report = await apiGet<DoctorCheck[]>('/api/doctor');
       setChecks(Array.isArray(report) ? report : []);
       setStep('doctor');
     } catch (e) {
@@ -188,19 +173,41 @@ export function FirstRun({ initialStep = 'welcome' }: { initialStep?: Step }) {
     setBusy(true);
     setError('');
     setSetupPhase('starting');
-    const timer = window.setInterval(() => {
-      void fetch('/api/setup-progress')
-        .then((r) => r.json())
-        .then((p: SetupProgressResponse) => setSetupPhase(p.phase || 'idle'))
-        .catch(() => {});
-    }, 1000);
     try {
-      await post('/api/setup', { memory, cpus });
-      setStep('up');
+      // VM creation also blocks for minutes. It is asynchronous now; attach
+      // to the returned run_id and wait for ITS terminal event, while the
+      // provision-written phase marker drives the visible progress panel.
+      const accepted = await apiPost<AcceptedResponse>('/api/setup', { memory, cpus });
+      const runId = accepted.run_id;
+      let completed = false;
+      for (let i = 0; i < 600; i++) {
+        await new Promise((r) => setTimeout(r, 2000));
+        const [status, events, progress] = await Promise.all([
+          apiGet<StatusResponse>('/api/status').catch(() => ({}) as Partial<StatusResponse>),
+          apiGet<EventsResponse>('/api/events').catch(() => ({ events: [] })),
+          apiGet<SetupProgressResponse>('/api/setup-progress').catch(() => null),
+        ]);
+        if (progress?.phase) setSetupPhase(progress.phase);
+        setFeed(events.events ?? []);
+        const done = (events.events ?? [])
+          .filter((e) => e.action === 'setup' && e.run_id === runId)
+          .pop();
+        if (!done && status.setup_in_flight === false) {
+          throw new Error('创建结果事件已丢失（可能 serve 已重启）；请查看环境状态后重试');
+        }
+        if (done) {
+          if (!done.ok) throw new Error('创建环境失败；详情见 workbench 日志');
+          setStep('up');
+          completed = true;
+          break;
+        }
+      }
+      if (!completed) {
+        throw new Error('创建等待超过 20 分钟仍未完成；请查看事件日志后重试。');
+      }
     } catch (e) {
       setError(String(e));
     } finally {
-      window.clearInterval(timer);
       setBusy(false);
     }
   }
@@ -213,8 +220,8 @@ export function FirstRun({ initialStep = 'welcome' }: { initialStep?: Step }) {
   async function refreshProxy() {
     try {
       const [nodeList, status] = await Promise.all([
-        fetch('/api/nodes').then((r) => r.json()).catch(() => []) as Promise<NodeInfo[]>,
-        fetch('/api/status').then((r) => r.json()).catch(() => ({})) as Promise<Partial<StatusResponse>>,
+        apiGet<NodeInfo[]>('/api/nodes').catch(() => []),
+        apiGet<StatusResponse>('/api/status').catch(() => ({}) as Partial<StatusResponse>),
       ]);
       setNodes(Array.isArray(nodeList) ? nodeList : []);
       setSelectedNode((current) => current || status.selected || '');
@@ -242,7 +249,7 @@ export function FirstRun({ initialStep = 'welcome' }: { initialStep?: Step }) {
     setError('');
     setProxyNotice('');
     try {
-      const r = await post<ImportedResponse>('/api/proxy/import', {
+      const r = await apiPost<ImportedResponse>('/api/proxy/import', {
         name: subName.trim(),
         url: subUrl.trim(),
         host_download: hostDownload,
@@ -266,7 +273,7 @@ export function FirstRun({ initialStep = 'welcome' }: { initialStep?: Step }) {
     setError('');
     setProxyNotice('');
     try {
-      const r = await post<ImportedResponse>('/api/proxy/import-paste', {
+      const r = await apiPost<ImportedResponse>('/api/proxy/import-paste', {
         name: pasteName.trim(),
         content: pasteContent,
       });
@@ -284,7 +291,7 @@ export function FirstRun({ initialStep = 'welcome' }: { initialStep?: Step }) {
     setBusy(true);
     setError('');
     try {
-      const r = (await fetch('/api/proxy/scan-local').then((res) => res.json())) as ScanLocalResponse;
+      const r = await apiGet<ScanLocalResponse>('/api/proxy/scan-local');
       setLocalConfigs(r.found ?? []);
       if ((r.found ?? []).length === 0) setProxyNotice('没有发现 Clash Verge / Clash 的本机配置。');
     } catch (e) {
@@ -300,7 +307,7 @@ export function FirstRun({ initialStep = 'welcome' }: { initialStep?: Step }) {
     setProxyNotice('');
     try {
       const name = path.split('/').pop()?.replace(/\.(yaml|yml|txt)$/i, '') || '本机配置';
-      const r = await post<ImportedResponse>('/api/proxy/import-local', { path, name });
+      const r = await apiPost<ImportedResponse>('/api/proxy/import-local', { path, name });
       setProxyNotice(`已从本机配置导入，共 ${r.nodes} 个节点；请在下方选择一个出口。`);
       await refreshProxy();
     } catch (e) {
@@ -319,7 +326,7 @@ export function FirstRun({ initialStep = 'welcome' }: { initialStep?: Step }) {
     setError('');
     setProxyNotice('正在启动代理核心、绑定出口地区并验证联网；可能需要 30 秒…');
     try {
-      await post<NetworkVerifyResponse>('/api/network-verify', { node: selectedNode });
+      await apiPost<NetworkVerifyResponse>('/api/network-verify', { node: selectedNode });
       setProxyNotice('');
       setStep('setup');
     } catch (e) {
@@ -336,7 +343,7 @@ export function FirstRun({ initialStep = 'welcome' }: { initialStep?: Step }) {
     try {
       // /api/up is accepted asynchronously (202); poll status/events so the
       // wizard reflects the VM actually coming up instead of lying "done".
-      const accepted = await post<AcceptedResponse>('/api/up', {});
+      const accepted = await apiPost<AcceptedResponse>('/api/up', {});
       const runId = accepted.run_id;
       // First boot downloads and provisions a VM image; the wizard itself
       // tells the user this can take 10–20 minutes. Polling for only four
@@ -344,8 +351,8 @@ export function FirstRun({ initialStep = 'welcome' }: { initialStep?: Step }) {
       let completed = false;
       for (let i = 0; i < 600; i++) {
         await new Promise((r) => setTimeout(r, 2000));
-        const status = (await fetch('/api/status').then((r) => r.json()).catch(() => ({}))) as { up_in_flight?: boolean };
-        const events = (await fetch('/api/events').then((r) => r.json()).catch(() => ({ events: [] }))) as EventsResponse;
+        const status = await apiGet<StatusResponse>('/api/status').catch(() => ({}) as Partial<StatusResponse>);
+        const events = await apiGet<EventsResponse>('/api/events').catch(() => ({ events: [] }));
         setFeed(events.events ?? []);
         const done = (events.events ?? [])
           .filter((e) => e.action === 'up' && e.run_id === runId)
