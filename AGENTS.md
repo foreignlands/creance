@@ -85,6 +85,7 @@ https_proxy=http://127.0.0.1:7897 http_proxy=http://127.0.0.1:7897 cargo test --
 | 前端选型理由 | `docs/ADR-2026-11-29-frontend.md` |
 | 原生界面 spike 数据 | spike 工作树 `docs/SPIKE-2026-11-30-native-ui.md` |
 | 待执行的任务书 | `docs/BRIEF-*.md` |
+| 全量待完成清单（按代码核实） | `docs/OPEN-ITEMS-2026-12-06.md` |
 
 ## 6. 代码地图
 
