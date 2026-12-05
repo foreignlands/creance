@@ -43,6 +43,10 @@ export type ScanLocalResponse = { found: Array<LocalConfig>, };
 
 export type SelectRequest = { node: string, };
 
+export type NetworkVerifyRequest = { node: string, };
+
+export type NetworkVerifyResponse = { ok: boolean, selected: string, ip: string, country: string, bound: string, };
+
 export type ExitBindResponse = { ip: string, country: string, bound: string, };
 
 export type DesktopOpenResponse = { ok: boolean, port: number, };

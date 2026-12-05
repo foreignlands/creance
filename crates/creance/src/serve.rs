@@ -435,12 +435,13 @@ fn desktop_close(ctx: &ServeCtx) {
 }
 
 pub(crate) fn running_instance(profile: &str) -> Result<String, String> {
-    // 实例名是确定性派生；ssh_target 在实例未运行时自己拒绝，
-    // 错误文案在那里统一。
-    Ok(creance_vm::vm::instance_name(
-        profile,
-        &creance_vm::vm::environment_dir(profile),
-    ))
+    let instance =
+        creance_vm::vm::instance_name(profile, &creance_vm::vm::environment_dir(profile));
+    if creance_vm::vm::instance_running(profile, &instance) {
+        Ok(instance)
+    } else {
+        Err("环境未运行".to_owned())
+    }
 }
 
 /// 扫描本机常见 Clash 系配置（0.8.3 迁移引导）：Verge/Mihomo/Clash
@@ -920,17 +921,34 @@ fn route(
                 found: scan_local_configs(),
             },
         ),
-        ("POST", "/api/proxy/select") => typed_action::<api::SelectRequest>(body, |v| {
-            let node = &v.node;
-            // F-043/F-047: revoke first, fatally — the CLI's transactional
-            // order (close fails → the selection never lands).
-            match creance_gate::gate::close_gates(&ctx.profile) {
-                Ok(()) => {
-                    match creance_proxy::select_and_apply(&ctx.profile, &ctx.config_path, node) {
-                        Ok(_) => (200, api::json(&api::OkResponse { ok: true })),
-                        Err(e) => (409, api::error_json(e)),
-                    }
+        ("POST", "/api/proxy/select") => {
+            typed_action::<api::SelectRequest>(body, |v| match select_node(ctx, &v.node) {
+                Ok(()) => (200, api::json(&api::OkResponse { ok: true })),
+                Err(e) => (409, api::error_json(e)),
+            })
+        }
+        ("POST", "/api/network-verify") => typed_action::<api::NetworkVerifyRequest>(body, |v| {
+            let result: Result<api::ExitBindResponse, String> = (|| {
+                select_node(ctx, &v.node).map_err(|e| format!("选择节点失败：{e}"))?;
+                start_core(ctx).map_err(|e| format!("启动代理核心失败：{e}"))?;
+                let bound = bind_exit(ctx).map_err(|e| format!("联网验证失败：{e}"))?;
+                if let Ok(inst) = running_instance(&ctx.profile) {
+                    crate::gateopen::gate_open_flow(&ctx.profile, &inst)
+                        .map_err(|e| format!("开闸验证失败：{e}"))?;
                 }
+                Ok(bound)
+            })();
+            match result {
+                Ok(bound) => (
+                    200,
+                    api::json(&api::NetworkVerifyResponse {
+                        ok: true,
+                        selected: v.node.clone(),
+                        ip: bound.ip,
+                        country: bound.country,
+                        bound: bound.bound,
+                    }),
+                ),
                 Err(e) => (409, api::error_json(e)),
             }
         }),
@@ -939,68 +957,79 @@ fn route(
             // 出口国别——这是安全决策不是可自动化的步骤。确认后写入
             // bind_missing（只补空白，已绑字段不动），返回实测落点供 UI
             // 复述。绑定本身不开闸：用户随后点检查走完整证据流。
-            let r: Result<api::ExitBindResponse, String> = (|| {
-                let mut cfg = config::load(&ctx.config_path)?;
-                let (location, _corroborated) = crate::evidence::observe_full(&cfg)
-                    .map_err(|e| format!("出口观测失败：{e}"))?;
-                cfg.exit_policy = cfg.exit_policy.bind_missing(&location);
-                config::write_private_config(&ctx.config_path, &cfg)?;
-                Ok(api::ExitBindResponse {
-                    ip: location.ip,
-                    country: location.country_code,
-                    bound: cfg.exit_policy.country_code.clone(),
-                })
-            })();
+            let r = bind_exit(ctx);
             match r {
                 Ok(v) => (200, api::json(&v)),
                 Err(e) => (409, api::error_json(e)),
             }
         }),
-        ("POST", "/api/proxy/start") => cmd_action(ctx, || {
-            // F-036: gates learn about the (possibly changed) exit BEFORE
-            // the core restarts — same ordering as the CLI's proxy-start,
-            // no open-gate-with-swapped-exit window, and no silently
-            // skipped sync either (the workbench used to skip it entirely).
-            if let Ok(client) =
-                creance_gate::gate::GateClient::open(&gate_instance_dir(&ctx.profile))
-            {
-                let _ = client.sync_proxy_revision();
-            }
-            creance_proxy::start_managed(&ctx.profile, &ctx.config_path)
-        }),
+        ("POST", "/api/proxy/start") => cmd_action(ctx, || start_core(ctx)),
         ("POST", "/api/proxy/stop") => cmd_action(ctx, || {
             let _ = creance_gate::gate::close_gates(&ctx.profile);
             creance_proxy::service::stop(&ctx.profile)
         }),
-        ("POST", "/api/check") => cmd_action(ctx, || {
-            let cfg = config::load(&ctx.config_path)?;
-            let egress =
-                creance_net::egress::Egress::new(&cfg.resolved_proxy_url()?, &cfg.dns_url)?;
-            let response = creance_net::egress::request(
-                &egress,
-                "GET",
-                CHECK_URL,
-                creance_net::egress::HttpOpts::get(creance_net::egress::NEUTRAL_UA),
-                Instant::now() + CHECK_BUDGET,
-            )?;
-            if response.status != 200 {
-                return Err(format!("proxy check returned HTTP {}", response.status));
-            }
-            // 0.9.2：workbench 的"检查"必须真正开闸——此前这里只做宿主
-            // 侧浅检，gate 永远关着，用户核心在跑、线缆却至死不通。
-            // 环境不在运行（未 setup/已停止）时开闸流会报错，但浅检
-            // 本身已通过——此时跳过开闸不算失败（用户可能只验节点）。
-            if let Ok(inst) = crate::serve::running_instance(&ctx.profile) {
-                crate::gateopen::gate_open_flow(&ctx.profile, &inst)?;
-            }
-            Ok(())
-        }),
+        ("POST", "/api/check") => cmd_action(ctx, || check_core(ctx)),
         _ => (
             404,
             "application/json",
             api::error_json("not found").to_string().into_bytes(),
         ),
     }
+}
+
+fn select_node(ctx: &ServeCtx, node: &str) -> Result<(), String> {
+    if node.is_empty() {
+        return Err("node required".to_owned());
+    }
+    // F-043/F-047: revoke first, fatally — the CLI's transactional order
+    // (close fails → the selection never lands).
+    creance_gate::gate::close_gates(&ctx.profile)?;
+    creance_proxy::select_and_apply(&ctx.profile, &ctx.config_path, node).map(|_| ())
+}
+
+fn start_core(ctx: &ServeCtx) -> Result<(), String> {
+    // F-036: gates learn about the (possibly changed) exit BEFORE the core
+    // restarts — same ordering as the CLI's proxy-start, no open-gate-with-
+    // swapped-exit window, and no silently skipped sync either.
+    if let Ok(client) = creance_gate::gate::GateClient::open(&gate_instance_dir(&ctx.profile)) {
+        let _ = client.sync_proxy_revision();
+    }
+    creance_proxy::start_managed(&ctx.profile, &ctx.config_path)
+}
+
+fn bind_exit(ctx: &ServeCtx) -> Result<api::ExitBindResponse, String> {
+    let mut cfg = config::load(&ctx.config_path)?;
+    let (location, _corroborated) =
+        crate::evidence::observe_full(&cfg).map_err(|e| format!("出口观测失败：{e}"))?;
+    cfg.exit_policy = cfg.exit_policy.bind_missing(&location);
+    config::write_private_config(&ctx.config_path, &cfg)?;
+    Ok(api::ExitBindResponse {
+        ip: location.ip,
+        country: location.country_code,
+        bound: cfg.exit_policy.country_code.clone(),
+    })
+}
+
+fn check_core(ctx: &ServeCtx) -> Result<(), String> {
+    let cfg = config::load(&ctx.config_path)?;
+    let egress = creance_net::egress::Egress::new(&cfg.resolved_proxy_url()?, &cfg.dns_url)?;
+    let response = creance_net::egress::request(
+        &egress,
+        "GET",
+        CHECK_URL,
+        creance_net::egress::HttpOpts::get(creance_net::egress::NEUTRAL_UA),
+        Instant::now() + CHECK_BUDGET,
+    )?;
+    if response.status != 200 {
+        return Err(format!("proxy check returned HTTP {}", response.status));
+    }
+    // The environment may not exist yet during first-run network validation;
+    // then the shallow proxy check is the whole verification. When it does
+    // run, checking also performs the real gate-open evidence flow.
+    if let Ok(inst) = running_instance(&ctx.profile) {
+        crate::gateopen::gate_open_flow(&ctx.profile, &inst)?;
+    }
+    Ok(())
 }
 
 fn cli_json(action: impl FnOnce() -> i32) -> (u16, serde_json::Value) {
@@ -1337,6 +1366,32 @@ mod tests {
         let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(v["onboarding_complete"], true);
         std::fs::remove_dir_all(&profile).unwrap();
+    }
+
+    #[test]
+    fn network_verify_rejects_empty_node_before_mutating() {
+        let ctx = ServeCtx {
+            profile: std::env::temp_dir()
+                .join(format!("creance-netverify-test-{}", std::process::id()))
+                .to_string_lossy()
+                .into_owned(),
+            config_path: "/nonexistent".into(),
+            events: std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
+            up_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
+            token: "test-mutation-token".into(),
+        };
+        let (status, _, body) = route(&ctx, "POST", "/api/network-verify", br#"{"node":""}"#, None);
+        assert_eq!(status, 409);
+        assert!(String::from_utf8_lossy(&body).contains("node required"));
+    }
+
+    #[test]
+    fn running_instance_requires_a_live_instance_marker() {
+        let profile = std::env::temp_dir()
+            .join(format!("creance-running-test-{}", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
+        assert!(running_instance(&profile).is_err());
     }
 
     #[test]

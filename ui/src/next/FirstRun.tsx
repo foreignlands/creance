@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Boxes, Check, ExternalLink, ShieldCheck } from '../ui/icons';
-import type { AcceptedResponse, DoctorCheck, EventsResponse, ImportedResponse, NodeInfo, ScanLocalResponse, SetupProgressResponse, StatusResponse } from '../api/types.gen';
+import type { AcceptedResponse, DoctorCheck, EventsResponse, ImportedResponse, NodeInfo, NetworkVerifyResponse, ScanLocalResponse, SetupProgressResponse, StatusResponse } from '../api/types.gen';
 
 type CheckResult = DoctorCheck;
 export type Step = 'welcome' | 'doctor' | 'setup' | 'proxy' | 'up' | 'done';
@@ -247,10 +247,13 @@ export function FirstRun({ initialStep = 'welcome' }: { initialStep?: Step }) {
     }
     setBusy(true);
     setError('');
+    setProxyNotice('正在启动代理核心、绑定出口地区并验证联网；可能需要 30 秒…');
     try {
-      await post('/api/proxy/select', { node: selectedNode });
+      await post<NetworkVerifyResponse>('/api/network-verify', { node: selectedNode });
+      setProxyNotice('');
       setStep('setup');
     } catch (e) {
+      setProxyNotice('');
       setError(String(e));
     } finally {
       setBusy(false);
@@ -500,7 +503,7 @@ export function FirstRun({ initialStep = 'welcome' }: { initialStep?: Step }) {
             {step === 'proxy' && (
               <>
                 <button className="fr__btn" disabled={busy} onClick={() => setStep('setup')}>稍后配置</button>
-                <button className="fr__btn fr__btn--primary" disabled={busy || !selectedNode} onClick={chooseNodeAndContinue}>选择并继续</button>
+                <button className="fr__btn fr__btn--primary" disabled={busy || !selectedNode} onClick={chooseNodeAndContinue}>选择并验证</button>
               </>
             )}
             {step === 'up' && (

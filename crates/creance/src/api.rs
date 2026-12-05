@@ -181,6 +181,20 @@ pub struct SelectRequest {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct NetworkVerifyRequest {
+    pub node: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct NetworkVerifyResponse {
+    pub ok: bool,
+    pub selected: String,
+    pub ip: String,
+    pub country: String,
+    pub bound: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
 pub struct ExitBindResponse {
     pub ip: String,
     pub country: String,
@@ -272,6 +286,8 @@ pub fn typescript_declarations() -> String {
     decl::<LocalConfig>(&mut out, &cfg);
     decl::<ScanLocalResponse>(&mut out, &cfg);
     decl::<SelectRequest>(&mut out, &cfg);
+    decl::<NetworkVerifyRequest>(&mut out, &cfg);
+    decl::<NetworkVerifyResponse>(&mut out, &cfg);
     decl::<ExitBindResponse>(&mut out, &cfg);
     decl::<DesktopOpenResponse>(&mut out, &cfg);
     decl::<DesktopStatusResponse>(&mut out, &cfg);
