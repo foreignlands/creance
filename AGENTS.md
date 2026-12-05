@@ -33,6 +33,17 @@
 屏名见 `ui/src/design-mock/boot.tsx` 的 `screens` 表。组件陈列：`dev-kit.html`。
 两者只在 `BUILD_DEVKIT=1` 时构建，生产 dist 不带。
 
+**网络**：业主机器直连 GitHub / crates.io 时常断（超时、connection reset、
+transfer too slow）；系统代理在 `127.0.0.1:7897`，但 git 和 cargo 默认不走。
+遇到网络失败先走代理再重试，不要当成本地故障排查：
+
+```sh
+git -c http.proxy=http://127.0.0.1:7897 -c https.proxy=http://127.0.0.1:7897 fetch origin
+https_proxy=http://127.0.0.1:7897 http_proxy=http://127.0.0.1:7897 cargo test --locked
+```
+
+端口以 `scutil --proxy` 实际输出为准；代理本身不通时才说明真的没有网。
+
 ## 3. 仓库纪律（每条都有过事故）
 
 - **前端改了源码就要重建并提交 `ui/dist`**，否则 `check-ui-dist` 红。只动
