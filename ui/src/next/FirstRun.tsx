@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Boxes, Check, ExternalLink, ShieldCheck } from '../ui/icons';
-import type { AcceptedResponse, DoctorCheck, EventsResponse, ImportedResponse, NodeInfo, NetworkVerifyResponse, ScanLocalResponse, SetupProgressResponse, StatusResponse } from '../api/types.gen';
+import type { AcceptedResponse, ConfigResetResponse, DoctorCheck, EventsResponse, ImportedResponse, NodeInfo, NetworkVerifyResponse, ScanLocalResponse, SetupProgressResponse, StatusResponse } from '../api/types.gen';
 
 type CheckResult = DoctorCheck;
 export type Step = 'welcome' | 'doctor' | 'setup' | 'proxy' | 'up' | 'done';
@@ -72,6 +72,76 @@ function setupPhaseLabel(phase: string): string {
     done: '创建完成',
   };
   return labels[phase] ?? `正在创建：${phase}`;
+}
+
+export function ConfigRepair({ error }: { error: string }) {
+  const [busy, setBusy] = useState(false);
+  const [repairError, setRepairError] = useState('');
+  const [backup, setBackup] = useState('');
+
+  async function repair() {
+    setBusy(true);
+    setRepairError('');
+    try {
+      const r = await post<ConfigResetResponse>('/api/config-reset', {});
+      setBackup(r.backup ?? '');
+    } catch (e) {
+      setRepairError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="fr">
+      <aside className="fr__left">
+        <div className="fr__brand">
+          <span className="fr__mark"><Boxes size={16} /></span>
+          creance
+        </div>
+        <div className="fr__foot">
+          <div className="fr__assure">
+            <span className="fr__assureicon"><ShieldCheck size={16} /></span>
+            <span>
+              <span className="fr__assuretitle">修复不会跳过安全检查</span>
+              <span className="fr__assuretext">损坏文件会先备份；代理、环境和出口规则之后重新确认。</span>
+            </span>
+          </div>
+        </div>
+      </aside>
+      <div className="fr__right">
+        <div className="fr__scroll">
+          <div className="fr__col">
+            <span className="fr__eyebrow">配置修复</span>
+            <h1 className="fr__title">配置文件损坏，无法安全继续</h1>
+            <p className="fr__desc">为避免把坏配置误当成“未配置”，向导已停下。你可以备份坏文件并恢复默认配置，也可以退出后手工修复。</p>
+            <div className="fr__body">
+              <section className="fr__panel">
+                <div className="fr__paneltitle">检测到的错误</div>
+                <p className="fr__error">{error}</p>
+              </section>
+              {backup ? (
+                <section className="fr__panel">
+                  <div className="fr__paneltitle">已恢复默认配置</div>
+                  <p className="fr__hint">损坏文件已备份到：{backup}</p>
+                  <button className="fr__btn fr__btn--primary" type="button" onClick={() => window.location.reload()}>重新进入向导</button>
+                </section>
+              ) : (
+                <>
+                  {repairError && <p className="fr__error">{repairError}</p>}
+                  <div className="fr__row">
+                    <button className="fr__btn fr__btn--primary" type="button" disabled={busy} onClick={repair}>
+                      {busy ? '正在备份并修复…' : '备份并恢复默认配置'}
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 export function FirstRun({ initialStep = 'welcome' }: { initialStep?: Step }) {

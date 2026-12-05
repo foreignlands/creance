@@ -17,6 +17,13 @@ pub struct OkResponse {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct ConfigResetResponse {
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub backup: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
 pub struct InitResponse {
     pub ok: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -102,6 +109,24 @@ pub struct GateStatusResponse {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct ExitEvidenceResponse {
+    pub ip: String,
+    pub country: String,
+    pub observed_at: u64,
+    pub corroborated: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct ExitPolicyStatus {
+    pub mode: String,
+    pub scope: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ip: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub country_code: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
 pub struct StatusResponse {
     pub instance: String,
     pub configured: bool,
@@ -111,6 +136,9 @@ pub struct StatusResponse {
     /// the first-run router and the frontend must share this single fact.
     pub onboarding_complete: bool,
     pub up_in_flight: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub config_error: Option<String>,
     pub sources: usize,
     pub nodes: usize,
     pub selected: String,
@@ -127,6 +155,12 @@ pub struct StatusResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub route: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub exit: Option<ExitEvidenceResponse>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub exit_bind: Option<ExitPolicyStatus>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
@@ -269,6 +303,7 @@ pub fn typescript_declarations() -> String {
         "// 生成文件，勿手改。由 crates/creance/src/api.rs 经 ts-rs 生成。\n\n".to_owned();
     decl::<ErrorResponse>(&mut out, &cfg);
     decl::<OkResponse>(&mut out, &cfg);
+    decl::<ConfigResetResponse>(&mut out, &cfg);
     decl::<InitResponse>(&mut out, &cfg);
     decl::<SetupRequest>(&mut out, &cfg);
     decl::<SetupProgressResponse>(&mut out, &cfg);
@@ -277,6 +312,8 @@ pub fn typescript_declarations() -> String {
     decl::<EventsResponse>(&mut out, &cfg);
     decl::<ApiGateState>(&mut out, &cfg);
     decl::<GateStatusResponse>(&mut out, &cfg);
+    decl::<ExitEvidenceResponse>(&mut out, &cfg);
+    decl::<ExitPolicyStatus>(&mut out, &cfg);
     decl::<StatusResponse>(&mut out, &cfg);
     decl::<NodeInfo>(&mut out, &cfg);
     decl::<ImportRequest>(&mut out, &cfg);
@@ -330,6 +367,7 @@ mod tests {
             environment_ready: false,
             onboarding_complete: false,
             up_in_flight: false,
+            config_error: None,
             sources: 0,
             nodes: 0,
             selected: String::new(),
@@ -349,6 +387,8 @@ mod tests {
             timezone: None,
             locale: None,
             route: None,
+            exit: None,
+            exit_bind: None,
         };
         let v = serde_json::to_value(&status).unwrap();
         assert_eq!(

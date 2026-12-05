@@ -73,7 +73,8 @@
   生成；CI 的 UI gates 先跑该测试，再跑 TypeScript typecheck。相比
   “重新生成再 git diff”，内存内逐字节比较更直接，也不会被构建顺序污染。
 - `/api/status` 除 gate 字段外补 `onboarding_complete/up_in_flight`；`/api/up`
-  与 `/api/events` 以 `run_id` 关联异步启动结果。
+  与 `/api/events` 以 `run_id` 关联异步启动结果。2026-12-05 回填：
+  `run_id` 已加入进程 nonce，`config_error/exit/exit_bind` 已类型化并暴露。
 
 仍需后续完成：
 

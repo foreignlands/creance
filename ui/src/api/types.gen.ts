@@ -4,6 +4,8 @@ export type ErrorResponse = { error: string, };
 
 export type OkResponse = { ok: boolean, };
 
+export type ConfigResetResponse = { ok: boolean, backup?: string, };
+
 export type InitResponse = { ok: boolean, already_exists?: boolean, };
 
 export type SetupRequest = { memory: number, cpus: number, };
@@ -20,12 +22,16 @@ export type ApiGateState = "closed" | "checking" | "open";
 
 export type GateStatusResponse = { state: ApiGateState, reason: string, epoch?: number, opened_at: number, lease_remaining_s: number, open_for_s?: number, max_open_s?: number, counts?: { [key in string]: number }, };
 
+export type ExitEvidenceResponse = { ip: string, country: string, observed_at: number, corroborated: boolean, };
+
+export type ExitPolicyStatus = { mode: string, scope: string, ip?: string, country_code?: string, };
+
 export type StatusResponse = { instance: string, configured: boolean, setup_completed: boolean, environment_ready: boolean, 
 /**
  * True only when a loadable config and the completed-up marker agree;
  * the first-run router and the frontend must share this single fact.
  */
-onboarding_complete: boolean, up_in_flight: boolean, sources: number, nodes: number, selected: string, core_running: boolean, applied: boolean, vm_running: boolean, gate: GateStatusResponse, timezone?: string, locale?: string, route?: Array<string>, };
+onboarding_complete: boolean, up_in_flight: boolean, config_error?: string, sources: number, nodes: number, selected: string, core_running: boolean, applied: boolean, vm_running: boolean, gate: GateStatusResponse, timezone?: string, locale?: string, route?: Array<string>, exit?: ExitEvidenceResponse, exit_bind?: ExitPolicyStatus, };
 
 export type NodeInfo = { id: string, name: string, type: string, source: string, };
 

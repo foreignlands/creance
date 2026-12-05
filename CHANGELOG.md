@@ -2,6 +2,31 @@
 
 ## [0.10.0-stage0] - 2026-11-29（未发布，阶段 0 工作批）
 
+### 2026-12-05 首启评审收口与联网验证加固
+
+- **联网验证成为首启事务**：`/api/network-verify` 按「撤回闸门 → 选择节点 →
+  同步并启动核心 → 出口观测 → 绑定/校验出口政策 → 若环境已运行则重新开闸」
+  执行；任一步失败都返回阶段化错误，不再把「已选择」误写为「已联网」。
+  绑定结果必须通过 `exit_policy.evaluate`：大陆出口、缺国家证据或未满足
+  既有锚定时不会假成功。
+- **出口证据持久化并暴露**：最近成功观测写入私有状态
+  `state/exit-evidence.json`，`/api/status` 新增 `exit {ip,country,
+  observed_at,corroborated}` 与 `exit_bind {mode,scope,ip,country_code}`；
+  legacy 工作台状态卡显示闸门租约、最近出口证据，节点选择改走同一
+  network-verify 事务。
+- **核心就绪判定回归修复**：遥测 REJECT 规则进入生成配置后，F-046 的
+  `honest_routing` 仍只接受单一 MATCH 规则，导致核心永远 readiness
+  timeout。现在生成规则与运行中 reconciliation 共用同一 telemetry 常量，
+  严格接受且仅接受「两条遥测 REJECT + 最终 MATCH,PROXY」序列；插入、
+  重排、翻成 DIRECT、退回旧单 MATCH 形状都判离。
+- **坏配置修复屏**：`/api/status` 暴露 `config_error`；首启不再把坏配置
+  误当未配置循环跳转，而是进入明确修复屏。`/api/config-reset` 先把损坏
+  文件备份为 `config.json.corrupt-*`，再写入默认私有配置；不覆盖可读取
+  配置，也不把“不存在”伪装成修复。
+- **up run_id 跨重启碰撞修复**：run_id 由进程启动 nonce 高位 + 进程内
+  单调 counter 低位组成（仍小于 2^52，JS number 精确表示）；serve 重启后
+  不再从 1 复用， stale 页面不会把新一轮启动错配到历史事件。
+
 ### 2026-12-02 生产首启现代化与基础加固
 
 - **生产 `FirstRun` 采用现代化设计**：浮起右栏、药丸步骤 + 连线、底部操作条、

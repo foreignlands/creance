@@ -1053,12 +1053,30 @@ mod tests {
 /// honest core, breaking gate-open entirely. The payload of a MATCH
 /// rule is an empty string, not "MATCH" — do not assert on it.
 fn honest_routing(body: &serde_json::Value) -> bool {
+    fn rule(rule: &serde_json::Value, rule_type: &str, payload: &str, proxy: &str) -> bool {
+        rule.get("type").and_then(|v| v.as_str()) == Some(rule_type)
+            && rule.get("payload").and_then(|v| v.as_str()) == Some(payload)
+            && rule.get("proxy").and_then(|v| v.as_str()) == Some(proxy)
+    }
+
     body.get("rules")
         .and_then(|v| v.as_array())
         .is_some_and(|rules| {
-            rules.len() == 1
-                && rules[0].get("type").and_then(|v| v.as_str()) == Some("Match")
-                && rules[0].get("proxy").and_then(|v| v.as_str()) == Some(crate::store::GROUP)
+            // This must be exactly the generated sequence, not merely "some
+            // MATCH rule somewhere": telemetry REJECTs first, then the only
+            // traffic-bearing MATCH to the managed group. Any inserted,
+            // reordered, or flipped rule is treated as a divergent core.
+            rules.len() == crate::runtime::TELEMETRY_KEYWORDS.len() + 1
+                && crate::runtime::TELEMETRY_KEYWORDS
+                    .iter()
+                    .enumerate()
+                    .all(|(i, keyword)| rule(&rules[i], "DomainKeyword", keyword, "REJECT"))
+                && rule(
+                    &rules[crate::runtime::TELEMETRY_KEYWORDS.len()],
+                    "Match",
+                    "",
+                    crate::store::GROUP,
+                )
         })
 }
 
@@ -1066,26 +1084,41 @@ fn honest_routing(body: &serde_json::Value) -> bool {
 mod rules_tests {
     use super::*;
 
-    /// Captured verbatim from a live mihomo v1.19.x core running the
-    /// generated config shape (single MATCH,PROXY rule) — F-048's fixture.
+    /// Captured from a live mihomo v1.19.x core running the generated
+    /// config shape: telemetry REJECTs first, then MATCH,PROXY.
     #[test]
     fn rules_judge_accepts_the_live_shape_and_rejects_flips() {
-        let live = r#"{"rules":[{"index":0,"type":"Match","payload":"","proxy":"PROXY","size":-1,"extra":{"disabled":false,"hitCount":0}}]}"#;
+        let live = r#"{"rules":[
+          {"index":0,"type":"DomainKeyword","payload":"datadoghq","proxy":"REJECT","size":-1},
+          {"index":1,"type":"DomainKeyword","payload":"ddog-gov","proxy":"REJECT","size":-1},
+          {"index":2,"type":"Match","payload":"","proxy":"PROXY","size":-1}
+        ]}"#;
         let live: serde_json::Value = serde_json::from_str(live).unwrap();
         assert!(honest_routing(&live), "the captured live shape must pass");
 
         // Rule-level flip: MATCH,DIRECT with otherwise honest fields.
         let flipped = serde_json::json!({"rules": [
-            {"index":0,"type":"Match","payload":"","proxy":"DIRECT","size":-1}
+            {"type":"DomainKeyword","payload":"datadoghq","proxy":"REJECT"},
+            {"type":"DomainKeyword","payload":"ddog-gov","proxy":"REJECT"},
+            {"type":"Match","payload":"","proxy":"DIRECT"}
         ]});
         assert!(!honest_routing(&flipped), "a flipped route must fail");
 
         // A smuggled extra rule must fail.
         let extra = serde_json::json!({"rules": [
-            {"type":"Match","proxy":"PROXY"},
-            {"type":"Match","proxy":"DIRECT"}
+            {"type":"DomainKeyword","payload":"datadoghq","proxy":"REJECT"},
+            {"type":"DomainKeyword","payload":"ddog-gov","proxy":"REJECT"},
+            {"type":"Match","payload":"","proxy":"PROXY"},
+            {"type":"Match","payload":"","proxy":"DIRECT"}
         ]});
         assert!(!honest_routing(&extra));
+
+        // A pre-telemetry single-MATCH core is also divergent now: it lacks
+        // the generated privacy rules and must not be mistaken for ours.
+        let legacy = serde_json::json!({"rules": [
+            {"type":"Match","payload":"","proxy":"PROXY"}
+        ]});
+        assert!(!honest_routing(&legacy));
 
         // The shape night-10 wrongly guessed (bare array) is not the wire
         // shape — and must not be accepted either.

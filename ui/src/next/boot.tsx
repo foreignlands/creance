@@ -1,5 +1,5 @@
 import { createRoot } from 'react-dom/client';
-import { FirstRun } from './FirstRun';
+import { ConfigRepair, FirstRun } from './FirstRun';
 import type { StatusResponse } from '../api/types.gen';
 import '../ui/tokens.css';
 import './first-run.css';
@@ -15,6 +15,10 @@ async function boot() {
     const status = (await fetch('/api/status')
       .then((r) => r.json())
       .catch(() => ({}))) as Partial<StatusResponse>;
+    if (status.config_error) {
+      root.render(<ConfigRepair error={status.config_error} />);
+      return;
+    }
     const ready = Boolean(status.onboarding_complete);
     if (ready) {
       // The legacy workbench owns the post-onboarding experience; first-run

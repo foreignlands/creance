@@ -111,7 +111,23 @@ pub fn serve(profile: &str, config_path: &str, port: u16) -> Result<(), String> 
 #[derive(Default)]
 struct UpState {
     in_flight: bool,
-    run_id: u64,
+    counter: u64,
+    active_run_id: Option<u64>,
+}
+
+fn compose_run_id(counter: u64) -> u64 {
+    // Low 32 bits are the per-process counter; high 20 bits are a boot nonce.
+    // The result stays below 2^52, so JavaScript numbers represent it exactly,
+    // while a serve restart cannot reuse the same run id for a stale page.
+    static NONCE: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let nonce = *NONCE.get_or_init(|| {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos() as u64)
+            .unwrap_or(0);
+        (now ^ std::process::id() as u64) & 0xFFFFF
+    });
+    (nonce << 32) | counter
 }
 
 struct ServeCtx {
@@ -614,6 +630,18 @@ fn route(
             ctx.push_event("init", status, &value);
             (status, "application/json", value.to_string().into_bytes())
         }
+        ("POST", "/api/config-reset") => match reset_broken_config(&ctx.config_path) {
+            Ok(response) => {
+                let value = api::json(&response);
+                ctx.push_event("config-reset", 200, &value);
+                (200, "application/json", value.to_string().into_bytes())
+            }
+            Err(e) => {
+                let value = api::error_json(e);
+                ctx.push_event("config-reset", 409, &value);
+                (409, "application/json", value.to_string().into_bytes())
+            }
+        },
         ("POST", "/api/setup") => typed_action::<api::SetupRequest>(body, |v| {
             if up_in_flight(ctx) {
                 return (
@@ -635,11 +663,13 @@ fn route(
                     Err(e) => e.into_inner(),
                 };
                 if state.in_flight {
-                    (state.run_id, true)
+                    (state.active_run_id.unwrap_or(0), true)
                 } else {
-                    state.run_id = state.run_id.saturating_add(1);
+                    state.counter = state.counter.saturating_add(1);
+                    let run_id = compose_run_id(state.counter);
+                    state.active_run_id = Some(run_id);
                     state.in_flight = true;
-                    (state.run_id, false)
+                    (run_id, false)
                 }
             };
             if already_running {
@@ -670,8 +700,9 @@ fn route(
                 });
             if let Err(e) = spawned {
                 let mut state = ctx.up_state.lock().unwrap_or_else(|e| e.into_inner());
-                if state.run_id == run_id {
+                if state.active_run_id == Some(run_id) {
                     state.in_flight = false;
+                    state.active_run_id = None;
                 }
                 return api_bytes(
                     409,
@@ -997,11 +1028,58 @@ fn start_core(ctx: &ServeCtx) -> Result<(), String> {
     creance_proxy::start_managed(&ctx.profile, &ctx.config_path)
 }
 
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn exit_evidence_path(profile: &str) -> String {
+    creance_vm::paths::join(&vm::state_dir(profile), "exit-evidence.json")
+}
+
+fn persist_exit_evidence(
+    profile: &str,
+    location: &creance_vm::exit_policy::Location,
+    corroborated: bool,
+) -> Result<(), String> {
+    let evidence = api::ExitEvidenceResponse {
+        ip: location.ip.clone(),
+        country: location.country_code.clone(),
+        observed_at: unix_now(),
+        corroborated,
+    };
+    let state = vm::state_dir(profile);
+    creance_vm::private::ensure_private_dir(&state).map_err(|e| e.to_string())?;
+    let bytes = serde_json::to_vec(&evidence).map_err(|e| e.to_string())?;
+    creance_vm::write_private_atomic(&exit_evidence_path(profile), &bytes)
+}
+
+fn load_exit_evidence(profile: &str) -> Option<api::ExitEvidenceResponse> {
+    let bytes = std::fs::read(exit_evidence_path(profile)).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn verified_bound_policy(
+    policy: &creance_vm::exit_policy::Policy,
+    location: &creance_vm::exit_policy::Location,
+) -> Result<creance_vm::exit_policy::Policy, String> {
+    let bound = policy.bind_missing(location);
+    let (state, message) = bound.evaluate(&location.ip, Some(location));
+    if state != creance_vm::exit_policy::State::Passed {
+        return Err(format!("出口未通过安全基线：{message}"));
+    }
+    Ok(bound)
+}
+
 fn bind_exit(ctx: &ServeCtx) -> Result<api::ExitBindResponse, String> {
     let mut cfg = config::load(&ctx.config_path)?;
-    let (location, _corroborated) =
+    let (location, corroborated) =
         crate::evidence::observe_full(&cfg).map_err(|e| format!("出口观测失败：{e}"))?;
-    cfg.exit_policy = cfg.exit_policy.bind_missing(&location);
+    persist_exit_evidence(&ctx.profile, &location, corroborated)
+        .map_err(|e| format!("出口证据记录失败：{e}"))?;
+    cfg.exit_policy = verified_bound_policy(&cfg.exit_policy, &location)?;
     config::write_private_config(&ctx.config_path, &cfg)?;
     Ok(api::ExitBindResponse {
         ip: location.ip,
@@ -1078,8 +1156,9 @@ fn finish_up_run(
     // run_id and immediately consume its terminal event as if it were new.
     let mut state = up_state.lock().unwrap_or_else(|e| e.into_inner());
     push_event(events, "up", status, value, Some(run_id));
-    if state.run_id == run_id {
+    if state.active_run_id == Some(run_id) {
         state.in_flight = false;
+        state.active_run_id = None;
     }
 }
 
@@ -1140,8 +1219,31 @@ fn cmd_action(
     }
 }
 
+fn reset_broken_config(config_path: &str) -> Result<api::ConfigResetResponse, String> {
+    if config::load(config_path).is_ok() {
+        return Err("配置可正常读取，无需修复".to_owned());
+    }
+    if !std::path::Path::new(config_path).exists() {
+        return Err("配置不存在；这不是损坏修复，请重新初始化".to_owned());
+    }
+    let backup = format!(
+        "{config_path}.corrupt-{}-{}",
+        unix_now(),
+        std::process::id()
+    );
+    std::fs::rename(config_path, &backup).map_err(|e| format!("无法备份损坏配置：{e}"))?;
+    config::write_private_config(config_path, &config::default_config())
+        .map_err(|e| format!("无法写入默认配置：{e}"))?;
+    Ok(api::ConfigResetResponse { ok: true, backup })
+}
+
 fn status_json(ctx: &ServeCtx) -> api::StatusResponse {
     let cfg: Result<Config, String> = config::load(&ctx.config_path);
+    let config_error = cfg
+        .as_ref()
+        .err()
+        .cloned()
+        .filter(|_| std::path::Path::new(&ctx.config_path).exists());
     let store = creance_proxy::load(&ctx.profile).unwrap_or_default();
     let instance = vm::instance_name(&ctx.profile, &vm::environment_dir(&ctx.profile));
     let vm_running = vm::instance_running(&ctx.profile, &instance);
@@ -1183,6 +1285,7 @@ fn status_json(ctx: &ServeCtx) -> api::StatusResponse {
         environment_ready: ready,
         onboarding_complete: onboarding_complete(ctx),
         up_in_flight: up_in_flight(ctx),
+        config_error,
         sources: store.sources.len(),
         nodes: store.count(),
         selected: store.selected,
@@ -1193,6 +1296,8 @@ fn status_json(ctx: &ServeCtx) -> api::StatusResponse {
         timezone: None,
         locale: None,
         route: None,
+        exit: load_exit_evidence(&ctx.profile),
+        exit_bind: None,
     };
     if let Ok(cfg) = cfg {
         let applied = cfg
@@ -1201,6 +1306,13 @@ fn status_json(ctx: &ServeCtx) -> api::StatusResponse {
         value.applied = applied.is_ok();
         value.timezone = Some(cfg.timezone);
         value.locale = Some(cfg.locale);
+        let policy = cfg.exit_policy.normalized();
+        value.exit_bind = Some(api::ExitPolicyStatus {
+            mode: policy.mode,
+            scope: policy.scope,
+            ip: policy.ip,
+            country_code: policy.country_code,
+        });
         if let Ok(applied) = applied {
             value.route = Some(applied.route().unwrap_or_default());
             value.core_running = creance_proxy::service::running(&ctx.profile, &applied);
@@ -1386,6 +1498,86 @@ mod tests {
     }
 
     #[test]
+    fn config_reset_backs_up_malformed_json_and_restores_default() {
+        let root = std::env::temp_dir().join(format!(
+            "creance-config-reset-test-{}-{}",
+            std::process::id(),
+            creance_vm::token()[..8].to_owned()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let profile = root.to_string_lossy().into_owned();
+        let config_path = creance_vm::paths::join(&profile, "config.json");
+        std::fs::write(&config_path, b"{not-json").unwrap();
+        let ctx = ServeCtx {
+            profile: profile.clone(),
+            config_path: config_path.clone(),
+            events: std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
+            up_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
+            token: "test-mutation-token".into(),
+        };
+        let (_, _, body) = route(&ctx, "GET", "/api/status", b"", None);
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert!(
+            v["config_error"]
+                .as_str()
+                .unwrap()
+                .contains("invalid cage JSON")
+        );
+
+        let (status, _, body) = route(&ctx, "POST", "/api/config-reset", b"{}", None);
+        assert_eq!(status, 200);
+        let response: api::ConfigResetResponse = serde_json::from_slice(&body).unwrap();
+        assert!(std::path::Path::new(&response.backup).exists());
+        assert!(config::load(&config_path).is_ok());
+        let (_, _, body) = route(&ctx, "GET", "/api/status", b"", None);
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert!(v.get("config_error").is_none() || v["config_error"].is_null());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn verified_bound_policy_rejects_mainland_and_unbound_observations() {
+        let policy = creance_vm::exit_policy::Policy::default();
+        let mainland = creance_vm::exit_policy::Location {
+            ip: "114.114.114.114".to_owned(),
+            country_code: "CN".to_owned(),
+            ..Default::default()
+        };
+        assert!(verified_bound_policy(&policy, &mainland).is_err());
+
+        let unbound = creance_vm::exit_policy::Location {
+            ip: "203.0.113.7".to_owned(),
+            country_code: String::new(),
+            ..Default::default()
+        };
+        assert!(verified_bound_policy(&policy, &unbound).is_err());
+    }
+
+    #[test]
+    fn exit_evidence_roundtrips_through_private_state() {
+        let root = std::env::temp_dir().join(format!(
+            "creance-exit-evidence-test-{}-{}",
+            std::process::id(),
+            creance_vm::token()[..8].to_owned()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let profile = root.to_string_lossy().into_owned();
+        assert!(load_exit_evidence(&profile).is_none());
+        let location = creance_vm::exit_policy::Location {
+            ip: "203.0.113.7".to_owned(),
+            country_code: "US".to_owned(),
+            ..Default::default()
+        };
+        persist_exit_evidence(&profile, &location, true).unwrap();
+        let loaded = load_exit_evidence(&profile).unwrap();
+        assert_eq!(loaded.ip, "203.0.113.7");
+        assert_eq!(loaded.country, "US");
+        assert!(loaded.corroborated);
+        assert!(loaded.observed_at > 0);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn running_instance_requires_a_live_instance_marker() {
         let profile = std::env::temp_dir()
             .join(format!("creance-running-test-{}", std::process::id()))
@@ -1424,7 +1616,8 @@ mod tests {
         let events = std::sync::Mutex::new(std::collections::VecDeque::new());
         let up_state = std::sync::Mutex::new(UpState {
             in_flight: true,
-            run_id: 7,
+            counter: 7,
+            active_run_id: Some(7),
         });
         finish_up_run(&events, &up_state, 7, 0, serde_json::Value::Null);
         assert!(!up_state.lock().unwrap().in_flight);

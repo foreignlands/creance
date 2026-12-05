@@ -35,6 +35,14 @@ async function refresh() {
     $('st-route').textContent = (s.route || []).join(' → ') || '—';
     $('st-nodes').textContent = s.nodes;
     $('st-tz').textContent = `${s.timezone || ''} · ${s.locale || ''}`;
+    const gateState = s.gate?.state || 'unknown';
+    const lease = typeof s.gate?.lease_remaining_s === 'number' && s.gate.lease_remaining_s > 0
+      ? ` · 租约 ${Math.ceil(s.gate.lease_remaining_s / 60)} 分钟`
+      : '';
+    $('st-gate').textContent = `${gateState}${lease}`;
+    $('st-exit').textContent = s.exit
+      ? `${s.exit.ip || '—'} · ${s.exit.country || '未知'} · ${new Date((s.exit.observed_at || 0) * 1000).toLocaleTimeString()}`
+      : '尚未验证';
     const nodes = await j('/api/nodes');
     if (wizardShouldShow(s, nodes) && $('wizard').style.display !== 'flex' && !sessionStorage.getItem('wiz-done')) openWizard();
     $('node-list').innerHTML = nodes.length ? nodes.map(n =>
@@ -55,12 +63,12 @@ function busy(btn, on) {
 async function selectNode(id, name) {
   busy(null, true);
   try {
-    await j('/api/proxy/select', {node: id});
-    log('已选择节点「' + (name || id) + '」');
+    const r = await j('/api/network-verify', {node: id});
+    log(`已选择并验证节点「${name || id}」：出口 ${r.ip || '未知'} · ${r.country || '未知'}${r.bound ? ` · 绑定 ${r.bound}` : ''}`);
     try {
       const st = await j('/api/status');
       if (!st.core_running) {
-        log('→ 下一步：点击「启动核心」让出口生效；之后可用「出口检查」验证连通');
+        log('→ 核心未在运行；请点击「启动核心」后再做出口检查');
       } else {
         log('→ 核心运行中，新出口已生效；可用「出口检查」验证连通');
       }

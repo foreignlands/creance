@@ -10,6 +10,11 @@ use crate::{GROUP, Store};
 use serde_json::Value;
 use serde_yaml::{Mapping, Value as Yaml};
 
+/// Telemetry vendor markers rejected before the final MATCH rule. The
+/// readiness judge uses the same constants, so generated config and live
+/// reconciliation cannot drift apart.
+pub(crate) const TELEMETRY_KEYWORDS: [&str; 2] = ["datadoghq", "ddog-gov"];
+
 /// The generated core configuration. `MATCH` always resolves to the select
 /// group holding the applied exit.
 pub fn generate(store: &Store, profile: &str) -> Result<Vec<u8>, String> {
@@ -114,11 +119,11 @@ pub fn generate(store: &Store, profile: &str) -> Result<Vec<u8>, String> {
     // (`browser-intake-us3-datadoghq.com`), so DOMAIN-SUFFIX misses the
     // exact telemetry family it was meant to close. KEYWORD is intentionally
     // broader: any hostname carrying the vendor marker is telemetry-shaped.
-    let rules = vec![
-        "DOMAIN-KEYWORD,datadoghq,REJECT".to_owned(),
-        "DOMAIN-KEYWORD,ddog-gov,REJECT".to_owned(),
-        format!("MATCH,{GROUP}"),
-    ];
+    let mut rules: Vec<String> = TELEMETRY_KEYWORDS
+        .iter()
+        .map(|keyword| format!("DOMAIN-KEYWORD,{keyword},REJECT"))
+        .collect();
+    rules.push(format!("MATCH,{GROUP}"));
     root.insert("rules".into(), yaml_strings(&rules));
     // Measure a request on the established connection rather than folding
     // protocol and TLS setup into the node's displayed HTTP latency.

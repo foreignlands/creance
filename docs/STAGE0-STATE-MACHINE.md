@@ -26,10 +26,10 @@
 |---|---|---|
 | 未配置 | `config.json` 不存在或无可达节点 | 现有：`config::load` 错误 + store.nodes==0（`/api/status` 已暴露 nodes/sources） |
 | 前置检查 | 向导第 1 屏 | ✅ `/api/doctor` 已暴露结构化 `{status,name,detail}[]`；创建前阻塞 fail 项 |
-| 接入代理 | 向导第 2 屏 | ✅ `/api/nodes` + `selected` + import/select + `/api/network-verify` 已接入向导；验证证据的持久化与页面展示仍需新增 |
+| 接入代理 | 向导第 2 屏 | ✅ `/api/nodes` + `selected` + import/select + `/api/network-verify` 已接入向导；最近成功观测证据已持久化并在 legacy 状态卡展示 |
 | 创建中 | setup 进行中 | ✅ `/api/setup-progress` 暴露粗粒度阶段（镜像下载/建盘/收尾）；setup 仍非异步任务，跨重续跑与 provision 内细粒度进度仍需新增 |
 | 已停止 | 实例存在但未运行 | 部分现有：`/api/status.vm_running` 布尔；完整 `vm_state` 枚举仍需新增 |
-| 启动中 | up 进行中 | ✅ `/api/status.up_in_flight` + `/api/up` 返回 `run_id` + `/api/events[].run_id`；跨 serve 重启/CLI 并发的全局锁仍需新增；当前 stop/setup 在启动在途时返回 409，避免把半途环境撕开，后续需要真正的取消/超时语义 |
+| 启动中 | up 进行中 | ✅ `/api/status.up_in_flight` + `/api/up` 返回 `run_id` + `/api/events[].run_id`；run_id 已带进程 nonce，不再跨 serve 重启复用；CLI 并发/跨进程互斥仍需新增。当前 stop/setup 在启动在途时返回 409，避免把半途环境撕开，后续需要真正的取消/超时语义 |
 | 联网验证中 | 核心启动→出口观测→开闸的序列 | 现有：`core_running`（已有）；需新增：开闸状态 |
 | 🟢 就绪 | 环境运行 + 闸开 + 出口证据在有效期 + 安全检查通过 | 见下方字段表 |
 | 🟡 降级 | 就绪但有一项以上警告 | 警告列表（下表） |
@@ -40,8 +40,8 @@
 | 指示 | 后端依据 | 现状 |
 |---|---|---|
 | 闸状态（允许联网/断开/开闸中） | gate daemon 控制 socket 的 status 动作（控制桥已暴露 status）；lease 剩余在 daemon 内存 | ✅ `/api/status` 已暴露 `gate: {state, lease_remaining_s, opened_at}`（另带 reason/epoch/open_for_s/max_open_s/counts） |
-| 出口 IP/国别 | 最近一次 `observe_full` 证据 | **需新增**：证据持久化（现在观测完即弃）+ `exit: {ip, country, observed_at}` 字段 |
-| 出口是否漂移 | 证据与 exit-bind 锚定的比较 | **需新增**：`exit_bind` 状态暴露（`exit_policy` 已在 config，锚定比较逻辑已存在） |
+| 出口 IP/国别 | 最近一次 `observe_full` 证据 | ✅ 证据持久化到 `state/exit-evidence.json`，`/api/status.exit: {ip,country,observed_at,corroborated}`；legacy 状态卡已展示 |
+| 出口是否漂移 | 证据与 exit-bind 锚定的比较 | 部分现有：`/api/status.exit_bind` 已暴露 `{mode,scope,ip,country_code}`；显式 drift 布尔/原因字段仍需新增 |
 | VM 运行态 | `limactl list` / qemu 进程 | 部分现有：`/api/status.vm_running` 布尔；完整 `vm_state` 字段仍需新增 |
 | 核心运行态 | `service::running` | ✅ 现有：`core_running` |
 | 节点已选/已应用 | store + applied | ✅ 现有：`selected/applied/route` |
