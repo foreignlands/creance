@@ -82,3 +82,11 @@ MCP 服务、prompt-injection 驱动下的失控 agent。它运行在 guest 里�
 同源。CLI 遥测里这是「creance 用户群」级别的聚类特征，无法通过环境内伪装消除。
 处理方式：如实记录；评估镜像/基础版本的轻度多样化是否值得（与 B-CLASS 决策点 3
 一致）。不承诺免封。
+
+## 浏览器沙箱边界（2026-12-06）
+
+guest 浏览器不得以 `--no-sandbox` 作为长期形态。Ubuntu 24.04 默认通过
+AppArmor 限制未授权二进制的 unprivileged user namespace；Chrome for Testing
+自带的 `chrome_sandbox` helper 必须以 root-setuid 安装，恢复 Chromium 标准
+SUID sandbox。若未来该路径失效，必须如实降级并停止桌面通道，而不是静默回到
+`--no-sandbox`。

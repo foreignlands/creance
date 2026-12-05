@@ -12,8 +12,8 @@
 | ├ F7 Datadog 遥测拦截 | ✅ | `TELEMETRY_KEYWORDS` REJECT 已落地 |
 | ├ MAIN world + all_frames 注入覆盖、弱断言修复 | ✅ | provision.rs `fingerprint_injection_leg_is_present_and_armed` |
 | ├ F1 GPU 串仍是 Windows Direct3D11（4 处，Linux 环境自相矛盾） | ❌ | `crates/creance-vm/src/deviceprofile.rs` |
-| ├ F2 Xvnc 仍固定 1280x800，未跟随伪装分辨率 | ❌ | `crates/creance-vm/src/provision.rs` |
-| └ F6 浏览器仍带 `--no-sandbox` | ❌ | 同上 |
+| ├ F2 Xvnc 仍固定 1280x800，未跟随伪装分辨率 | ✅ | 已跟随 DeviceProfile；availHeight 不再做 Windows 任务栏假设 |
+| └ F6 浏览器仍带 `--no-sandbox` | ✅ | CfT `chrome_sandbox` 改 root-setuid，启动参数已移除 |
 | macOS 单出口第二层短期宿主侧方案 | ❌ | 等 P0 spike 结论 |
 
 ## 二、stage0 / serve（`docs/REVIEW-2026-12-05-stage0.md` 明示保留）

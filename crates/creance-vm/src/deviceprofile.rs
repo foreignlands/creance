@@ -120,7 +120,7 @@ pub const INJECT_JS: &str = r#"(function () {
   def(screen, 'width', P.screenWidth);
   def(screen, 'height', P.screenHeight);
   def(screen, 'availWidth', P.screenWidth);
-  def(screen, 'availHeight', P.screenHeight - 40);
+  def(screen, 'availHeight', P.screenHeight);
 })();
 "#;
 

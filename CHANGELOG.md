@@ -2,6 +2,18 @@
 
 ## [0.10.0-stage0] - 2026-11-29（未发布，阶段 0 工作批）
 
+### 2026-12-06 指纹与浏览器沙箱纠偏
+
+- **Xvnc 几何跟随设备画像**：OAuth/桌面通道不再固定 1280x800，注入的
+  screen/avail 值去掉 Windows 任务栏式 `-40` 假设，Xvnc、screen 与浏览器
+  窗口口径保持一致。
+- **浏览器沙箱恢复启用**：Chrome for Testing 的 `chrome_sandbox` 在
+  provision 时设为 root-setuid，启动参数去掉 `--no-sandbox`；该 helper 位矫正只在新建/重建环境时执行，旧环境需重建后收敛；保留 Ubuntu
+  24.04 AppArmor/userns 限制的真实原因记录，不用“永久无沙箱”当答案。
+- **注入测试钉收紧**：manifest 精确钉住 `document_start`、MAIN world、
+  `all_frames` 与 `match_origin_as_fallback`；几何/沙箱关键行进入变异
+  钉，删掉即红。
+
 ### 2026-12-05 首启评审收口与联网验证加固
 
 - **联网验证成为首启事务**：`/api/network-verify` 按「撤回闸门 → 选择节点 →

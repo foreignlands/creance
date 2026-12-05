@@ -61,6 +61,8 @@ pub fn guest_bootstrap(
     // 派生、跨重建稳定）派生；JS 模板在 format! 之外拼装，绕开
     // 大括号转义地狱。
     let device = crate::deviceprofile::DeviceProfile::derive(username);
+    let screen_width = device.screen_width;
+    let screen_height = device.screen_height;
     let inject_js = crate::deviceprofile::INJECT_JS.replace("__DEVICEJSON__", &device.json());
     format!(
         r#"#!/bin/sh
@@ -101,7 +103,7 @@ case "${{1:-start}}" in
     fi
     # setsid: the invoking ssh session ends right after start; background
     # children must outlive its hangup to keep the channel alive.
-    setsid Xvnc :99 -geometry 1280x800 -depth 24 -rfbport 5900 -localhost -SecurityTypes None >>"$TL" 2>&1 &
+    setsid Xvnc :99 -geometry {screen_width}x{screen_height} -depth 24 -rfbport 5900 -localhost -SecurityTypes None >>"$TL" 2>&1 &
     sleep 1
     setsid env DISPLAY=:99 openbox-session >>"$TL" 2>&1 &
     # Timezone-follow: a gate-open observation may have parked the exit
@@ -109,7 +111,7 @@ case "${{1:-start}}" in
     # SESSION_TZ.
     CREANCE_TZ="$(cat "${{HOME:-/tmp}}/.creance-tz" 2>/dev/null || echo "$SESSION_TZ")"
     setsid env TZ="$CREANCE_TZ" DISPLAY=:99 LANG="$SESSION_LOCALE" \
-      /usr/local/bin/creance-browser --no-sandbox --lang="$SESSION_LANGUAGE" \
+      /usr/local/bin/creance-browser --lang="$SESSION_LANGUAGE" \
       --load-extension=/usr/local/share/creance-fp \
       --start-maximized about:blank >>"$TL" 2>&1 &
     # STRICT-REVIEW §5.3 第二层：guest 不再有 websockify/Python 串流面——
@@ -265,7 +267,7 @@ systemctl --global enable creance-gatewire.service
 # 影响不到页面 navigator，必须 MAIN。
 mkdir -p /usr/local/share/creance-fp
 cat > /usr/local/share/creance-fp/manifest.json <<'FPMANIFEST'
-{{"manifest_version": 3, "name": "creance-fp", "version": "1.0", "content_scripts": [{{"matches": ["<all_urls>"], "js": ["inject.js"], "run_at": "document_start", "world": "MAIN", "all_frames": true}}]}}
+{{"manifest_version": 3, "name": "creance-fp", "version": "1.0", "content_scripts": [{{"matches": ["<all_urls>"], "js": ["inject.js"], "run_at": "document_start", "world": "MAIN", "all_frames": true, "match_origin_as_fallback": true}}]}}
 FPMANIFEST
 cat > /usr/local/share/creance-fp/inject.js <<'FPJS'
 __INJECTJS__
@@ -384,6 +386,8 @@ timeout "$TOOLCHAIN_BUDGET" sh -c '
       && unzip -q -o /tmp/creance-chrome.zip -d /tmp >> /var/log/creance-toolchain.log 2>&1 \
       && mv "/tmp/chrome-$CREANCE_CFT_DIR" /usr/local/lib/creance-chrome 2>> /var/log/creance-toolchain.log \
       && ln -sf /usr/local/lib/creance-chrome/chrome /usr/local/bin/creance-browser 2>> /var/log/creance-toolchain.log \
+      && chown root:root /usr/local/lib/creance-chrome/chrome_sandbox 2>> /var/log/creance-toolchain.log \
+      && chmod 4755 /usr/local/lib/creance-chrome/chrome_sandbox 2>> /var/log/creance-toolchain.log \
       || rm -rf "/tmp/chrome-$CREANCE_CFT_DIR" /tmp/creance-chrome.zip
     apt-get install '"$APT_OPTS"' -y -qq libnss3 libnspr4 libasound2t64 libatk-bridge2.0-0 libatk1.0-0 libcups2 libdrm2 libgbm1 libgtk-3-0 libxcomposite1 libxdamage1 libxkbcommon0 libxrandr2 libxfixes3 libpango-1.0-0 libcairo2 xdg-utils fonts-liberation >> /var/log/creance-toolchain.log 2>&1 || true
     apt-get install '"$APT_OPTS"' -y -qq tigervnc-standalone-server openbox >> /var/log/creance-toolchain.log 2>&1 || true
@@ -396,7 +400,6 @@ timeout "$TOOLCHAIN_BUDGET" sh -c '
   # final, because no later boot can download anything post-lockdown.
   touch /var/lib/creance-toolchain-done 2>/dev/null || true
 fi
-
 # 0.3b TOPOLOGY LOCKDOWN — runtime apply, LAST and unskippable: the
 # guest's only wire out is the ssh -R tunnel to the host-side core on
 # this machine's own loopback (managed from the host after boot).
@@ -1371,9 +1374,40 @@ mod tests {
             "manifest pins not found"
         );
         let manifest = s.split("FPMANIFEST").nth(1).expect("manifest heredoc");
-        assert!(manifest.contains("document_start"), "{manifest}");
-        assert!(manifest.contains("MAIN"), "{manifest}");
-        assert!(manifest.contains("<all_urls>"), "{manifest}");
+        assert!(
+            manifest.contains("\"run_at\": \"document_start\""),
+            "{manifest}"
+        );
+        assert!(manifest.contains("\"world\": \"MAIN\""), "{manifest}");
+        assert!(manifest.contains("\"all_frames\": true"), "{manifest}");
+        assert!(
+            manifest.contains("\"match_origin_as_fallback\": true"),
+            "{manifest}"
+        );
+        assert!(
+            manifest.contains("\"matches\": [\"<all_urls>\"]"),
+            "{manifest}"
+        );
+        let device = crate::deviceprofile::DeviceProfile::derive("dev0123abcd");
+        assert!(
+            s.contains(&format!(
+                "-geometry {}x{}",
+                device.screen_width, device.screen_height
+            )),
+            "Xvnc geometry must follow the device profile"
+        );
+        assert!(
+            !s.contains("-geometry 1280x800"),
+            "fixed geometry must be gone"
+        );
+        assert!(
+            !s.contains("--no-sandbox"),
+            "browser sandbox must stay enabled"
+        );
+        assert!(
+            s.contains("chmod 4755 /usr/local/lib/creance-chrome/chrome_sandbox"),
+            "the CfT sandbox helper must be setuid root"
+        );
         // the inject payload itself — main-world hooks, no VM tells
         let js = s.split("FPJS").nth(1).expect("inject heredoc");
         assert!(js.contains("37446"), "UNMASKED_RENDERER hook, {js}");
