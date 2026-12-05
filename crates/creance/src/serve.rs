@@ -630,18 +630,20 @@ fn route(
             ctx.push_event("init", status, &value);
             (status, "application/json", value.to_string().into_bytes())
         }
-        ("POST", "/api/config-reset") => match reset_broken_config(&ctx.config_path) {
-            Ok(response) => {
-                let value = api::json(&response);
-                ctx.push_event("config-reset", 200, &value);
-                (200, "application/json", value.to_string().into_bytes())
+        ("POST", "/api/config-reset") => {
+            match reset_broken_config(&ctx.profile, &ctx.config_path) {
+                Ok(response) => {
+                    let value = api::json(&response);
+                    ctx.push_event("config-reset", 200, &value);
+                    (200, "application/json", value.to_string().into_bytes())
+                }
+                Err(e) => {
+                    let value = api::error_json(e);
+                    ctx.push_event("config-reset", 409, &value);
+                    (409, "application/json", value.to_string().into_bytes())
+                }
             }
-            Err(e) => {
-                let value = api::error_json(e);
-                ctx.push_event("config-reset", 409, &value);
-                (409, "application/json", value.to_string().into_bytes())
-            }
-        },
+        }
         ("POST", "/api/setup") => typed_action::<api::SetupRequest>(body, |v| {
             if up_in_flight(ctx) {
                 return (
@@ -1219,7 +1221,10 @@ fn cmd_action(
     }
 }
 
-fn reset_broken_config(config_path: &str) -> Result<api::ConfigResetResponse, String> {
+fn reset_broken_config(
+    profile: &str,
+    config_path: &str,
+) -> Result<api::ConfigResetResponse, String> {
     if config::load(config_path).is_ok() {
         return Err("配置可正常读取，无需修复".to_owned());
     }
@@ -1232,8 +1237,20 @@ fn reset_broken_config(config_path: &str) -> Result<api::ConfigResetResponse, St
         std::process::id()
     );
     std::fs::rename(config_path, &backup).map_err(|e| format!("无法备份损坏配置：{e}"))?;
+    // Evidence is tied to the config/proxy revision that produced it. A
+    // reset must not resurrect a stale green-looking exit observation in
+    // the repaired profile.
+    match std::fs::remove_file(exit_evidence_path(profile)) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(format!(
+                "无法清除旧出口证据：{e}；损坏配置已备份到 {backup}"
+            ));
+        }
+    }
     config::write_private_config(config_path, &config::default_config())
-        .map_err(|e| format!("无法写入默认配置：{e}"))?;
+        .map_err(|e| format!("无法写入默认配置：{e}；损坏配置已备份到 {backup}"))?;
     Ok(api::ConfigResetResponse { ok: true, backup })
 }
 
@@ -1508,6 +1525,16 @@ mod tests {
         let profile = root.to_string_lossy().into_owned();
         let config_path = creance_vm::paths::join(&profile, "config.json");
         std::fs::write(&config_path, b"{not-json").unwrap();
+        persist_exit_evidence(
+            &profile,
+            &creance_vm::exit_policy::Location {
+                ip: "203.0.113.7".to_owned(),
+                country_code: "US".to_owned(),
+                ..Default::default()
+            },
+            true,
+        )
+        .unwrap();
         let ctx = ServeCtx {
             profile: profile.clone(),
             config_path: config_path.clone(),
@@ -1528,6 +1555,7 @@ mod tests {
         assert_eq!(status, 200);
         let response: api::ConfigResetResponse = serde_json::from_slice(&body).unwrap();
         assert!(std::path::Path::new(&response.backup).exists());
+        assert!(load_exit_evidence(&profile).is_none());
         assert!(config::load(&config_path).is_ok());
         let (_, _, body) = route(&ctx, "GET", "/api/status", b"", None);
         let v: serde_json::Value = serde_json::from_slice(&body).unwrap();

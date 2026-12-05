@@ -11,7 +11,7 @@
 | 节点选择不等于联网验证 | 首启原只调用 `/api/proxy/select`，无法证明核心、出口观测、绑定或开闸成功 | `/api/network-verify` 串联 close/select/start/observe/bind/open；工作台节点选择也改走该事务 |
 | 出口绑定可假成功 | `bind_missing` 对大陆或缺证据地点静默不绑定，但调用者仍返回成功 | 绑定后用 `exit_policy.evaluate` 复核，非 Passed 即失败 |
 | 出口证据观测完即弃 | 状态机无法展示“最近验证到哪里” | 成功观测写入私有 `state/exit-evidence.json`；`/api/status.exit` 与 legacy 状态卡展示 |
-| 坏配置误入首启循环 | `configured=false` 与“尚未初始化”无法区分 | `/api/status.config_error` + 修复屏；`/api/config-reset` 先备份损坏文件再写默认配置 |
+| 坏配置误入首启循环 | `configured=false` 与“尚未初始化”无法区分 | `/api/status.config_error` + 修复屏；`/api/config-reset` 先备份损坏文件再写默认配置，并清除旧出口证据 |
 | up `run_id` 跨 serve 重启复用 | 原 counter 每个进程从 1 开始，stale 页面可能错配历史事件 | run_id 加入进程启动 nonce，仍保持 JS number 可精确表示 |
 
 ## 本机验证

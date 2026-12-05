@@ -21,8 +21,9 @@
   重排、翻成 DIRECT、退回旧单 MATCH 形状都判离。
 - **坏配置修复屏**：`/api/status` 暴露 `config_error`；首启不再把坏配置
   误当未配置循环跳转，而是进入明确修复屏。`/api/config-reset` 先把损坏
-  文件备份为 `config.json.corrupt-*`，再写入默认私有配置；不覆盖可读取
-  配置，也不把“不存在”伪装成修复。
+  文件备份为 `config.json.corrupt-*`，再写入默认私有配置，同时清除与该
+  配置/代理 revision 绑定的旧出口证据，避免修复后显示 stale 观测；不覆盖
+  可读取配置，也不把“不存在”伪装成修复。
 - **up run_id 跨重启碰撞修复**：run_id 由进程启动 nonce 高位 + 进程内
   单调 counter 低位组成（仍小于 2^52，JS number 精确表示）；serve 重启后
   不再从 1 复用， stale 页面不会把新一轮启动错配到历史事件。
