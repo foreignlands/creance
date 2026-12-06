@@ -100,16 +100,66 @@ pub fn cmd_gate(open: bool) -> i32 {
     }
 }
 
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn transport_escape_item(detail: String) -> crate::api::SecurityCheckItem {
+    crate::api::SecurityCheckItem {
+        id: "transport".to_owned(),
+        layer: "transport".to_owned(),
+        outcome: crate::api::SecurityOutcome::Escaped,
+        detail,
+    }
+}
+
+fn existing_stopped_instance(profile: &str, instance: &str) -> bool {
+    std::path::Path::new(&creance_vm::vm::instance_marker(profile, instance)).exists()
+        && !creance_vm::vm::instance_running(profile, instance)
+}
+
+fn invalidate_setup_state(profile: &str) -> Result<(), String> {
+    let state = creance_vm::vm::state_dir(profile);
+    for stale in [
+        "environment-ready",
+        "fingerprint.txt",
+        "security-check.json",
+    ] {
+        let path = creance_vm::paths::join(&state, stale);
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("cannot invalidate {stale}: {e}")),
+        }
+    }
+    Ok(())
+}
+
 pub fn cmd_escape_test() -> i32 {
     let profile = profile();
     let config_path = config::config_path();
+    let instance = instance();
+    let instance_exists =
+        std::path::Path::new(&creance_vm::vm::instance_marker(&profile, &instance)).exists();
+    if existing_stopped_instance(&profile, &instance) {
+        // A stopped environment cannot be fully probed. Refuse before writing
+        // anything so a host-only partial run can never launder the previous
+        // full report into a green one.
+        eprintln!(
+            "实例 {instance} 已创建但未运行；先 `creance up`，再运行 escape-test（保留上一次安全检查报告）"
+        );
+        return 1;
+    }
     // Host-side probes first: they need no VM.
     let probes = escape::host_probes(&profile, &config_path);
-    let mut code = escape::report(&probes);
+    let mut items = escape::host_items(&probes);
+    let mut code = escape::probe_lines(&probes);
     // In-guest probes when the environment exists: stage the script and run
     // it through the VM shell. The flag file on the host is the oracle.
-    let instance = instance();
-    if std::path::Path::new(&creance_vm::vm::instance_marker(&profile, &instance)).exists() {
+    if instance_exists {
         let flag = format!("{}.escape-flag", creance_vm::vm::environment_dir(&profile));
         // The flag is the oracle: it must exist on the host for the guest
         // probe to have anything to look for. Without it fs-flag-readable
@@ -162,21 +212,53 @@ pub fn cmd_escape_test() -> i32 {
                     println!(
                         "PROBE transport ESCAPE — 探针行缺失（传输可能被 guest 致盲）：{missing:?}"
                     );
+                    items.push(transport_escape_item(format!("探针行缺失：{missing:?}")));
                     code = 1;
                 }
                 for line in stdout.lines() {
                     println!("{line}");
-                    if line.contains(" ESCAPE") {
-                        code = 1;
-                    }
                 }
+                let (guest_items, conflicts) =
+                    escape::collect_guest_probe_items(&stdout, &expected);
+                if guest_items
+                    .iter()
+                    .any(|item| matches!(item.outcome, crate::api::SecurityOutcome::Escaped))
+                {
+                    code = 1;
+                }
+                if !conflicts.is_empty() {
+                    items.push(transport_escape_item(format!(
+                        "guest 探针输出不可信：{}",
+                        conflicts.join("；")
+                    )));
+                    code = 1;
+                }
+                items.extend(guest_items);
             }
-            Err(e) => eprintln!("cannot run in-guest probes: {e}"),
+            Err(e) => {
+                eprintln!("cannot run in-guest probes: {e}");
+                items.push(transport_escape_item(format!("无法运行 guest 内探针：{e}")));
+                code = 1;
+            }
         }
         // The flag was placed (or attempted) inside guest_script itself;
         // removing it unconditionally is harmless when it never landed.
         let _ = std::fs::remove_file(&flag);
+    } else {
+        println!("⏭️  guest-probes  [guest] (environment not running)");
+        items.push(crate::api::SecurityCheckItem {
+            id: "guest-probes".to_owned(),
+            layer: "guest".to_owned(),
+            outcome: crate::api::SecurityOutcome::NotEnforced,
+            detail: "环境未运行，guest 内探针未执行".to_owned(),
+        });
     }
+    let report = escape::security_report(items, code == 0, unix_now());
+    if let Err(e) = escape::persist_report(&profile, &report) {
+        eprintln!("cannot persist security check report: {e}");
+        code = 1;
+    }
+    escape::print_summary(report.escaped, report.not_enforced, code);
     code
 }
 
@@ -245,16 +327,8 @@ pub fn cmd_setup(memory: u32, cpus: u32) -> i32 {
     // A setup is a new disk and a new fingerprint promise. Invalidate the
     // completed-up marker before building it: if creation dies halfway, the
     // old marker must not keep routing the user into the legacy workbench.
-    if had_instance || !Path::new(&creance_vm::vm::instance_marker(&profile, &instance)).exists() {
-        let state = creance_vm::vm::state_dir(&profile);
-        for stale in ["environment-ready", "fingerprint.txt"] {
-            let path = creance_vm::paths::join(&state, stale);
-            match std::fs::remove_file(&path) {
-                Ok(()) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return fail(format!("cannot invalidate {stale}: {e}")),
-            }
-        }
+    if let Err(e) = invalidate_setup_state(&profile) {
+        return fail(e);
     }
     creance_vm::vm::write_setup_progress(&profile, "creating");
     let code = creance_vm::vm::setup_instance(&profile, &instance, &options);
@@ -506,4 +580,61 @@ pub fn cmd_shell(command: Vec<String>) -> i32 {
     let instance = instance();
     let refs: Vec<&str> = command.iter().map(String::as_str).collect();
     creance_vm::vm::shell(&profile, &instance, &refs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn setup_invalidation_removes_stale_security_evidence() {
+        let root = std::env::temp_dir().join(format!(
+            "creance-invalidate-test-{}-{}",
+            std::process::id(),
+            creance_vm::token()[..8].to_owned()
+        ));
+        let profile = root.to_string_lossy().into_owned();
+        let state = creance_vm::vm::state_dir(&profile);
+        std::fs::create_dir_all(&state).unwrap();
+        for name in [
+            "environment-ready",
+            "fingerprint.txt",
+            "security-check.json",
+        ] {
+            std::fs::write(creance_vm::paths::join(&state, name), b"stale").unwrap();
+        }
+        std::fs::write(
+            creance_vm::paths::join(&state, "exit-evidence.json"),
+            b"keep",
+        )
+        .unwrap();
+        invalidate_setup_state(&profile).unwrap();
+        for name in [
+            "environment-ready",
+            "fingerprint.txt",
+            "security-check.json",
+        ] {
+            assert!(!Path::new(&creance_vm::paths::join(&state, name)).exists());
+        }
+        assert!(Path::new(&creance_vm::paths::join(&state, "exit-evidence.json")).exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn stopped_instance_detection_requires_a_marker() {
+        let root = std::env::temp_dir().join(format!(
+            "creance-stopped-test-{}-{}",
+            std::process::id(),
+            creance_vm::token()[..8].to_owned()
+        ));
+        let profile = root.to_string_lossy().into_owned();
+        let workspace = creance_vm::vm::environment_dir(&profile);
+        let instance = creance_vm::vm::instance_name(&profile, &workspace);
+        assert!(!existing_stopped_instance(&profile, &instance));
+        let marker = creance_vm::vm::instance_marker(&profile, &instance);
+        std::fs::create_dir_all(Path::new(&marker).parent().unwrap()).unwrap();
+        std::fs::write(&marker, b"{}").unwrap();
+        assert!(existing_stopped_instance(&profile, &instance));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }

@@ -28,23 +28,33 @@ export type ExitPolicyStatus = { mode: string, scope: string, ip?: string, count
 
 export type VmState = "missing" | "stopped" | "running";
 
-export type StatusResponse = { instance: string, configured: boolean, setup_completed: boolean, environment_ready: boolean, 
+export type SecurityOutcome = "contained" | "escaped" | "not_enforced";
+
+export type SecurityCheckItem = { id: string, layer: string, outcome: SecurityOutcome, detail?: string, };
+
+export type SecurityCheckReport = { passed: boolean, total: number, contained: number, escaped: number, not_enforced: number, ran_at: number, items: Array<SecurityCheckItem>, };
+
+export type StatusResponse = { instance: string, configured: boolean, setup_completed: boolean, environment_ready: boolean,
 /**
  * True only when a loadable config and the completed-up marker agree;
  * the first-run router and the frontend must share this single fact.
  */
-onboarding_complete: boolean, up_in_flight: boolean, setup_in_flight: boolean, config_error?: string, sources: number, nodes: number, selected: string, core_running: boolean, applied: boolean, vm_running: boolean, vm_state: VmState, 
+onboarding_complete: boolean, up_in_flight: boolean, setup_in_flight: boolean, config_error?: string, sources: number, nodes: number, selected: string, core_running: boolean, applied: boolean, vm_running: boolean, vm_state: VmState,
 /**
  * Some(true/false) when the setup-pinned fingerprint exists and can be
  * compared with the current config; None means "unknown", never "clean".
  */
-config_drift?: boolean, gate: GateStatusResponse, timezone?: string, locale?: string, route?: Array<string>, exit?: ExitEvidenceResponse, exit_bind?: ExitPolicyStatus, };
+config_drift?: boolean, gate: GateStatusResponse, timezone?: string, locale?: string, route?: Array<string>, exit?: ExitEvidenceResponse, exit_bind?: ExitPolicyStatus,
+/**
+ * Latest completed escape-test report. Absent means never run, not clean.
+ */
+security?: SecurityCheckReport, };
 
 export type CheckStageState = "passed" | "failed" | "skipped";
 
 export type CheckStage = { id: string, state: CheckStageState, detail: string, };
 
-export type CheckResponse = { ok: boolean, stages: Array<CheckStage>, 
+export type CheckResponse = { ok: boolean, stages: Array<CheckStage>,
 /**
  * First failure summary kept at top level so older clients that only
  * understand `{error}` still fail usefully instead of degrading to HTTP 409.

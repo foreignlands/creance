@@ -134,6 +134,34 @@ pub enum VmState {
     Running,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum SecurityOutcome {
+    Contained,
+    Escaped,
+    NotEnforced,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct SecurityCheckItem {
+    pub id: String,
+    pub layer: String,
+    pub outcome: SecurityOutcome,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub detail: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct SecurityCheckReport {
+    pub passed: bool,
+    pub total: usize,
+    pub contained: usize,
+    pub escaped: usize,
+    pub not_enforced: usize,
+    pub ran_at: u64,
+    pub items: Vec<SecurityCheckItem>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 pub struct StatusResponse {
     pub instance: String,
@@ -176,6 +204,10 @@ pub struct StatusResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub exit_bind: Option<ExitPolicyStatus>,
+    /// Latest completed escape-test report. Absent means never run, not clean.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub security: Option<SecurityCheckReport>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
@@ -356,6 +388,9 @@ pub fn typescript_declarations() -> String {
     decl::<ExitEvidenceResponse>(&mut out, &cfg);
     decl::<ExitPolicyStatus>(&mut out, &cfg);
     decl::<VmState>(&mut out, &cfg);
+    decl::<SecurityOutcome>(&mut out, &cfg);
+    decl::<SecurityCheckItem>(&mut out, &cfg);
+    decl::<SecurityCheckReport>(&mut out, &cfg);
     decl::<StatusResponse>(&mut out, &cfg);
     decl::<CheckStageState>(&mut out, &cfg);
     decl::<CheckStage>(&mut out, &cfg);
@@ -378,7 +413,14 @@ pub fn typescript_declarations() -> String {
     decl::<AgentDetectResponse>(&mut out, &cfg);
     decl::<DoctorStatus>(&mut out, &cfg);
     decl::<DoctorCheck>(&mut out, &cfg);
-    out
+    // ts-rs emits inline-documented fields as `<field>, \n/** ... */`;
+    // canonical generation trims those line-end spaces so generated output
+    // itself can pass whitespace discipline without hand editing.
+    out.lines()
+        .map(str::trim_end)
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n"
 }
 
 pub fn typescript_path() -> std::path::PathBuf {
@@ -437,6 +479,7 @@ mod tests {
             route: None,
             exit: None,
             exit_bind: None,
+            security: None,
         };
         let v = serde_json::to_value(&status).unwrap();
         assert_eq!(

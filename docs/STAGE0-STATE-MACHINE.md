@@ -42,10 +42,10 @@
 | 闸状态（允许联网/断开/开闸中） | gate daemon 控制 socket 的 status 动作（控制桥已暴露 status）；lease 剩余在 daemon 内存 | ✅ `/api/status` 已暴露 `gate: {state, lease_remaining_s, opened_at}`（另带 reason/epoch/open_for_s/max_open_s/counts） |
 | 出口 IP/国别 | 最近一次 `observe_full` 证据 | ✅ 证据持久化到 `state/exit-evidence.json`，`/api/status.exit: {ip,country,observed_at,corroborated}`；legacy 状态卡已展示 |
 | 出口是否漂移 | 证据与 exit-bind 锚定的比较 | 部分现有：`/api/status.exit_bind` 已暴露 `{mode,scope,ip,country_code}`；显式 drift 布尔/原因字段仍需新增 |
-| VM 运行态 | `limactl list` / qemu 进程 | 部分现有：`/api/status.vm_running` 布尔；完整 `vm_state` 字段仍需新增 |
+| VM 运行态 | `limactl list` / qemu 进程 | ✅ `/api/status.vm_state: missing/stopped/running`（另保留 `vm_running` 布尔） |
 | 核心运行态 | `service::running` | ✅ 现有：`core_running` |
 | 节点已选/已应用 | store + applied | ✅ 现有：`selected/applied/route` |
-| 安全检查 | 最近一次 escape-test 结果与时间 | **需新增**：结果持久化 + `security: {passed, total, ran_at, items[]}` |
+| 安全检查 | 最近一次 escape-test 结果与时间 | ✅ escape-test 结果持久化到私有 `state/security-check.json`，`/api/status.security: {passed,total,contained,escaped,not_enforced,ran_at,items[]}`；缺失表示从未运行或 setup 已作废旧结果，不表示干净 |
 | 身份 | config timezone/locale + guest hostname | ✅ 部分现有：`timezone/locale`；hostname 需新增 |
 
 ## 迁移的触发源

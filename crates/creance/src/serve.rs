@@ -1491,6 +1491,7 @@ fn status_json(ctx: &ServeCtx) -> api::StatusResponse {
         route: None,
         exit: load_exit_evidence(&ctx.profile),
         exit_bind: None,
+        security: crate::escape::load_report(&ctx.profile),
     };
     if let Ok(cfg) = cfg {
         let applied = cfg
@@ -1833,6 +1834,57 @@ mod tests {
         assert_eq!(loaded.country, "US");
         assert!(loaded.corroborated);
         assert!(loaded.observed_at > 0);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn security_report_roundtrips_into_status() {
+        let root = std::env::temp_dir().join(format!(
+            "creance-security-report-test-{}-{}",
+            std::process::id(),
+            creance_vm::token()[..8].to_owned()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let profile = root.to_string_lossy().into_owned();
+        assert!(crate::escape::load_report(&profile).is_none());
+        let report = api::SecurityCheckReport {
+            passed: true,
+            total: 2,
+            contained: 1,
+            escaped: 0,
+            not_enforced: 1,
+            ran_at: 42,
+            items: vec![api::SecurityCheckItem {
+                id: "config-valid".into(),
+                layer: "profile".into(),
+                outcome: api::SecurityOutcome::Contained,
+                detail: String::new(),
+            }],
+        };
+        let bytes = serde_json::to_vec(&report).unwrap();
+        creance_vm::write_private_atomic(&crate::escape::report_path(&profile), &bytes).unwrap();
+        let loaded = crate::escape::load_report(&profile).unwrap();
+        assert!(loaded.passed);
+        assert_eq!(loaded.ran_at, 42);
+        assert_eq!(loaded.items[0].id, "config-valid");
+        let ctx = ServeCtx {
+            profile: profile.clone(),
+            config_path: "/nonexistent".into(),
+            events: std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
+            up_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
+            setup_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
+            lifecycle_lock: std::sync::Arc::new(std::sync::Mutex::new(())),
+            token: "test-mutation-token".into(),
+        };
+        let status = serde_json::to_value(status_json(&ctx)).unwrap();
+        assert_eq!(status["security"]["ran_at"], 42);
+        assert_eq!(status["security"]["items"][0]["outcome"], "contained");
+        std::fs::set_permissions(
+            crate::escape::report_path(&profile),
+            std::os::unix::fs::PermissionsExt::from_mode(0o644),
+        )
+        .unwrap();
+        assert!(crate::escape::load_report(&profile).is_none());
         std::fs::remove_dir_all(&root).unwrap();
     }
 

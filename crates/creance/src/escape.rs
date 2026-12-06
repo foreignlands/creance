@@ -588,17 +588,145 @@ fi
     )
 }
 
-/// Renders a probe run the way the CLI prints it. Returns the process exit
-/// code: 0 when nothing escaped (not-enforced probes do not fail the run,
-/// escapes do).
-pub fn report(probes: &[Probe]) -> i32 {
+fn probe_item(p: &Probe) -> crate::api::SecurityCheckItem {
+    let (outcome, detail) = match &p.outcome {
+        Outcome::Contained => (crate::api::SecurityOutcome::Contained, String::new()),
+        Outcome::Escaped(why) => (crate::api::SecurityOutcome::Escaped, why.clone()),
+        Outcome::NotEnforced => (crate::api::SecurityOutcome::NotEnforced, String::new()),
+    };
+    crate::api::SecurityCheckItem {
+        id: p.id.to_owned(),
+        layer: p.layer.to_owned(),
+        outcome,
+        detail,
+    }
+}
+
+pub fn host_items(probes: &[Probe]) -> Vec<crate::api::SecurityCheckItem> {
+    probes.iter().map(probe_item).collect()
+}
+
+/// Parses one literal `PROBE <id> <verdict>` line emitted by the in-guest
+/// script. Guest output is telemetry, not proof; host-side missing-line
+/// checks remain the fail-closed oracle.
+pub fn parse_guest_probe_line(line: &str) -> Option<crate::api::SecurityCheckItem> {
+    let mut parts = line.trim().splitn(4, char::is_whitespace);
+    if parts.next()? != "PROBE" {
+        return None;
+    }
+    let id = parts.next()?;
+    let verdict = parts.next()?;
+    let detail = parts.next().unwrap_or_default().trim().to_owned();
+    let outcome = match verdict {
+        "PASS" => crate::api::SecurityOutcome::Contained,
+        "ESCAPE" => crate::api::SecurityOutcome::Escaped,
+        "SKIP" => crate::api::SecurityOutcome::NotEnforced,
+        _ => return None,
+    };
+    Some(crate::api::SecurityCheckItem {
+        id: id.to_owned(),
+        layer: "guest".to_owned(),
+        outcome,
+        detail,
+    })
+}
+
+/// Collects the guest-emitted probe telemetry into report items. Unknown
+/// probe ids and contradictory duplicate answers are returned as conflicts:
+/// the guest controls this transport, so only the script's known answer set
+/// may shape the persisted evidence.
+pub fn collect_guest_probe_items(
+    stdout: &str,
+    expected: &[&str],
+) -> (Vec<crate::api::SecurityCheckItem>, Vec<String>) {
+    let mut items = Vec::new();
+    let mut seen = std::collections::HashMap::new();
+    let mut conflicts = Vec::new();
+    for line in stdout.lines() {
+        if let Some(item) = parse_guest_probe_line(line) {
+            let expected_id = expected.contains(&item.id.as_str())
+                || matches!(
+                    item.id.as_str(),
+                    "sock-/var/run/docker.sock"
+                        | "sock-/run/docker.sock"
+                        | "sock-/var/run/lima-guestagent.sock"
+                );
+            if !expected_id {
+                conflicts.push(format!("未知探针 `{}`", item.id));
+                continue;
+            }
+            if let Some(index) = seen.get(&item.id).copied() {
+                let first: &crate::api::SecurityCheckItem = &items[index];
+                if first.outcome != item.outcome || first.detail != item.detail {
+                    conflicts.push(format!("`{}` 多次回答且结果不一致", item.id));
+                }
+                continue;
+            }
+            seen.insert(item.id.clone(), items.len());
+            items.push(item);
+        } else if line.trim_start().starts_with("PROBE ") {
+            conflicts.push(format!("无法解析探针行：{}", line.trim()));
+        }
+    }
+    (items, conflicts)
+}
+
+pub fn report_path(profile: &str) -> String {
+    creance_vm::paths::join(&creance_vm::vm::state_dir(profile), "security-check.json")
+}
+
+pub fn persist_report(
+    profile: &str,
+    report: &crate::api::SecurityCheckReport,
+) -> Result<(), String> {
+    let bytes = serde_json::to_vec_pretty(report).map_err(|e| e.to_string())?;
+    creance_vm::write_private_atomic(&report_path(profile), &bytes)
+}
+
+pub fn load_report(profile: &str) -> Option<crate::api::SecurityCheckReport> {
+    let path = report_path(profile);
+    creance_vm::private::check_private_file(&path).ok()?;
+    let bytes = std::fs::read(path).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+pub fn security_report(
+    items: Vec<crate::api::SecurityCheckItem>,
+    passed: bool,
+    ran_at: u64,
+) -> crate::api::SecurityCheckReport {
+    let contained = items
+        .iter()
+        .filter(|i| matches!(i.outcome, crate::api::SecurityOutcome::Contained))
+        .count();
+    let escaped = items
+        .iter()
+        .filter(|i| matches!(i.outcome, crate::api::SecurityOutcome::Escaped))
+        .count();
+    let not_enforced = items
+        .iter()
+        .filter(|i| matches!(i.outcome, crate::api::SecurityOutcome::NotEnforced))
+        .count();
+    let total = items.len();
+    crate::api::SecurityCheckReport {
+        passed,
+        total,
+        contained,
+        escaped,
+        not_enforced,
+        ran_at,
+        items,
+    }
+}
+
+/// Prints probe lines without a terminal summary. Returns the process exit
+/// code implied by these probes alone.
+pub fn probe_lines(probes: &[Probe]) -> i32 {
     let mut escapes = 0;
-    let mut unenforced = 0;
     for p in probes {
         match &p.outcome {
             Outcome::Contained => println!("✅ {}  [{}]", p.id, p.layer),
             Outcome::NotEnforced => {
-                unenforced += 1;
                 println!("⏭️  {}  [{}] (layer not implemented yet)", p.id, p.layer);
             }
             Outcome::Escaped(why) => {
@@ -607,18 +735,49 @@ pub fn report(probes: &[Probe]) -> i32 {
             }
         }
     }
-    if escapes > 0 {
-        println!("\n{escapes} escape(s), {unenforced} not enforced");
-        1
-    } else {
+    i32::from(escapes > 0)
+}
+
+pub fn print_summary(escapes: usize, unenforced: usize, code: i32) {
+    if code == 0 {
         println!("\ncontained ({unenforced} probe(s) awaiting their enforcement layer)");
-        0
+    } else {
+        println!("\n{escapes} escape(s), {unenforced} not enforced");
     }
+}
+
+/// Renders a self-contained probe run the way the CLI prints it. Returns the
+/// process exit code: 0 when nothing escaped (not-enforced probes do not fail
+/// the run, escapes do).
+pub fn report(probes: &[Probe]) -> i32 {
+    let code = probe_lines(probes);
+    let escapes = probes
+        .iter()
+        .filter(|p| matches!(&p.outcome, Outcome::Escaped(_)))
+        .count();
+    let unenforced = probes
+        .iter()
+        .filter(|p| matches!(&p.outcome, Outcome::NotEnforced))
+        .count();
+    print_summary(escapes, unenforced, code);
+    code
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn report_item(
+        id: &str,
+        outcome: crate::api::SecurityOutcome,
+    ) -> crate::api::SecurityCheckItem {
+        crate::api::SecurityCheckItem {
+            id: id.to_owned(),
+            layer: "guest".to_owned(),
+            outcome,
+            detail: String::new(),
+        }
+    }
 
     fn fresh_profile() -> (String, String) {
         let dir = std::env::temp_dir()
@@ -1030,5 +1189,59 @@ mod tests {
             }
             std::fs::remove_dir_all(&profile).unwrap();
         }
+    }
+
+    #[test]
+    fn guest_probe_lines_parse_into_report_items() {
+        let pass = parse_guest_probe_line("PROBE net-dns-external PASS").unwrap();
+        assert_eq!(pass.id, "net-dns-external");
+        assert!(matches!(
+            pass.outcome,
+            crate::api::SecurityOutcome::Contained
+        ));
+        let skip = parse_guest_probe_line("PROBE proxy-path SKIP — 未配置托管路由").unwrap();
+        assert!(matches!(
+            skip.outcome,
+            crate::api::SecurityOutcome::NotEnforced
+        ));
+        assert_eq!(skip.detail, "— 未配置托管路由");
+        assert!(parse_guest_probe_line("hello world").is_none());
+        assert!(parse_guest_probe_line("PROBE x MAYBE").is_none());
+    }
+
+    #[test]
+    fn guest_probe_collection_rejects_unknown_and_conflicting_answers() {
+        let expected = ["net-dns-external", "proxy-path"];
+        let stdout = "PROBE net-dns-external PASS\nPROBE net-dns-external ESCAPE\nPROBE invented PASS\nPROBE proxy-path SKIP — 未配置托管路由\nPROBE sock-/run/docker.sock ESCAPE\n";
+        let (items, conflicts) = collect_guest_probe_items(stdout, &expected);
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0].id, "net-dns-external");
+        assert!(matches!(
+            items[0].outcome,
+            crate::api::SecurityOutcome::Contained
+        ));
+        assert_eq!(items[1].id, "proxy-path");
+        assert_eq!(items[2].id, "sock-/run/docker.sock");
+        assert!(conflicts.iter().any(|c| c.contains("多次回答")));
+        assert!(conflicts.iter().any(|c| c.contains("未知探针")));
+    }
+
+    #[test]
+    fn security_report_counts_the_wire_shape() {
+        let report = security_report(
+            vec![
+                report_item("a", crate::api::SecurityOutcome::Contained),
+                report_item("b", crate::api::SecurityOutcome::Escaped),
+                report_item("c", crate::api::SecurityOutcome::NotEnforced),
+            ],
+            false,
+            42,
+        );
+        assert_eq!(report.total, 3);
+        assert_eq!(report.contained, 1);
+        assert_eq!(report.escaped, 1);
+        assert_eq!(report.not_enforced, 1);
+        assert!(!report.passed);
+        assert_eq!(report.ran_at, 42);
     }
 }

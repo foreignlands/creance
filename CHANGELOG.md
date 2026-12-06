@@ -10,6 +10,13 @@
 - **终端 WebGL 渲染**：xterm 首次打开时懒加载 `@xterm/addon-webgl` 0.18；
   flood/TUI 输出不再走默认渲染路径；加载失败或 WebGL 不可用时如实提示并
   回退到 xterm 原渲染器。按需分包，不让未打开终端的 workbench 首屏承担解析成本。
+- **安全检查结果持久化**：`escape-test` 每次完成都原子写入私有
+  `state/security-check.json`（0600），`/api/status.security` 暴露
+  passed/counts/ran_at/items；从未运行过时字段省略而不是谎称干净。setup
+  重建环境时同步作废旧报告，避免新磁盘沿用上一次逃逸检查结论；实例已创建
+  但停止时 escape-test 拒绝重写报告，避免 host-only 部分运行洗白上一次全量结论。
+  guest 探针输出仍按 telemetry 处理：未知探针、畸形行、同一探针矛盾重复
+  回答都归为 transport escape，不能让 guest 任意编造持久化证据。
 
 ## [0.10.0-stage0] - 2026-11-29（未发布，阶段 0 工作批）
 
