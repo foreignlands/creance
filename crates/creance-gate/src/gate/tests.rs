@@ -163,6 +163,26 @@ fn gate_lifecycle_over_the_private_socket() {
 }
 
 #[test]
+fn gate_record_proxy_port_defaults_to_the_fixed_port_era() {
+    let legacy: GateRecord = serde_json::from_value(serde_json::json!({
+        "socket": "/tmp/control.sock",
+        "token": "t",
+        "run_id": "r",
+    }))
+    .unwrap();
+    assert_eq!(recorded_proxy_port(&legacy), creance_proxy::DEFAULT_PORT);
+
+    let relocated: GateRecord = serde_json::from_value(serde_json::json!({
+        "socket": "/tmp/control.sock",
+        "token": "t",
+        "run_id": "r",
+        "proxy_port": 40349,
+    }))
+    .unwrap();
+    assert_eq!(recorded_proxy_port(&relocated), 40349);
+}
+
+#[test]
 fn stale_records_retire_but_served_ones_stay() {
     // F-019 regression: a record whose socket no longer answers must be
     // removed, never treated as a working gate; a served record survives.

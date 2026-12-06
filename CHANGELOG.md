@@ -10,6 +10,13 @@
 - **CLI 首次订阅导入解鸡生蛋**：`proxy-import --url` 新增 `--host-download`，
   与 UI 的主机网络下载语义对齐；首次导入不再需要已存在的托管出口。CLI 下载
   完成日志不再回显可能携带 token 的订阅 URL。
+- **gate daemon 跟随端点改派重建**：`cage-gate.json` 记录托管代理端口；
+  `spawn_daemon` 发现存活 daemon 仍绑定旧端口时关闭并替换它，legacy 记录按
+  固定端口时代解释。关闭/清理路径同时按记录端口与当前端口回收 ssh -R 孤儿，
+  避免端口自动改派后 wire 永远指向旧 endpoint。
+- **VmRuntime 网络能力词汇扩展**：`NetworkOwnership` 增加 `no-runtime-network`，
+  正式记录 R4 复审后的目标形态——runtime 正常运行态无上游 NIC，应用出口经
+  guest TUN + host-controlled wire；当前后端行为不变。
 
 ## 2026-12-06（架构与终端性能）
 

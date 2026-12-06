@@ -74,6 +74,11 @@ pub struct GateRecord {
     /// (0 = bridge disabled).
     #[serde(default)]
     pub tcp_port: u16,
+    /// Managed proxy port this daemon's wire forwards to. Zero means a
+    /// legacy record from before endpoint relocation existed; those records
+    /// come from the fixed-default-port era and are interpreted accordingly.
+    #[serde(default)]
+    pub proxy_port: u16,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

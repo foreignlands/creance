@@ -14,15 +14,16 @@
 | ├ F1 GPU 串仍是 Windows Direct3D11（4 处，Linux 环境自相矛盾） | ✅ | 采用任务书 b 的扩展版：删除 GPU/硬件 JS 伪造，真实 Linux 回答优先于自相矛盾伪装 |
 | ├ F2 Xvnc 仍固定 1280x800，未跟随伪装分辨率 | ✅ | 已跟随 DeviceProfile；availHeight 不再做 Windows 任务栏假设 |
 | └ F6 浏览器仍带 `--no-sandbox` | ✅ | CfT `chrome_sandbox` 改 root-setuid，启动参数已移除 |
-| macOS 单出口第二层宿主侧方案 | 🟡 | spike 证明 host-held endpoint 可行；生产透明 netstack 未做 |
+| macOS 单出口第二层宿主侧方案 | 🟡 | spike 证明 host-held endpoint 可行；2026-12-07 R4 复审改走 wire-only/no-NIC 主线，透明 netstack 降为备选 |
 
 ## 二、stage0 / serve（`docs/REVIEW-2026-12-05-stage0.md` 明示保留）
 
-- **network-verify 正路径未端到端验证**——需业主在 macOS 用真实订阅跑一次；唯一阻塞「首启可信」的验证缺口，AI 无法自闭环
+- ~~network-verify 正路径未端到端验证~~ ✅ 2026-12-07：业主提供的两个真实订阅已在云端 Linux 分别完成导入、选节点、`/api/network-verify` 200 与 US 出口绑定；macOS 实机仍建议在下次自然使用时复核，但不再是唯一阻塞项
 - ~~setup 仍是同步长请求~~ ✅ `/api/setup` 已按 run_id 异步化，重载/重复点击可恢复等待；生命周期互斥已由命令层文件锁补齐
 - ~~up/setup/stop 跨进程互斥不完整~~ ✅ 2026-12-06：命令层以 profile 内 `state/lifecycle.lock` 的 OS 文件锁包住整个生命周期命令，CLI 与任意 serve 进程共用同一边界
 - ~~`/api/check` 无结构化分阶段结果~~ ✅ 2026-12-06：返回 config-load/egress-build/proxy-transport/gate-open 分阶段状态；旧客户端仍有顶层 error 摘要
 - ~~安全检查结果持久化未做~~ ✅ 2026-12-06：escape-test 写入私有 `state/security-check.json` 并经 `/api/status.security` 暴露；`vm_state` 枚举与配置指纹 drift 布尔已进 `/api/status` ✅（出口证据 drift 仍由 exit policy/escape 探针分层表达）
+- ~~默认代理端口被占用无恢复入口~~ ✅ 2026-12-07：启动托管核心自动改派空闲回环端口，gate daemon 记录并跟随 endpoint 重建；CLI 也补充 `--host-download` 解首次订阅导入鸡生蛋
 - ~~`ui/src/api/client.ts` 统一客户端未抽取~~ ✅ 已抽取并由 next/boot/statusStore/FirstRun 使用；legacy vanilla JS 仍保留自有封装，随 React 化淘汰
 - `docs/design` 体积已治理（2026-12-07：过程截图移出当前树，仅保留 baseline；历史可从 git 恢复）
 
@@ -56,6 +57,6 @@
 ## 建议顺序
 
 1. 业主在 macOS 用真实订阅验证 network-verify 正路径（唯一非 AI 闭环项）
-2. VmRuntime 抽象 + vz-native 生产化分期：承接已完成 spike，解锁安全缺口与性能卖点
+2. VmRuntime 抽象 + vz-native 生产化分期：先做 control/wire transport 与 wire-only/no-NIC 双阶段网络，透明 netstack 不再默认第一主线
 3. 签名公证：决定同事能否试用
 4. legacy 工作台 React 化：决定产品卖相

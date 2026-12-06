@@ -37,16 +37,25 @@ pub fn open(
 /// must not depend on a daemon that may already be gone (F-019), nor on
 /// the pid file's survival (F-026's signature reaping).
 pub fn close_and_remove(profile: &str, instance_dir: &str, port: u16) -> Result<(), String> {
+    let record_path = creance_vm::paths::join(instance_dir, "cage-gate.json");
+    let recorded_port = std::fs::read(&record_path)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<GateRecord>(&b).ok())
+        .map(|r| super::daemon::recorded_proxy_port(&r))
+        .unwrap_or(port);
     if let Ok(client) = GateClient::open(instance_dir) {
         let _ = client.close("宿主请求关闭");
     }
-    let _ = std::fs::remove_file(creance_vm::paths::join(instance_dir, "cage-gate.json"));
+    let _ = std::fs::remove_file(&record_path);
     let _ = creance_vm::tunnel::stop(profile);
     let instance = Path::new(instance_dir)
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    creance_vm::tunnel::reap_orphans(profile, &instance, port);
+    creance_vm::tunnel::reap_orphans(profile, &instance, recorded_port);
+    if recorded_port != port {
+        creance_vm::tunnel::reap_orphans(profile, &instance, port);
+    }
     Ok(())
 }
 

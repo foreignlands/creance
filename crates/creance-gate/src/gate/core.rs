@@ -55,6 +55,7 @@ impl Gate {
             token: token.clone(),
             run_id: run_id.clone(),
             tcp_port,
+            proxy_port,
         };
         // Publish the record atomically; readers check it is private.
         let bytes = serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?;

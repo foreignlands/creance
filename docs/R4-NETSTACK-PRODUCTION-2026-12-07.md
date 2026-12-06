@@ -118,6 +118,8 @@ macOS vz-native 的特殊约束：Apple 的 `VZVirtioSocketDevice` API 挂在 VM
 
 Linux QEMU 则可以直接使用 host AF_VSOCK/UDS 形态，但应走同一 `ControlTransport` 抽象，避免产品层分裂。
 
+注意现实约束：0.9.4 已把 ssh -R 恢复为唯一默认数据面，因为宿主 vsock bind/listen 成功不代表 guest→host 传输可用；嵌套虚拟化云内核上出现过连接直接 reset。wire-only 路线不是“直接打开现有 vsock 代码”——必须先加入端到端健康证据、传输失败回退和吞吐/背压测试，否则只是把已知静默坏死换个位置。
+
 ### UDP/DNS/QUIC 策略
 
 wire-only 不改变现有 guest mihomo 语义：

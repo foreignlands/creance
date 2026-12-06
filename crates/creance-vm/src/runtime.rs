@@ -39,6 +39,10 @@ pub enum NetworkOwnership {
     HostHeldEndpoint,
     /// User-mode NAT managed by the VM backend but configured by creance.
     UserModeNat,
+    /// Runtime state has no upstream guest NIC; application egress uses the
+    /// guest TUN plus a host-controlled wire instead. Stronger than holding
+    /// a NIC endpoint because there is no raw IP device to misuse.
+    NoRuntimeNetwork,
 }
 
 impl NetworkOwnership {
@@ -47,6 +51,7 @@ impl NetworkOwnership {
             Self::BackendManaged => "backend-managed",
             Self::HostHeldEndpoint => "host-held-endpoint",
             Self::UserModeNat => "user-mode-nat",
+            Self::NoRuntimeNetwork => "no-runtime-network",
         }
     }
 }
@@ -147,5 +152,13 @@ mod tests {
             );
         }
         assert!(!backend.capabilities.host_held_network);
+    }
+
+    #[test]
+    fn no_runtime_network_is_a_first_class_network_owner() {
+        assert_eq!(
+            NetworkOwnership::NoRuntimeNetwork.as_str(),
+            "no-runtime-network"
+        );
     }
 }

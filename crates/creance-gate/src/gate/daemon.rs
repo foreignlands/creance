@@ -19,24 +19,55 @@ pub fn spawn_daemon(
     // the dead watchdog's gatebridge ssh -R outlives it too, and only
     // the record still knows the port to sweep (self-review: proxy_port
     // alone used to be reaped here).
-    let stale_bridge = std::fs::read(creance_vm::paths::join(instance_dir, "cage-gate.json"))
+    let stale_record = std::fs::read(creance_vm::paths::join(instance_dir, "cage-gate.json"))
         .ok()
-        .and_then(|b| serde_json::from_slice::<GateRecord>(&b).ok())
-        .map(|r| r.tcp_port)
-        .unwrap_or(0);
+        .and_then(|b| serde_json::from_slice::<GateRecord>(&b).ok());
+    let stale_bridge = stale_record.as_ref().map(|r| r.tcp_port).unwrap_or(0);
+    let stale_proxy = stale_record
+        .as_ref()
+        .map(recorded_proxy_port)
+        .unwrap_or(proxy_port);
     if retire_stale_record(instance_dir) {
         // Stale: retire the leftovers — pid file and any orphan ssh -R the
         // dead watchdog can no longer cut — and raise a fresh daemon below.
         let _ = std::fs::remove_file(&pid_file);
         let _ = creance_vm::tunnel::stop(profile_dir);
         let _ = creance_vm::tunnel::stop_named(profile_dir, "gatebridge");
-        creance_vm::tunnel::reap_orphans(profile_dir, instance, proxy_port);
+        creance_vm::tunnel::reap_orphans(profile_dir, instance, stale_proxy);
         if stale_bridge != 0 {
             creance_vm::tunnel::reap_orphans(profile_dir, instance, stale_bridge);
         }
     } else if Path::new(&creance_vm::paths::join(instance_dir, "cage-gate.json")).exists() {
-        // A record that survived the retire check has a serving daemon.
-        return Ok(());
+        // A record that survived the retire check has a serving daemon — but
+        // only reuse it while it is wired to the same managed proxy endpoint.
+        // Port relocation (unknown listener owns the old loopback port) must
+        // not leave a closed/open gate forwarding into the stale port forever.
+        let record_path = creance_vm::paths::join(instance_dir, "cage-gate.json");
+        let existing = std::fs::read(&record_path)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<GateRecord>(&b).ok());
+        let mismatched = existing
+            .as_ref()
+            .map(|r| recorded_proxy_port(r) != proxy_port)
+            .unwrap_or(false);
+        if !mismatched {
+            return Ok(());
+        }
+        if let Some(old) = existing {
+            if let Ok(client) = GateClient::open(instance_dir) {
+                let _ = client.close("代理端点改派，重建闸门守护进程");
+            }
+            let _ = std::fs::remove_file(&record_path);
+            let _ = creance_vm::tunnel::stop(profile_dir);
+            let _ = creance_vm::tunnel::stop_named(profile_dir, "gatebridge");
+            creance_vm::tunnel::reap_orphans(profile_dir, instance, recorded_proxy_port(&old));
+            if old.tcp_port != 0 {
+                creance_vm::tunnel::reap_orphans(profile_dir, instance, old.tcp_port);
+            }
+            // Fall through and spawn a fresh daemon for the relocated endpoint.
+            // The old daemon notices the missing/replaced record on its next
+            // tick; the F-028 run_id handoff prevents it from cutting the new wire.
+        }
     } else if creance_vm::pidfile::alive(&pid_file) {
         // F-035: a live pid with no record means the daemon is either just
         // starting (its record is a rename away) or already dying (its
@@ -98,6 +129,14 @@ pub fn spawn_daemon(
         .map_err(|e| format!("cannot spawn gate daemon: {e}"))?;
     creance_vm::pidfile::write(&pid_file, child.id() as i32)?;
     Ok(())
+}
+
+pub(crate) fn recorded_proxy_port(record: &GateRecord) -> u16 {
+    if record.proxy_port == 0 {
+        creance_proxy::DEFAULT_PORT
+    } else {
+        record.proxy_port
+    }
 }
 
 /// Whether the daemon a record names is still serving its socket, on
