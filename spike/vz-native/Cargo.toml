@@ -1,0 +1,79 @@
+[workspace]
+members = ["."]
+
+[package]
+name = "vz-spike"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+anyhow = "1"
+block2 = "0.6"
+clap = { version = "4", features = ["derive"] }
+dispatch2 = "0.3"
+libc = "0.2"
+objc2 = "0.6"
+qcow2-core = "0.3.4"
+objc2-foundation = { version = "0.3", features = [
+  "NSArray",
+  "NSData",
+  "NSError",
+  "NSFileHandle",
+  "NSObject",
+  "NSString",
+  "NSURL",
+] }
+objc2-virtualization = { version = "0.3", features = [
+  "dispatch2",
+  "VZBootLoader",
+  "VZConsoleDeviceConfiguration",
+  "VZConsolePortConfiguration",
+  "VZDirectorySharingDeviceConfiguration",
+  "VZDiskImageStorageDeviceAttachment",
+  "VZEFIBootLoader",
+  "VZEFIVariableStore",
+  "VZEntropyDeviceConfiguration",
+  "VZError",
+  "VZFileHandleNetworkDeviceAttachment",
+  "VZFileHandleSerialPortAttachment",
+  "VZGenericMachineIdentifier",
+  "VZGenericPlatformConfiguration",
+  "VZLinuxBootLoader",
+  "VZMACAddress",
+  "VZNATNetworkDeviceAttachment",
+  "VZNetworkDeviceAttachment",
+  "VZNetworkDeviceConfiguration",
+  "VZPlatformConfiguration",
+  "VZSerialPortAttachment",
+  "VZSerialPortConfiguration",
+  "VZSocketDevice",
+  "VZSocketDeviceConfiguration",
+  "VZStorageDeviceAttachment",
+  "VZStorageDeviceConfiguration",
+  "VZVirtioBlockDeviceConfiguration",
+  "VZVirtioConsoleDeviceSerialPortConfiguration",
+  "VZVirtioEntropyDeviceConfiguration",
+  "VZVirtioNetworkDeviceConfiguration",
+  "VZVirtioSocketConnection",
+  "VZVirtioSocketDevice",
+  "VZVirtioSocketDeviceConfiguration",
+  "VZVirtioSocketListener",
+  "VZVirtualMachine",
+  "VZVirtualMachineConfiguration",
+] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+smoltcp = { version = "0.12", default-features = false, features = [
+  "std",
+  "medium-ethernet",
+  "proto-ipv4",
+  "socket-tcp",
+  "socket-udp",
+  "socket-icmp",
+] }
+thiserror = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
