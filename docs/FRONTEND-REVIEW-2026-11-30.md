@@ -12,7 +12,7 @@
 - **D3 第一轮不判「方向通过」。** 原因不是方向，是完成度和正确性：缺屏、错误态用错
   颜色、键盘/对比度不达标、原生窗口缺位，以及 **英雄面是假的**。
 - **发货 UI 不是这套设计。** 当前 Tauri 窗口加载的是 legacy dashboard（见
-  [legacy-ui-1440x900@2x.png](design/2026-11-30-wkwebview-audit/legacy-ui-1440x900@2x.png)），设计稿是 [design-mock.html](../ui/design-mock.html) 的独立页面。业主看到的
+  `legacy-ui-1440x900@2x.png`（历史过程截图，已从当前树清理；可从 git 历史恢复）），设计稿是 [design-mock.html](../ui/design-mock.html) 的独立页面。业主看到的
   图和同事将要打开的 app，现在不是同一个东西。
 - **D3 第二轮只覆盖 J1/J2 关键路径，不铺 15 屏。** 其余屏进带日期的 backlog。否则
   「设计闸门」会吞掉试用窗口。
@@ -25,7 +25,7 @@
   1440×900、1024×680；2× Retina 像素（2880×1800、2048×1360）。
 - 设计稿来自当前树 `ui/src/design-mock`，用 `BUILD_DEVKIT=1` 构建到 `/tmp`，
   不改仓库 `ui/dist`；发货 UI 用当前 `index.html` 实拍。
-- 证据目录：[2026-11-30-wkwebview-audit](design/2026-11-30-wkwebview-audit/)。
+- 证据目录：`docs/design/2026-11-30-wkwebview-audit/`（历史过程截图，已从当前树清理；可从 git 历史恢复）。
 - **未覆盖**：真实数据、真实 WebSocket、真实 xterm/noVNC、中文输入法、VoiceOver。
   这些是 D5 的事；但静态稿验证不了它们，D3 不能假装验证过。
 
@@ -153,17 +153,17 @@ S4a 提醒、S5、S6、桌面/浏览器页签的连接中/已连接/失败、安
 
 ## 6. 证据索引
 
-- [s1-dark-1440x900@2x.png](design/2026-11-30-wkwebview-audit/s1-dark-1440x900@2x.png)：S1 是空态，不是向导；三步与 W 五步不一致。
-- [s2-dark-1440x900@2x.png](design/2026-11-30-wkwebview-audit/s2-dark-1440x900@2x.png)：S2 英雄面；假 TUI；无身份项；3.2 GB。
-- [s2-light-1440x900@2x.png](design/2026-11-30-wkwebview-audit/s2-light-1440x900@2x.png)：浅色终端白底。
-- [s2-dark-1024x680@2x.png](design/2026-11-30-wkwebview-audit/s2-dark-1024x680@2x.png)：最小窗口；不挤，但仍是浏览器壳。
-- [s3-dark-1440x900@2x.png](design/2026-11-30-wkwebview-audit/s3-dark-1440x900@2x.png)：终端优先的空态。
-- [s4-dark-1440x900@2x.png](design/2026-11-30-wkwebview-audit/s4-dark-1440x900@2x.png)：网络断开画成琥珀提醒；终端仍 ready/Thinking。
-- [s5-dark-1440x900@2x.png](design/2026-11-30-wkwebview-audit/s5-dark-1440x900@2x.png)：设置页高亮「环境」；旧文案；表宽 720。
-- [s6-dark-1440x900@2x.png](design/2026-11-30-wkwebview-audit/s6-dark-1440x900@2x.png)：英文主文案；任务/侧栏数据不一致。
-- [w-dark-1440x900@2x.png](design/2026-11-30-wkwebview-audit/w-dark-1440x900@2x.png) / [w-light-1440x900@2x.png](design/2026-11-30-wkwebview-audit/w-light-1440x900@2x.png)：五步错误；表单浮动；
+- `s1-dark-1440x900@2x.png`（历史过程截图，已从当前树清理；可从 git 历史恢复）：S1 是空态，不是向导；三步与 W 五步不一致。
+- `s2-dark-1440x900@2x.png`（历史过程截图，已从当前树清理；可从 git 历史恢复）：S2 英雄面；假 TUI；无身份项；3.2 GB。
+- `s2-light-1440x900@2x.png`（历史过程截图，已从当前树清理；可从 git 历史恢复）：浅色终端白底。
+- `s2-dark-1024x680@2x.png`（历史过程截图，已从当前树清理；可从 git 历史恢复）：最小窗口；不挤，但仍是浏览器壳。
+- `s3-dark-1440x900@2x.png`（历史过程截图，已从当前树清理；可从 git 历史恢复）：终端优先的空态。
+- `s4-dark-1440x900@2x.png`（历史过程截图，已从当前树清理；可从 git 历史恢复）：网络断开画成琥珀提醒；终端仍 ready/Thinking。
+- `s5-dark-1440x900@2x.png`（历史过程截图，已从当前树清理；可从 git 历史恢复）：设置页高亮「环境」；旧文案；表宽 720。
+- `s6-dark-1440x900@2x.png`（历史过程截图，已从当前树清理；可从 git 历史恢复）：英文主文案；任务/侧栏数据不一致。
+- `w-dark-1440x900@2x.png`（历史过程截图，已从当前树清理；可从 git 历史恢复） / `w-light-1440x900@2x.png`（历史过程截图，已从当前树清理；可从 git 历史恢复）：五步错误；表单浮动；
   主机下载无说明。
-- [legacy-ui-1440x900@2x.png](design/2026-11-30-wkwebview-audit/legacy-ui-1440x900@2x.png)：发货 UI 是卡片仪表盘，不是这套设计。
+- `legacy-ui-1440x900@2x.png`（历史过程截图，已从当前树清理；可从 git 历史恢复）：发货 UI 是卡片仪表盘，不是这套设计。
 
 **未验证：** 真实数据、WS 重连、xterm/noVNC、中文 IME、VoiceOver、Linux WebKitGTK。
 这些进 D5；D3 不要用静态稿冒充。

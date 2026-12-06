@@ -69,8 +69,8 @@ https_proxy=http://127.0.0.1:7897 http_proxy=http://127.0.0.1:7897 cargo test --
 1. 先改设计稿（`ui/src/design-mock/`），用截图脚本在真实 WebKit 里出图，
    业主看截图判定。
 2. 方向通过后才进生产组件（`ui/src/ui/react/`）与生产页面（`ui/src/next/`）。
-3. 截图归档到 `docs/design/<日期>-<主题>/`；采纳的一组更新到
-   `docs/design/baseline/` 作为视觉回归基线。
+3. 过程截图默认写入 `/tmp` 或会话附件，不再长期入库；只有采纳的一组更新到
+   `docs/design/baseline/` 作为视觉回归基线。历史过程截图可从 git 历史恢复。
 4. 离屏 WKWebView 不推进 CSS 过渡：截图 URL 必须带 `motion=0`（脚本已带）。
 
 ## 5. 文档导航
