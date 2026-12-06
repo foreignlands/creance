@@ -11,14 +11,14 @@ pub static ASSETS: &[(&str, &str, &[u8])] = &[
         include_bytes!("../../../ui/dist/assets/desktop-D-4RjDCF.js"),
     ),
     (
-        "assets/main-BH01ew56.js",
-        "text/javascript; charset=utf-8",
-        include_bytes!("../../../ui/dist/assets/main-BH01ew56.js"),
-    ),
-    (
         "assets/main-Bgi9uvWI.css",
         "text/css; charset=utf-8",
         include_bytes!("../../../ui/dist/assets/main-Bgi9uvWI.css"),
+    ),
+    (
+        "assets/main-DFj3erpH.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../../../ui/dist/assets/main-DFj3erpH.js"),
     ),
     (
         "assets/modulepreload-polyfill-B5Qt9EMX.js",

@@ -21,7 +21,7 @@
 - **network-verify 正路径未端到端验证**——需业主在 macOS 用真实订阅跑一次；唯一阻塞「首启可信」的验证缺口，AI 无法自闭环
 - ~~setup 仍是同步长请求~~ ✅ `/api/setup` 已按 run_id 异步化，重载/重复点击可恢复等待；生命周期互斥已由命令层文件锁补齐
 - ~~up/setup/stop 跨进程互斥不完整~~ ✅ 2026-12-06：命令层以 profile 内 `state/lifecycle.lock` 的 OS 文件锁包住整个生命周期命令，CLI 与任意 serve 进程共用同一边界
-- `/api/check` 无结构化分阶段结果
+- ~~`/api/check` 无结构化分阶段结果~~ ✅ 2026-12-06：返回 config-load/egress-build/proxy-transport/gate-open 分阶段状态；旧客户端仍有顶层 error 摘要
 - 安全检查结果持久化未做；`vm_state` 枚举与配置指纹 drift 布尔已进 `/api/status` ✅（出口证据 drift 仍由 exit policy/escape 探针分层表达）
 - ~~`ui/src/api/client.ts` 统一客户端未抽取~~ ✅ 已抽取并由 next/boot/statusStore/FirstRun 使用；legacy vanilla JS 仍保留自有封装，随 React 化淘汰
 - `docs/design` 体积膨胀未治理

@@ -1049,7 +1049,11 @@ fn route(
             let _ = creance_gate::gate::close_gates(&ctx.profile);
             creance_proxy::service::stop(&ctx.profile)
         }),
-        ("POST", "/api/check") => cmd_action(ctx, || check_core(ctx)),
+        ("POST", "/api/check") => {
+            let response = check_core(ctx);
+            let status = if response.ok { 200 } else { 409 };
+            api_bytes(status, &response)
+        }
         _ => (
             404,
             "application/json",
@@ -1138,26 +1142,107 @@ fn bind_exit(ctx: &ServeCtx) -> Result<api::ExitBindResponse, String> {
     })
 }
 
-fn check_core(ctx: &ServeCtx) -> Result<(), String> {
-    let cfg = config::load(&ctx.config_path)?;
-    let egress = creance_net::egress::Egress::new(&cfg.resolved_proxy_url()?, &cfg.dns_url)?;
-    let response = creance_net::egress::request(
+fn check_stage(
+    id: &str,
+    state: api::CheckStageState,
+    detail: impl Into<String>,
+) -> api::CheckStage {
+    api::CheckStage {
+        id: id.to_owned(),
+        state,
+        detail: detail.into(),
+    }
+}
+
+fn check_failure(
+    mut stages: Vec<api::CheckStage>,
+    id: &str,
+    error: impl Into<String>,
+) -> api::CheckResponse {
+    let error = error.into();
+    stages.push(check_stage(id, api::CheckStageState::Failed, error.clone()));
+    api::CheckResponse {
+        ok: false,
+        stages,
+        error: Some(error),
+    }
+}
+
+fn check_core(ctx: &ServeCtx) -> api::CheckResponse {
+    let mut stages = Vec::new();
+    let cfg = match config::load(&ctx.config_path) {
+        Ok(cfg) => {
+            stages.push(check_stage(
+                "config-load",
+                api::CheckStageState::Passed,
+                "配置可读取",
+            ));
+            cfg
+        }
+        Err(e) => return check_failure(stages, "config-load", e),
+    };
+    let proxy_url = match cfg.resolved_proxy_url() {
+        Ok(url) => url,
+        Err(e) => return check_failure(stages, "egress-build", e),
+    };
+    let egress = match creance_net::egress::Egress::new(&proxy_url, &cfg.dns_url) {
+        Ok(egress) => {
+            stages.push(check_stage(
+                "egress-build",
+                api::CheckStageState::Passed,
+                "托管出口构造完成",
+            ));
+            egress
+        }
+        Err(e) => return check_failure(stages, "egress-build", e),
+    };
+    let response = match creance_net::egress::request(
         &egress,
         "GET",
         CHECK_URL,
         creance_net::egress::HttpOpts::get(creance_net::egress::NEUTRAL_UA),
         Instant::now() + CHECK_BUDGET,
-    )?;
+    ) {
+        Ok(response) => response,
+        Err(e) => return check_failure(stages, "proxy-transport", e),
+    };
     if response.status != 200 {
-        return Err(format!("proxy check returned HTTP {}", response.status));
+        return check_failure(
+            stages,
+            "proxy-transport",
+            format!("proxy check returned HTTP {}", response.status),
+        );
     }
+    stages.push(check_stage(
+        "proxy-transport",
+        api::CheckStageState::Passed,
+        "托管核心连通",
+    ));
     // The environment may not exist yet during first-run network validation;
     // then the shallow proxy check is the whole verification. When it does
     // run, checking also performs the real gate-open evidence flow.
-    if let Ok(inst) = running_instance(&ctx.profile) {
-        crate::gateopen::gate_open_flow(&ctx.profile, &inst)?;
+    match running_instance(&ctx.profile) {
+        Ok(inst) => {
+            if let Err(e) = crate::gateopen::gate_open_flow(&ctx.profile, &inst) {
+                return check_failure(stages, "gate-open", e);
+            }
+            stages.push(check_stage(
+                "gate-open",
+                api::CheckStageState::Passed,
+                "闸门证据流通过",
+            ));
+        }
+        Err(_) => stages.push(check_stage(
+            "gate-open",
+            api::CheckStageState::Skipped,
+            "环境未运行；本次只验证托管核心浅层连通",
+        )),
     }
-    Ok(())
+    api::CheckResponse {
+        ok: true,
+        stages,
+        error: None,
+    }
 }
 
 fn cli_json(action: impl FnOnce() -> i32) -> (u16, serde_json::Value) {
@@ -1614,6 +1699,29 @@ mod tests {
         let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(v["onboarding_complete"], true);
         std::fs::remove_dir_all(&profile).unwrap();
+    }
+
+    #[test]
+    fn check_returns_structured_stage_failure_before_network_io() {
+        let ctx = ServeCtx {
+            profile: std::env::temp_dir()
+                .join(format!("creance-check-test-{}", std::process::id()))
+                .to_string_lossy()
+                .into_owned(),
+            config_path: "/nonexistent".into(),
+            events: std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
+            up_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
+            setup_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
+            lifecycle_lock: std::sync::Arc::new(std::sync::Mutex::new(())),
+            token: "test-mutation-token".into(),
+        };
+        let (status, _, body) = route(&ctx, "POST", "/api/check", b"{}", None);
+        assert_eq!(status, 409);
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["ok"], false);
+        assert!(v["error"].as_str().unwrap().contains("cannot read"));
+        assert_eq!(v["stages"][0]["id"], "config-load");
+        assert_eq!(v["stages"][0]["state"], "failed");
     }
 
     #[test]

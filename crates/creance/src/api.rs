@@ -179,6 +179,32 @@ pub struct StatusResponse {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+pub enum CheckStageState {
+    Passed,
+    Failed,
+    Skipped,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct CheckStage {
+    pub id: String,
+    pub state: CheckStageState,
+    pub detail: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct CheckResponse {
+    pub ok: bool,
+    pub stages: Vec<CheckStage>,
+    /// First failure summary kept at top level so older clients that only
+    /// understand `{error}` still fail usefully instead of degrading to HTTP 409.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
 pub struct NodeInfo {
     pub id: String,
     pub name: String,
@@ -331,6 +357,9 @@ pub fn typescript_declarations() -> String {
     decl::<ExitPolicyStatus>(&mut out, &cfg);
     decl::<VmState>(&mut out, &cfg);
     decl::<StatusResponse>(&mut out, &cfg);
+    decl::<CheckStageState>(&mut out, &cfg);
+    decl::<CheckStage>(&mut out, &cfg);
+    decl::<CheckResponse>(&mut out, &cfg);
     decl::<NodeInfo>(&mut out, &cfg);
     decl::<ImportRequest>(&mut out, &cfg);
     decl::<ImportPasteRequest>(&mut out, &cfg);

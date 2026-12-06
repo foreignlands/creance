@@ -20,7 +20,11 @@ function creanceToken() {
 async function j(url, body) {
   const r = await fetch(url, body ? {method:'POST', headers:{'Content-Type':'application/json','x-creance-token':creanceToken()}, body: JSON.stringify(body)} : undefined);
   const v = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(v.error || r.statusText);
+  if (!r.ok) {
+    const err = new Error(v.error || r.statusText);
+    err.data = v;
+    throw err;
+  }
   return v;
 }
 const dot = (cls, label) => `<span class="dot ${cls}"></span>${esc(label)}`;
@@ -156,11 +160,20 @@ async function importLocal(btn, path, i) {
 async function act(btn, path, okMsg, errMsg) {
   $('status-err').textContent = '';
   busy(btn, true);
-  try { await j(path, {}); log(okMsg || (path + ' 成功')); }
+  try {
+    const r = await j(path, {});
+    log(okMsg || (path + ' 成功'));
+    if (Array.isArray(r?.stages)) {
+      r.stages.forEach(st => log(`检查 ${st.id}: ${st.state} — ${st.detail}`, st.state === 'failed'));
+    }
+  }
   catch (e) {
     if (e.message.includes('尚未绑定')) { offerBind(e.message); }
     else $('status-err').textContent = e.message;
     log((errMsg ? errMsg + ' — ' : '') + path + ' 失败: ' + e.message, true);
+    if (Array.isArray(e.data?.stages)) {
+      e.data.stages.forEach(st => log(`检查 ${st.id}: ${st.state} — ${st.detail}`, st.state === 'failed'));
+    }
   }
   busy(btn, false);
   refresh();

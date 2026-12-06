@@ -40,6 +40,17 @@ onboarding_complete: boolean, up_in_flight: boolean, setup_in_flight: boolean, c
  */
 config_drift?: boolean, gate: GateStatusResponse, timezone?: string, locale?: string, route?: Array<string>, exit?: ExitEvidenceResponse, exit_bind?: ExitPolicyStatus, };
 
+export type CheckStageState = "passed" | "failed" | "skipped";
+
+export type CheckStage = { id: string, state: CheckStageState, detail: string, };
+
+export type CheckResponse = { ok: boolean, stages: Array<CheckStage>, 
+/**
+ * First failure summary kept at top level so older clients that only
+ * understand `{error}` still fail usefully instead of degrading to HTTP 409.
+ */
+error?: string, };
+
 export type NodeInfo = { id: string, name: string, type: string, source: string, };
 
 export type ImportRequest = { name: string, url: string, host_download: boolean, };
