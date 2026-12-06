@@ -71,3 +71,8 @@
 2. 对 UI demo 选择视觉方向。
 3. 决定是否推送/发布对应 GitHub Release 流程。
 4. 决定是否接受 vz-native 生产化的分期路线。
+
+
+## 2026-12-07 后续修正
+
+R4 网络路线复审完成：优先 wire-only/no-NIC + vsock 控制面；透明 netstack 降级为未来原始 IP 需求的备选。详见 `R4-NETSTACK-PRODUCTION-2026-12-07.md`。

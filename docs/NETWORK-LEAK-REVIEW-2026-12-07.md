@@ -26,7 +26,7 @@ creance 当前 provision 已在 guest 内使用 mihomo TUN、`enhanced-mode: fak
 
 1. **把 DNS 泄露探针从“系统 resolver”扩展到“应用硬编码 resolver”**：直接 UDP 53、TCP 53、DoT 853、常见 DoH IP 都应作为 guest 探针。
 2. **不要把“能解析”误判为“没泄露”**：应同时验证解析路径和最终出口证据。
-3. **vz-native host-held endpoint 是更强解**：guest 物理上没有真实网络命名空间，硬编码 DNS 也只能到宿主 Rust netstack。
+3. **vz-native 的最强解是 wire-only/no-NIC**：runtime 正常运行态不提供上游 NIC，硬编码 DNS 根本没有出宿主的路径；host-held endpoint/netstack 是次强的备选，不再默认第一主线。
 4. 浏览器 Secure DNS/DoH 可能绕过系统 resolver，但只要底层全部 fail-closed 经 TUN/host-held endpoint，它不会绕到宿主真实出口；它仍可能向 DoH 服务商暴露查询内容，应有策略决定允许或拒绝。
 
 ## 2. WebRTC 泄露：浏览器在 guest 内已经消掉宿主 LAN 面，但仍要主动收口
@@ -94,7 +94,7 @@ CalcuLatency（USENIX Security 24）指出：代理会让应用层 RTT、传输�
 
 vz-native spike 已证明 host-held endpoint 可行。结合本评审，VmRuntime 的网络接口必须把以下能力列为第一阶段验收：
 
-- guest 所有 IP/UDP/TCP 流量只到宿主 runtime endpoint；无默认 NAT 后路。
+- 首选形态是 runtime 正常运行态无上游 NIC；若未来保留 NIC，则 guest 所有 IP/UDP/TCP 流量只到宿主 runtime endpoint，且无默认 NAT 后路。
 - runtime 对硬编码 DNS、WebRTC UDP、QUIC UDP 有显式策略：代理、拒绝或计数，不允许静默直连。
 - escape-test 必须包含 direct TCP/UDP/DNS/ICMP + browser ICE 证据。
 - egress evidence 必须记录 ASN/ORG/country，并把“ASN 类型不可伪装”写入 UI 文案。

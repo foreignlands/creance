@@ -135,17 +135,13 @@ macOS-only `vznative/`，只实现：
 
 网络先不可用或 NAT 临时模式，明确不能用于生产首启。
 
-### 阶段 R4：host-held production netstack
+### 阶段 R4：生产网络形态（已修正）
 
-这是最大工程，不属于 runtime skeleton：
+原假设是 host-held production netstack：透明 TCP/UDP forwarding 到 mihomo、DNS/QUIC/WebRTC 策略、backpressure/reconnect/flow control、foreign frame accounting + escape probes、与 gate evidence 联动。
 
-- 透明 TCP/UDP forwarding 到 mihomo
-- DNS/QUIC/WebRTC 显式策略
-- backpressure/reconnect/flow control
-- foreign frame accounting + escape probes
-- 与 gate evidence 联动
+2026-12-07 复审后修正：**透明 netstack 不再是第一主线**。现有 guest TUN + wire 架构允许 runtime 正常运行态不配置上游 NIC；这比在宿主机重写 TCP/IP 栈更小、更强、更可审计。R4 应先做 wire-only/no-NIC + vsock 控制面，透明 netstack 只保留为未来原始 IP 需求时的备选。完整论证见 `R4-NETSTACK-PRODUCTION-2026-12-07.md`。
 
-未完成前，vz-native 不得成为默认 backend。
+未完成生产网络形态前，vz-native 不得成为默认 backend。
 
 ### 阶段 R5：vsock evidence/control 与 save/restore
 
@@ -173,4 +169,4 @@ macOS-only `vznative/`，只实现：
 
 ## 本轮结论
 
-R1 的最小 descriptor 已落地：`creance-vm/src/runtime.rs` 声明当前平台事实，`/api/status.runtime` 以生成类型暴露；未做后端选择或大重构。真正生产化 vz-native 前，必须先把 R4 透明 netstack 的技术方案写清楚，否则会得到一个“能启动但不能给 agent 用”的 runtime。
+R1 的最小 descriptor 已落地：`creance-vm/src/runtime.rs` 声明当前平台事实，`/api/status.runtime` 以生成类型暴露；未做后端选择或大重构。真正生产化 vz-native 前，必须先完成 R4 生产网络形态；2026-12-07 复审结论是优先 wire-only/no-NIC，而不是先写宿主机透明 netstack，否则会得到一个“能启动但不能给 agent 用”或“能联网但难审计”的 runtime。

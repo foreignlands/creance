@@ -1,0 +1,219 @@
+# R4 网络生产方案评审：先 wire-only/no-NIC，不把透明 netstack 当默认主线（2026-12-07）
+
+依据：vz-native spike、现有 guest TUN/wire 架构、Apple Virtualization 文档、smoltcp/sing-tun/mihomo 公开实现。本文是对 `VMRUNTIME-DESIGN-2026-12-07.md` 中“R4 透明 netstack”的重新评审，不是简单照搬原假设。
+
+## 结论先行
+
+**不建议把自研透明 TCP/UDP netstack 作为 vz-native 生产化的第一主线。**
+
+更好的路线是：
+
+1. guest 内继续由 mihomo TUN/fake-ip 做应用透明出口；
+2. guest 上游继续连接 loopback wire；
+3. wire/control/desktop 全部迁移到 virtio-vsock；
+4. 正常运行态 VM **不配置任何 NIC**；
+5. 只有 provisioning 专用启动才临时挂 NAT/网络，完成后重启用无 NIC 形态。
+
+这条路线复用已经实证过的 guest TUN + wire 数据面，比“宿主机用 Rust 重写一个透明 TCP/IP 栈”更小、更安全、更容易审计。正常运行态没有 NIC时，guest 不是“防火墙规则正确地阻止直连”，而是**没有通往宿主的以太网/IP NIC 可走直连**（loopback 与受控 TUN 仍存在，但它们不构成上游出口），拓扑约束更强。
+
+透明 netstack 不是永久否定；它降级为备选/后续研究项。只有当未来出现“必须让 guest 看见真实三层网络语义”的需求（例如 raw IP、ICMP、复杂 UDP 协议、非 socks 兼容 wire）时，才值得投入。
+
+## 为什么原 R4 假设需要修正
+
+vz-native spike 的判断是：生产化核心难点是透明 TCP/UDP netstack。这个判断在“vz-native 必须给 guest 一张可用 IP 网卡”的前提下成立。
+
+但 creance 现有产品架构并不依赖 guest 直接发 raw IP：
+
+- provision 已在 guest 安装 mihomo TUN；
+- DNS 走 fake-ip，应用看到的地址是 `198.18.0.0/16` 合成地址；
+- guest mihomo 的上游是 `127.0.0.1` 的 wire SOCKS；
+- `creance-wire` forwarder 已能把 guest loopback TCP 桥到宿主 AF_VSOCK listener；
+- guest egress-lock 仍作为第二层防线丢弃 raw egress。
+
+也就是说，runtime NIC 在当前产品语义里主要服务两类事情：
+
+1. provisioning 阶段下载系统包/工具链；
+2. ssh/desktop/control 通道。
+
+这两类都不必然需要一张真实 NIC：provision 可以是专用启动形态；ssh/desktop/control 可以桥接到 vsock。
+
+## 候选方案对比
+
+| 方案 | 安全语义 | 工程风险 | 性能/正确性 | 结论 |
+|---|---|---|---|---|
+| A. Rust/smoltcp 透明 netstack | host-held Ethernet endpoint，拓扑强 | 高：要实现 TCP/UDP/DNS/NAT/backpressure/资源隔离 | smoltcp 无 SACK、无 SWS avoidance、无 timestamp；虚拟链路低延迟可降低影响，但 adversarial guest 资源消耗难 | 备选，不做第一主线 |
+| B. Go gVisor/sing-tun sidecar | 同样可达 host-held | 中高：引入 Go 进程/构建链/生命周期；VZ 帧是 L2，sing-tun 主要面向 L3 TUN | gVisor TCP 更完整，sing-tun 明确启用 SACK；但跨语言运维复杂 | 不选为默认；可作为应急参考 |
+| C. wire-only/no-NIC + vsock | 运行态无 NIC，最强 fail-closed | 中：vsock 控制面、VZ 进程所有权、provision 双阶段 | 复用现有 mihomo/socat 数据面；无需重写 TCP/IP | **推荐主线** |
+| D. 保留 backend NAT + guest 防火墙 | 当前形态 | 低 | 已工作 | 兼容/回退，不是 vz-native 目标形态 |
+
+### smoltcp 的客观限制
+
+smoltcp  README 明确列出 TCP 能力边界：支持窗口缩放、乱序重组、keep-alive、RTO、delayed ACK、Nagle，CUBIC/Reno 可选；但 SACK、silly window syndrome avoidance、timestamping 等未实现。它可用于 spike，也确实适合裸机/嵌入式，但生产 transparent proxy 面对的是**可能运行不可信代码的 guest**。缺失的不只是峰值性能特性，还包括异常流量、资源消耗和边角兼容性风险。
+
+### gVisor 的客观优势与代价
+
+sing-tun/gVisor 是更完整的用户态 TCP/IP 栈，代码明确启用 TCP SACK，并有 UDP NAT/timeout/过滤模型。mihomo 自身 TUN 也使用 sing-tun。问题是：
+
+- 它是 Go 生态，不是 Rust；
+- creance 需要新增一类 Go helper 的供应链、构建、签名、生命周期和崩溃治理；
+- VZ file-handle attachment 传的是 Ethernet frame，而 sing-tun 的常规入口是 L3 TUN packet，中间仍要写 L2/L3 适配；
+- 这会把“Rust 重构”的性能/供应链叙事稀释掉。
+
+因此 gVisor 是重要参考，不应成为默认实现。
+
+## 推荐主线：wire-only/no-NIC 生产形态
+
+### 运行态拓扑
+
+```text
+agent / browser / CLI in guest
+        │
+        ▼
+guest mihomo TUN + fake-ip
+        │
+        ▼ SOCKS to 127.0.0.1
+guest creance-wire forwarder (socat or Rust replacement)
+        │
+        ▼ virtio-vsock
+host runtime supervisor
+        │
+        ▼ local SOCKS
+host mihomo managed core
+        │
+        ▼
+selected proxy exit
+```
+
+关键点：VM 正常运行态**没有 virtio-net 设备**。guest 内即便 malware 清掉 iptables、硬编码 DNS、禁用 mihomo，也没有 IP NIC 可以发直连流量。fail-closed 从软件策略提升为设备拓扑事实。
+
+### provisioning 双阶段
+
+网络只在 setup/provision 阶段存在：
+
+1. **provision boot**：临时挂 QEMU user-mode NAT 或 vz backend-managed NAT；执行 cloud-init、包安装、工具链准备、egress-lock 写入。
+2. **seal/restart**：provision 完成后写入 marker，停止 VM。
+3. **runtime boot**：以零 NIC 配置启动；agent 只在此时进入。
+
+这不是把 provisioning 直连风险伪装成不存在，而是把它限制在“用户尚未放入 agent 的一次性安装启动”。后续懒安装 agent/浏览器工具仍可在 runtime boot 中工作，因为应用层流量会走 guest TUN → wire → managed exit，不需要 NIC。
+
+实现上要处理：
+
+- cloud-init/networkd 不在无 NIC 启动时长时间等待；
+- runtime disk 标记 provision 完成，未完成则禁止 runtime boot；
+- 若 provision 中断，下一次仍走 provision boot，不进入 agent runtime；
+- egress-lock 继续保留，作为未来调试/兼容 NIC 形态的 defense-in-depth。
+
+### 控制面迁移到 vsock
+
+先指出一个真实鸡生蛋：当前 gate daemon 推送 `~/.creance-wire` 材料仍走 `guest_script`/ssh；无 NIC 后这条推送路径本身也消失。因此 **wire-only 不能先做网络裁剪再补控制面，必须先完成 vsock 控制面**，否则 gate open 后 guest forwarder 永远拿不到 PORT/AUTH。
+
+无 NIC 后 ssh 不能再依赖 IP hostfwd。最低成本方案不是立刻重写一套 RPC，而是把现有 ssh 字节流桥到 vsock：
+
+1. guest 内启动 forwarder：`VSOCK-LISTEN:<control-port>` → `127.0.0.1:22`；
+2. host ssh 使用 `ProxyCommand`/stdio bridge 连接 vsock；
+3. 终端、desktop `ssh -W`、文件复制、exec 都继续沿用 ssh 语义；
+4. 后续再评估是否用专用 guest agent 取代 ssh。
+
+macOS vz-native 的特殊约束：Apple 的 `VZVirtioSocketDevice` API 挂在 VM 对象的 `socketDevices` 上，host 侧不是一个全局 AF_VSOCK socket；从 API 形态推断，**谁启动/持有 VM，谁才能连接 guest vsock 端口**。这一点必须在 supervisor spike 中实证。这要求 vz-native runtime 有一个长期存活的 per-environment supervisor 进程，并通过私有 Unix domain socket 向 CLI/serve 暴露受控桥接能力。这个 supervisor 不是控制面云服务，只是本机 runtime 进程。
+
+Linux QEMU 则可以直接使用 host AF_VSOCK/UDS 形态，但应走同一 `ControlTransport` 抽象，避免产品层分裂。
+
+### UDP/DNS/QUIC 策略
+
+wire-only 不改变现有 guest mihomo 语义：
+
+- DNS 仍 fake-ip；
+- TCP 仍由 mihomo 上游到 wire；
+- UDP 是否转发由 mihomo/wire 能力决定；不支持时必须 fail-closed；
+- QUIC/UDP443 默认仍按网络泄露评审的保守策略处理；
+- WebRTC 不能绕出 VM，因为无 NIC；但它可能在 guest 私网/TUN 面上形成指纹，浏览器策略仍需配置。
+
+## 如果未来仍做透明 netstack，验收必须满足这些硬条件
+
+只有当 wire-only 无法覆盖未来需求时，才允许重启透明 netstack 项目。届时不得以“spike 能 curl 200”为生产证据，必须满足：
+
+1. **帧模型**：`VZFileHandleNetworkDeviceAttachment` 是 data-link Ethernet frame；smoltcp Ethernet MTU 需包含 14 字节 Ethernet header（1514），不能沿用 IP MTU 1500。
+2. **L2 白名单**：只回答 guest MAC 到 gateway MAC 的 ARP；broadcast/multicast/unknown ether type 全计数并丢弃。
+3. **IPv4 only 初始版**：IPv6 全drop；不实现“半套 v6”。
+4. **TCP 终止**：正确 SYN/ACK/FIN/RST、乱序重组、重传、窗口、backpressure、连接表上限、half-close；对 adversarial guest 做内存/连接速率约束。
+5. **UDP 策略**：DNS fake-ip 优先；非 DNS UDP 默认 fail-closed，启用时必须有 association timeout、NAT 表上限和目的端审计。
+6. **ICMP**：不为伪装而伪造公网 echo；要么本地明确回答 gateway，要么丢弃。探针不能把“ gateway 可达”误写成“公网直连可达”。
+7. **性能**：单连接吞吐、并发连接、长时间 idle、突发 small writes、large downloads 全部基准化；CPU 不得恒定 polling 100%。
+8. **安全测试**：fuzz/mutation frame、fragment、TCP flag abuse、资源耗尽、guest 清 iptables、DNS/UDP/ICMP/direct-IP 负路径。
+9. **证据链**：foreign frame/unknown protocol/drop counters 进入 escape-test/status，不得静默。
+
+## 推荐实施分期（替代原 R4 单个大坑）
+
+### N0：决策修正（本轮）
+
+- 记录“不以透明 netstack 为第一主线”的原因。
+- 更新 VmRuntime 路线，把 network ownership 的目标从“必须 host-held NIC”扩展为“首选 no-NIC wire-only，host-held 作为可选能力”。
+
+### N1：控制传输抽象（云端可先做）
+
+在 Rust 侧定义统一接口：
+
+- `SshStdioTransport`（当前 fallback）
+- `VsockStdioTransport`（目标）
+- `RuntimeControlBridge`（向 ssh/desktop/exec 提供 stdio-like channel）
+
+先做类型、生命周期、取消、错误语义和单元测试，不改变现有行为。
+
+### N2：Linux QEMU no-NIC 实验
+
+在 scratch profile 中验证：
+
+- provision boot 有 NAT，runtime boot 无 NIC；
+- guest 内 `ip link` 无 virtio-net；
+- mihomo TUN 仍可启动，wire 上游仍可解析为 127.0.0.1；
+- direct DNS/IP 不是“超时”，而是没有上游 NIC 可发出；
+- cloud-init 不卡网络等待。
+
+云端嵌套环境的 AF_VSOCK 已经证明可能内核层 reset，因此 N2 的 vsock 端到端部分可能必须标注环境边界，不能伪造通过。
+
+### N3：vz-native supervisor spike
+
+macOS 必须验证：
+
+- per-environment supervisor 能持有 VM；
+- VZ vsock listener/host connect 能同时服务 data/control；
+- supervisor 崩溃/重启时 VM 状态与 cleanup 语义清晰；
+- unix socket 权限、pid ownership、并发连接、backpressure 正确。
+
+### N4：runtime boot 默认切换
+
+只有当 N2/N3 实证后才允许 vz-native 或 QEMU runtime 默认 no-NIC。保留显式 debug fallback：有 NIC 的兼容模式只能用于诊断，不作为 agent 默认。
+
+## 对 VmRuntime 能力模型的修正
+
+`NetworkOwnership` 目前只有：
+
+- `BackendManaged`
+- `HostHeldEndpoint`
+- `UserModeNat`
+
+应增加一个更准确的形态：
+
+- `NoRuntimeNetwork`：runtime 正常运行态没有 guest NIC；所有应用出口经由 guest TUN + vsock wire。
+
+这比 `HostHeldEndpoint` 更强，也不应被表述成“网络能力缺失”。对 agent 产品语义来说，它是网络收口完成态。
+
+## 最终建议
+
+下一轮 VmRuntime 低风险实施不要先写透明 netstack。先做：
+
+1. `NoRuntimeNetwork` 能力词汇和状态暴露；
+2. control/wire transport 抽象；
+3. Linux QEMU provision/runtime 双阶段网络形态设计；
+4. vz-native supervisor 任务书。
+
+透明 netstack保留为研究附录。这样更符合业主长期架构与性能优先的方向：删掉一个高风险网络栈，而不是新增一个高风险网络栈。
+
+## 参考来源
+
+- Apple `VZFileHandleNetworkDeviceAttachment`：<https://developer.apple.com/documentation/virtualization/vzfilehandlenetworkdeviceattachment>
+- Apple `VZVirtioSocketDevice`：<https://developer.apple.com/documentation/virtualization/vzvirtiosocketdevice>
+- smoltcp README/feature matrix：<https://github.com/smoltcp-rs/smoltcp/blob/main/README.md>
+- sing-tun gVisor stack：<https://github.com/SagerNet/sing-tun/blob/dev/stack_gvisor.go>
+- mihomo TUN 文档：<https://wiki.metacubex.one/en/config/inbound/tun/>
+- Lima/vsock 进程所有权调研参考：<https://github.com/archcorsair/drawbridge/blob/a3b23dfa/docs/transport.md>
