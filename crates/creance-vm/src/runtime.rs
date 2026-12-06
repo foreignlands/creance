@@ -114,7 +114,7 @@ pub fn current_backend() -> BackendDescriptor {
             kind: BackendKind::QemuKvm,
             capabilities: RuntimeCapabilities {
                 network_ownership: NetworkOwnership::UserModeNat,
-                control_channels: vec![ControlChannel::Ssh, ControlChannel::Serial],
+                control_channels: vec![ControlChannel::Ssh],
                 host_held_network: false,
                 vsock: false,
                 save_restore: false,
