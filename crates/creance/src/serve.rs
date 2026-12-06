@@ -1418,6 +1418,26 @@ fn reset_broken_config(
     Ok(api::ConfigResetResponse { ok: true, backup })
 }
 
+fn runtime_status() -> api::RuntimeStatusResponse {
+    let backend = creance_vm::runtime::current_backend();
+    let caps = backend.capabilities;
+    api::RuntimeStatusResponse {
+        backend: backend.kind.as_str().to_owned(),
+        network_ownership: caps.network_ownership.as_str().to_owned(),
+        control_channels: caps
+            .control_channels
+            .iter()
+            .map(|c| c.as_str().to_owned())
+            .collect(),
+        host_held_network: caps.host_held_network,
+        vsock: caps.vsock,
+        save_restore: caps.save_restore,
+        snapshot_clone: caps.snapshot_clone,
+        shared_folder: caps.shared_folder,
+        gui_agent_support: caps.gui_agent_support,
+    }
+}
+
 fn status_json(ctx: &ServeCtx) -> api::StatusResponse {
     let cfg: Result<Config, String> = config::load(&ctx.config_path);
     let config_error = cfg
@@ -1492,6 +1512,7 @@ fn status_json(ctx: &ServeCtx) -> api::StatusResponse {
         exit: load_exit_evidence(&ctx.profile),
         exit_bind: None,
         security: crate::escape::load_report(&ctx.profile),
+        runtime: Some(runtime_status()),
     };
     if let Ok(cfg) = cfg {
         let applied = cfg
@@ -1879,6 +1900,13 @@ mod tests {
         let status = serde_json::to_value(status_json(&ctx)).unwrap();
         assert_eq!(status["security"]["ran_at"], 42);
         assert_eq!(status["security"]["items"][0]["outcome"], "contained");
+        let expected_backend = if cfg!(target_os = "macos") {
+            "lima-vz"
+        } else {
+            "qemu-kvm"
+        };
+        assert_eq!(status["runtime"]["backend"], expected_backend);
+        assert_eq!(status["runtime"]["host_held_network"], false);
         std::fs::set_permissions(
             crate::escape::report_path(&profile),
             std::os::unix::fs::PermissionsExt::from_mode(0o644),

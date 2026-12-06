@@ -43,7 +43,7 @@ pub const REGISTRY: &[AgentEntry] = &[
         detect: "which codex",
         install: "npm install -g @openai/codex",
         launch: "codex",
-        note: "开源（openai/codex，136k★）",
+        note: "开源（openai/codex）",
     },
     AgentEntry {
         id: "opencode",
@@ -52,7 +52,7 @@ pub const REGISTRY: &[AgentEntry] = &[
         detect: "which opencode",
         install: "curl -fsSL https://opencode.ai/install | bash",
         launch: "opencode",
-        note: "开源（sst/opencode，229k★）",
+        note: "开源（sst/opencode）",
     },
     AgentEntry {
         id: "gemini-cli",
@@ -61,7 +61,7 @@ pub const REGISTRY: &[AgentEntry] = &[
         detect: "which gemini",
         install: "npm install -g @google/gemini-cli",
         launch: "gemini",
-        note: "开源（google-gemini/gemini-cli，109k★）",
+        note: "开源（google-gemini/gemini-cli）",
     },
     AgentEntry {
         id: "aider",
@@ -70,7 +70,7 @@ pub const REGISTRY: &[AgentEntry] = &[
         detect: "which aider",
         install: "pip install aider-chat || pipx install aider-chat",
         launch: "aider",
-        note: "开源（paul-gauthier/aider，50k★）",
+        note: "开源（paul-gauthier/aider）",
     },
     AgentEntry {
         id: "goose",
@@ -79,7 +79,7 @@ pub const REGISTRY: &[AgentEntry] = &[
         detect: "which goose",
         install: "curl -fsSL https://github.com/block/goose/releases/latest/download/install.sh | bash",
         launch: "goose",
-        note: "开源（block/goose，57k★）",
+        note: "开源（block/goose）",
     },
     AgentEntry {
         id: "antigravity",
@@ -116,10 +116,10 @@ pub const REGISTRY: &[AgentEntry] = &[
         id: "kiro",
         name: "Kiro CLI",
         kind: "cli",
-        detect: "which kiro",
-        install: "",
-        launch: "kiro",
-        note: "亚马逊；Linux 版核实中（0.8.6）",
+        detect: "which kiro-cli",
+        install: "curl -fsSL https://cli.kiro.dev/install | bash",
+        launch: "kiro-cli",
+        note: "亚马逊官方 CLI；Linux glibc 2.34+ / musl 有官方安装器（2026-12 核实）",
     },
 ];
 

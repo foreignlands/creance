@@ -34,6 +34,8 @@ export type SecurityCheckItem = { id: string, layer: string, outcome: SecurityOu
 
 export type SecurityCheckReport = { passed: boolean, total: number, contained: number, escaped: number, not_enforced: number, ran_at: number, items: Array<SecurityCheckItem>, };
 
+export type RuntimeStatusResponse = { backend: string, network_ownership: string, control_channels: Array<string>, host_held_network: boolean, vsock: boolean, save_restore: boolean, snapshot_clone: boolean, shared_folder: boolean, gui_agent_support: boolean, };
+
 export type StatusResponse = { instance: string, configured: boolean, setup_completed: boolean, environment_ready: boolean,
 /**
  * True only when a loadable config and the completed-up marker agree;
@@ -48,7 +50,12 @@ config_drift?: boolean, gate: GateStatusResponse, timezone?: string, locale?: st
 /**
  * Latest completed escape-test report. Absent means never run, not clean.
  */
-security?: SecurityCheckReport, };
+security?: SecurityCheckReport,
+/**
+ * Current VM backend capability descriptor. This is additive runtime
+ * metadata for the VmRuntime migration, not a trust decision by itself.
+ */
+runtime?: RuntimeStatusResponse, };
 
 export type CheckStageState = "passed" | "failed" | "skipped";
 

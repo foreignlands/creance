@@ -21,6 +21,7 @@ pub mod provision;
 #[cfg(target_os = "linux")]
 pub mod qemu;
 pub mod running;
+pub mod runtime;
 pub mod secret;
 
 // 平台矩阵是二元的：macOS（Lima/vz）与 Linux（QEMU/KVM）。其余 cfg 分支

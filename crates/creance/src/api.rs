@@ -163,6 +163,19 @@ pub struct SecurityCheckReport {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct RuntimeStatusResponse {
+    pub backend: String,
+    pub network_ownership: String,
+    pub control_channels: Vec<String>,
+    pub host_held_network: bool,
+    pub vsock: bool,
+    pub save_restore: bool,
+    pub snapshot_clone: bool,
+    pub shared_folder: bool,
+    pub gui_agent_support: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
 pub struct StatusResponse {
     pub instance: String,
     pub configured: bool,
@@ -208,6 +221,11 @@ pub struct StatusResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub security: Option<SecurityCheckReport>,
+    /// Current VM backend capability descriptor. This is additive runtime
+    /// metadata for the VmRuntime migration, not a trust decision by itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub runtime: Option<RuntimeStatusResponse>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
@@ -391,6 +409,7 @@ pub fn typescript_declarations() -> String {
     decl::<SecurityOutcome>(&mut out, &cfg);
     decl::<SecurityCheckItem>(&mut out, &cfg);
     decl::<SecurityCheckReport>(&mut out, &cfg);
+    decl::<RuntimeStatusResponse>(&mut out, &cfg);
     decl::<StatusResponse>(&mut out, &cfg);
     decl::<CheckStageState>(&mut out, &cfg);
     decl::<CheckStage>(&mut out, &cfg);
@@ -480,6 +499,7 @@ mod tests {
             exit: None,
             exit_bind: None,
             security: None,
+            runtime: None,
         };
         let v = serde_json::to_value(&status).unwrap();
         assert_eq!(

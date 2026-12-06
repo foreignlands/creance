@@ -1,0 +1,129 @@
+name: release
+
+# Draft binary release pipeline. Signing/notarization is intentionally absent
+# until the owner enables it; artifacts must therefore stay marked draft.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release version, for example v0.10.0
+        required: true
+        type: string
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  linux-x86_64:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve version
+        id: version
+        run: |
+          if [ "${{ github.event_name }}" = workflow_dispatch ]; then
+            echo "value=${{ inputs.version }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "value=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Fetch pinned proxy core
+        run: sh scripts/fetch-proxy-core.sh
+      - name: Build CLI
+        run: cargo build --release --locked -p creance
+      - name: Package tarball
+        run: |
+          set -eu
+          version="${{ steps.version.outputs.value }}"
+          name="creance-${version}-linux-x86_64"
+          rm -rf dist package
+          mkdir -p dist package/bin package/proxy-core
+          cp target/release/creance package/bin/creance
+          cp target/proxy-core/mihomo package/proxy-core/mihomo
+          chmod +x package/bin/creance package/proxy-core/mihomo
+          cp README.md docs/QUICKSTART.md package/
+          tar -C package -czf "dist/${name}.tar.gz" .
+          (cd dist && sha256sum "${name}.tar.gz" > "${name}.tar.gz.sha256")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-x86_64
+          path: dist/*
+          if-no-files-found: error
+
+  macos-arm64:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - name: Resolve version
+        id: version
+        run: |
+          if [ "${{ github.event_name }}" = workflow_dispatch ]; then
+            echo "value=${{ inputs.version }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "value=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Fetch pinned proxy core
+        run: sh scripts/fetch-proxy-core.sh
+      - name: Build CLI
+        run: cargo build --release --locked -p creance
+      - name: Package CLI tarball
+        run: |
+          set -eu
+          version="${{ steps.version.outputs.value }}"
+          name="creance-${version}-macos-arm64"
+          rm -rf dist package
+          mkdir -p dist package/bin package/proxy-core
+          cp target/release/creance package/bin/creance
+          cp target/proxy-core/mihomo package/proxy-core/mihomo
+          chmod +x package/bin/creance package/proxy-core/mihomo
+          cp README.md docs/QUICKSTART.md package/
+          tar -C package -czf "dist/${name}.tar.gz" .
+          (cd dist && shasum -a 256 "${name}.tar.gz" > "${name}.tar.gz.sha256")
+      - name: Build unsigned local app bundle
+        run: sh scripts/build-local-app.sh
+      - name: Package app bundle
+        run: |
+          set -eu
+          version="${{ steps.version.outputs.value }}"
+          ditto -c -k --sequesterRsrc --keepParent \
+            app/target/release/creance.app \
+            "dist/creance-${version}-macos-arm64.app.zip"
+          (cd dist && shasum -a 256 "creance-${version}-macos-arm64.app.zip" > "creance-${version}-macos-arm64.app.zip.sha256")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-arm64
+          path: dist/*
+          if-no-files-found: error
+
+  draft-release:
+    needs: [linux-x86_64, macos-arm64]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: '*'
+          path: release-assets
+          merge-multiple: true
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          if [ "${{ github.event_name }}" = workflow_dispatch ]; then
+            version="${{ inputs.version }}"
+          else
+            version="${GITHUB_REF_NAME}"
+          fi
+          ls -lh release-assets
+          gh release create "$version" \
+            --draft \
+            --title "creance $version" \
+            --generate-notes \
+            release-assets/*

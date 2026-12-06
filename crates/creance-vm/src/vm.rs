@@ -230,11 +230,18 @@ const STRIPPED: &[&str] = &[
 /// The child environment cage's checks see: everything but `STRIPPED`, plus
 /// `extra`. Documented and tested here; `limactl` applies the same filter
 /// through `env_remove`, and QEMU/ssh children get it applied by us.
-pub fn sanitized_env(extra: &[(&str, String)]) -> Vec<(String, String)> {
-    std::env::vars()
+fn sanitize_env_pairs(
+    vars: impl IntoIterator<Item = (String, String)>,
+    extra: &[(&str, String)],
+) -> Vec<(String, String)> {
+    vars.into_iter()
         .filter(|(k, _)| !STRIPPED.contains(&k.as_str()))
         .chain(extra.iter().map(|(k, v)| (k.to_string(), v.clone())))
         .collect()
+}
+
+pub fn sanitized_env(extra: &[(&str, String)]) -> Vec<(String, String)> {
+    sanitize_env_pairs(std::env::vars(), extra)
 }
 
 /// Applies `STRIPPED` to a Command the way [`sanitized_env`] documents.
@@ -710,21 +717,17 @@ mod tests {
 
     #[test]
     fn env_strips_proxies_and_credentials() {
-        // The test harness does not control the outer env; verify by
-        // constructing the filter against injected values.
-        // FIXME: Audit that the environment access only happens in single-threaded code.
-        unsafe { std::env::set_var("HTTP_PROXY", "http://corp:3128") };
-        // FIXME: Audit that the environment access only happens in single-threaded code.
-        unsafe { std::env::set_var("ANTHROPIC_API_KEY", "sk-ant-x") };
-        let env = sanitized_env(&[]);
+        let input = vec![
+            ("HTTP_PROXY".to_owned(), "http://corp:3128".to_owned()),
+            ("ANTHROPIC_API_KEY".to_owned(), "sk-ant-x".to_owned()),
+            ("PATH".to_owned(), "/usr/bin".to_owned()),
+        ];
+        let env = sanitize_env_pairs(input, &[]);
         assert!(!env.iter().any(|(k, _)| k == "HTTP_PROXY"));
         assert!(!env.iter().any(|(k, _)| k == "ANTHROPIC_API_KEY"));
-        // FIXME: Audit that the environment access only happens in single-threaded code.
-        unsafe { std::env::remove_var("HTTP_PROXY") };
-        // FIXME: Audit that the environment access only happens in single-threaded code.
-        unsafe { std::env::remove_var("ANTHROPIC_API_KEY") };
+        assert!(env.iter().any(|(k, _)| k == "PATH"));
         // Extra values pass through.
-        let env = sanitized_env(&[("LIMA_HOME", "/tmp/lima".to_owned())]);
+        let env = sanitize_env_pairs([], &[("LIMA_HOME", "/tmp/lima".to_owned())]);
         assert!(
             env.iter()
                 .any(|(k, v)| k == "LIMA_HOME" && v == "/tmp/lima")
