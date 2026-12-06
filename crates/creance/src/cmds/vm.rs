@@ -188,6 +188,10 @@ pub fn cmd_setup(memory: u32, cpus: u32) -> i32 {
         Err(e) => return fail(e),
     };
     let profile = profile();
+    let _lifecycle = match crate::lifecycle::acquire(&profile, "setup") {
+        Ok(g) => g,
+        Err(e) => return fail(e),
+    };
     let instance = instance();
     let guest = match creance_vm::guestprofile::Profile::load_or_create(&profile) {
         Ok(g) => g,
@@ -275,6 +279,10 @@ pub fn cmd_setup(memory: u32, cpus: u32) -> i32 {
 
 pub fn cmd_stop(keep_proxy: bool) -> i32 {
     let profile = profile();
+    let _lifecycle = match crate::lifecycle::acquire(&profile, "stop") {
+        Ok(g) => g,
+        Err(e) => return fail(e),
+    };
     let code = creance_vm::vm::stop_vm(&profile, &instance());
     // F-019: the gate retires by its record going away — close over the
     // socket if a daemon still serves, remove the record either way, and
@@ -317,6 +325,10 @@ pub fn cmd_up() -> i32 {
         Err(e) => return fail(e),
     };
     let profile = profile();
+    let _lifecycle = match crate::lifecycle::acquire(&profile, "up") {
+        Ok(g) => g,
+        Err(e) => return fail(e),
+    };
     if let Err(e) = running::check_running(&creance_vm::vm::instances_root(&profile), &cfg) {
         return fail(e);
     }

@@ -11,6 +11,73 @@ use crate::ws::{self, Frame};
 use std::io::{Read, Write};
 use std::process::{Child, Command, Stdio};
 
+const OUTPUT_HIGH_WATERMARK: usize = 256 * 1024;
+
+/// Application-level output backpressure. WebSocket itself gives the server
+/// no inbound pause signal, so the browser acknowledges bytes only after
+/// xterm has consumed them. Until then the ssh stdout pump stops reading;
+/// the guest process is throttled naturally by its own stdout pipe.
+struct FlowControl {
+    state: std::sync::Mutex<FlowState>,
+    changed: std::sync::Condvar,
+}
+
+struct FlowState {
+    unacked: usize,
+    closed: bool,
+}
+
+impl FlowControl {
+    fn new() -> Self {
+        Self {
+            state: std::sync::Mutex::new(FlowState {
+                unacked: 0,
+                closed: false,
+            }),
+            changed: std::sync::Condvar::new(),
+        }
+    }
+
+    fn reserve(&self, bytes: usize) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        while !state.closed && state.unacked.saturating_add(bytes) > OUTPUT_HIGH_WATERMARK {
+            let (next, _timeout) = self
+                .changed
+                .wait_timeout(state, std::time::Duration::from_secs(30))
+                .unwrap_or_else(|e| e.into_inner());
+            state = next;
+        }
+        if state.closed {
+            return false;
+        }
+        state.unacked = state.unacked.saturating_add(bytes);
+        true
+    }
+
+    fn acknowledge(&self, bytes: usize) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.unacked = state.unacked.saturating_sub(bytes);
+        drop(state);
+        self.changed.notify_all();
+    }
+
+    fn close(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.closed = true;
+        drop(state);
+        self.changed.notify_all();
+    }
+}
+
+fn parse_output_ack(frame: &[u8]) -> Option<usize> {
+    let value: serde_json::Value = serde_json::from_slice(frame).ok()?;
+    if value.get("creance")?.as_str()? != "output-ack" {
+        return None;
+    }
+    let bytes = value.get("bytes")?.as_u64()?;
+    usize::try_from(bytes).ok()
+}
+
 pub struct TermParams {
     pub launch: String,
     pub cols: u16,
@@ -81,7 +148,10 @@ pub fn run(
     let mut child_stdout = child.stdout.take().expect("piped");
     let mut child_stdin = child.stdin.take().expect("piped");
 
-    // ssh→browser 泵线程
+    // ssh→browser 泵线程。写出去的字节先占用 credit；浏览器只在 xterm
+    // 消费后回 ACK。这样 flood 输出不会把浏览器主线程当成无限缓冲。
+    let flow = std::sync::Arc::new(FlowControl::new());
+    let pump_flow = flow.clone();
     let mut up = stream.try_clone().map_err(|e| e.to_string())?;
     let pump = std::thread::spawn(move || {
         let mut buf = [0u8; 8192];
@@ -89,7 +159,11 @@ pub fn run(
             match child_stdout.read(&mut buf) {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
+                    if !pump_flow.reserve(n) {
+                        break;
+                    }
                     if ws::write_frame(&mut up, 0x2, &buf[..n]).is_err() {
+                        pump_flow.close();
                         break;
                     }
                 }
@@ -101,9 +175,16 @@ pub fn run(
     let mut stdin_open = true;
     while let Some(frame) = ws::read_frame(&mut stream) {
         match frame {
-            Frame::Binary(data) | Frame::Text(data) => {
+            Frame::Binary(data) => {
                 if stdin_open && child_stdin.write_all(&data).is_err() {
                     stdin_open = false;
+                }
+            }
+            Frame::Text(data) => {
+                // Text is control-plane only. Input is binary so pasted text
+                // can never be confused with a flow-control acknowledgement.
+                if let Some(bytes) = parse_output_ack(&data) {
+                    flow.acknowledge(bytes);
                 }
             }
             Frame::Ping(p) => {
@@ -113,6 +194,7 @@ pub fn run(
             Frame::Pong(_) => {}
         }
     }
+    flow.close();
     // 终了纪律：browser 侧断开=ssh 必死，不留孤儿会话占 guest
     let _ = child.kill();
     let _ = child.wait();
@@ -123,6 +205,41 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn output_ack_parser_accepts_only_the_control_shape() {
+        assert_eq!(
+            parse_output_ack(br#"{"creance":"output-ack","bytes":123}"#),
+            Some(123)
+        );
+        assert_eq!(
+            parse_output_ack(br#"{"creance":"other","bytes":123}"#),
+            None
+        );
+        assert_eq!(parse_output_ack(b"plain terminal input"), None);
+    }
+
+    #[test]
+    fn flow_control_blocks_at_high_watermark_and_close_unblocks() {
+        let flow = FlowControl::new();
+        assert!(flow.reserve(OUTPUT_HIGH_WATERMARK));
+        let flow = std::sync::Arc::new(flow);
+        let blocked = flow.clone();
+        let probe = std::thread::spawn(move || blocked.reserve(1));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(!probe.is_finished());
+        flow.acknowledge(1);
+        while !probe.is_finished() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(probe.join().unwrap());
+        let closer = flow.clone();
+        let probe = std::thread::spawn(move || closer.reserve(1));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(!probe.is_finished());
+        flow.close();
+        assert!(!probe.join().unwrap());
+    }
 
     #[test]
     fn handshake_requires_upgrade_and_sane_key() {

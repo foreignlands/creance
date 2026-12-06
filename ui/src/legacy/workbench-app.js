@@ -251,6 +251,17 @@ function openTerm(a) {
   fitObj = new FitAddon.FitAddon();
   termObj.loadAddon(fitObj);
   termObj.open($('term-box'));
+  // WebGL renderer: flood output no longer repaints through the default renderer
+  // path. It is lazy-loaded so the workbench shell does not pay the parse
+  // cost before the first terminal. Failure is non-fatal—the terminal stays
+  // on xterm's default renderer.
+  const termForWebgl = termObj;
+  import('@xterm/addon-webgl').then(({ WebglAddon }) => {
+    if (termObj === termForWebgl) {
+      try { termForWebgl.loadAddon(new WebglAddon()); }
+      catch (_) { log('WebGL 渲染不可用，终端使用标准渲染器'); }
+    }
+  }).catch(() => log('WebGL 渲染器加载失败，终端使用标准渲染器'));
   fitObj.fit();
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
   const dims = fitObj.proposeDimensions() || {cols:80, rows:24};
@@ -258,12 +269,23 @@ function openTerm(a) {
   termWs.binaryType = 'arraybuffer';
   termWs.onopen = () => log(a.name + ' 终端已连接（guest 内）');
   termWs.onmessage = e => {
-    if (e.data instanceof ArrayBuffer) termObj.write(new Uint8Array(e.data));
-    else termObj.write(e.data);
+    if (e.data instanceof ArrayBuffer) {
+      const bytes = new Uint8Array(e.data);
+      // ACK only after xterm consumed the bytes; serve uses this credit as
+      // real backpressure and stops reading guest stdout when we fall behind.
+      termObj.write(bytes, () => {
+        if (termWs?.readyState === 1) {
+          termWs.send(JSON.stringify({creance:'output-ack', bytes: bytes.byteLength}));
+        }
+      });
+    } else {
+      termObj.write(e.data);
+    }
   };
   termWs.onclose = () => { log(a.name + ' 终端已断开'); termObj?.write('\r\n[连接已关闭]\r\n'); };
   termWs.onerror = () => log(a.name + ' 终端连接失败——环境在运行吗？（creance up）', true);
-  termObj.onData(d => { if (termWs?.readyState === 1) termWs.send(d); });
+  const inputEncoder = new TextEncoder();
+  termObj.onData(d => { if (termWs?.readyState === 1) termWs.send(inputEncoder.encode(d)); });
   $('term-card').scrollIntoView({behavior:'smooth'});
 }
 async function openDesk(a) {

@@ -57,7 +57,8 @@ serve.rs                / 与 /assets/* 走嵌入路由表；无磁盘点击时�
 ```
 
 - **xterm 单轨**：npm 依赖进 bundle；`/static/xterm*` vendor 路由删除，
-  旧 vendor 文件删除——单轨。
+  旧 vendor 文件删除——单轨。官方 addon 属于同一 xterm 轨；WebGL addon
+  按需动态分包，不作为首屏静态成本。
 - **dev 体验**：`cd ui && npm run dev` 仅开发者需要；`cargo build` 不需要 node
   （dist 已入库）。CI 加一道「dist 新鲜度」校验（`npm ci && npm run build` 后
   `git diff --exit-code ui/dist`），防产物腐坏——但仓库目前无 CI 配置，

@@ -11,6 +11,7 @@ pub mod diagnose;
 pub mod escape;
 pub mod evidence;
 pub mod gateopen;
+pub mod lifecycle;
 pub mod serve;
 pub mod term;
 mod ui_assets;

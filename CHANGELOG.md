@@ -1,5 +1,16 @@
 # Changelog
 
+
+## 2026-12-06（架构与终端性能）
+
+- **生命周期跨进程互斥**：`setup`/`up`/`stop` 在命令层持有 profile 的
+  `state/lifecycle.lock` OS 文件锁（fs4/rustix `flock`）。CLI、多个 serve
+  进程与 serve 后台线程面对的是同一边界；锁覆盖整个命令生命周期，进程死亡
+  自动释放，不靠 stale pid 猜测。
+- **终端 WebGL 渲染**：xterm 首次打开时懒加载 `@xterm/addon-webgl` 0.18；
+  flood/TUI 输出不再走默认渲染路径；加载失败或 WebGL 不可用时如实提示并
+  回退到 xterm 原渲染器。按需分包，不让未打开终端的 workbench 首屏承担解析成本。
+
 ## [0.10.0-stage0] - 2026-11-29（未发布，阶段 0 工作批）
 
 ### 2026-12-06 指纹与浏览器沙箱纠偏

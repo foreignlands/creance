@@ -19,8 +19,8 @@
 ## 二、stage0 / serve（`docs/REVIEW-2026-12-05-stage0.md` 明示保留）
 
 - **network-verify 正路径未端到端验证**——需业主在 macOS 用真实订阅跑一次；唯一阻塞「首启可信」的验证缺口，AI 无法自闭环
-- ~~setup 仍是同步长请求~~ ✅ `/api/setup` 已按 run_id 异步化，重载/重复点击可恢复等待；但与 up 的互斥仍只在同一 serve 进程内成立
-- up/setup/stop 跨进程互斥不完整
+- ~~setup 仍是同步长请求~~ ✅ `/api/setup` 已按 run_id 异步化，重载/重复点击可恢复等待；生命周期互斥已由命令层文件锁补齐
+- ~~up/setup/stop 跨进程互斥不完整~~ ✅ 2026-12-06：命令层以 profile 内 `state/lifecycle.lock` 的 OS 文件锁包住整个生命周期命令，CLI 与任意 serve 进程共用同一边界
 - `/api/check` 无结构化分阶段结果
 - 安全检查结果持久化未做；`vm_state` 枚举与配置指纹 drift 布尔已进 `/api/status` ✅（出口证据 drift 仍由 exit policy/escape 探针分层表达）
 - ~~`ui/src/api/client.ts` 统一客户端未抽取~~ ✅ 已抽取并由 next/boot/statusStore/FirstRun 使用；legacy vanilla JS 仍保留自有封装，随 React 化淘汰
@@ -50,7 +50,7 @@
 - suspend/resume 秒级恢复（依赖 vz-native，macOS 14+）
 - virtio 内存 balloon、APFS clonefile 秒开新环境
 - 事件驱动替代 `/api/status` 轮询（待机功耗趋零的前提）
-- xterm WebGL 渲染 + 背压（spike 已暴露 flood 输出问题）
+- ~~xterm WebGL 渲染 + 背压~~ ✅ 2026-12-06：WebGL renderer 懒加载；输出 ACK credit 使 serve 在浏览器落后时停止读取 guest stdout
 - `bench/` 目录 + CI 性能预算门禁 + 公开可复现的对比数据
 
 ## 建议顺序
