@@ -719,7 +719,7 @@ mod tests {
     fn env_strips_proxies_and_credentials() {
         let input = vec![
             ("HTTP_PROXY".to_owned(), "http://corp:3128".to_owned()),
-            ("ANTHROPIC_API_KEY".to_owned(), "sk-ant-x".to_owned()),
+            ("ANTHROPIC_API_KEY".to_owned(), "dummy-test-value".to_owned()),
             ("PATH".to_owned(), "/usr/bin".to_owned()),
         ];
         let env = sanitize_env_pairs(input, &[]);
