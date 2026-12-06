@@ -8,6 +8,7 @@
 use creance_vm::{iso8601_now, token};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::net::{Ipv4Addr, TcpListener};
 use std::path::Path;
 
 /// The select-group name every runtime config routes MATCH to. A common
@@ -109,6 +110,44 @@ fn users_uid() -> u32 {
 /// The managed core's loopback port when no store exists yet — the
 /// single spelling callers fall back to (main.rs, escape probes).
 pub const DEFAULT_PORT: u16 = 17896;
+
+fn loopback_port_available(port: u16) -> bool {
+    TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok()
+}
+
+fn allocate_loopback_port() -> Result<u16, String> {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .map_err(|e| format!("无法分配空闲回环代理端口：{e}"))?;
+    listener
+        .local_addr()
+        .map(|a| a.port())
+        .map_err(|e| format!("无法读取回环代理端口：{e}"))
+}
+
+/// Moves the managed core away from an occupied loopback port. We never
+/// inspect, attach to, or kill the unknown listener; relocation is the only
+/// safe recovery. The caller persists the store/config pair under the store
+/// lock. Returning false means the original port was available.
+fn relocate_port_if_in_use(store: &mut Store) -> Result<bool, String> {
+    if loopback_port_available(store.port) {
+        return Ok(false);
+    }
+    store.port = allocate_loopback_port()?;
+    Ok(true)
+}
+
+/// Writes the endpoint either into config.json or into the keychain entry it
+/// references. Keychain write order is fail-closed: a later disk failure
+/// leaves a mismatch and the gate closed rather than a mixed live route.
+fn assign_endpoint(config: &mut creance_vm::config::Config, endpoint: &str) -> Result<(), String> {
+    if creance_vm::secret::is_reference(&config.proxy_url) {
+        let entry = config.proxy_url[creance_vm::secret::PREFIX.len()..].to_owned();
+        creance_vm::secret::store(&entry, endpoint)
+    } else {
+        config.proxy_url = endpoint.to_owned();
+        Ok(())
+    }
+}
 
 /// Loads the store, yielding a fresh one when absent. A malformed store
 /// fails loudly: proxy credentials must never be silently reset.
@@ -431,12 +470,7 @@ pub fn select_and_apply(profile: &str, config_path: &str, node: &str) -> Result<
     // （keychain 已写而 config 回滚的残余 = applied 比对失败 =
     // 闸保持关闭，安全方向）。
     let endpoint = store.endpoint();
-    if creance_vm::secret::is_reference(&config.proxy_url) {
-        let entry = config.proxy_url[creance_vm::secret::PREFIX.len()..].to_owned();
-        creance_vm::secret::store(&entry, &endpoint)?;
-    } else {
-        config.proxy_url = endpoint;
-    }
+    assign_endpoint(&mut config, &endpoint)?;
     save(profile, &store)?;
     config.proxy_revision = store.revision.clone();
     if let Err(e) = creance_vm::config::write_private_config(config_path, &config) {
@@ -465,7 +499,15 @@ pub fn select_and_apply(profile: &str, config_path: &str, node: &str) -> Result<
 /// stale record can never re-open a gate.
 pub fn start_managed(profile: &str, config_path: &str) -> Result<(), String> {
     let _guard = store_lock(profile)?;
-    let config = creance_vm::config::load(config_path)?;
+    let mut config = creance_vm::config::load(config_path)?;
+    let existing = load(profile)?;
+    let core_running = crate::service::running(profile, &existing);
+    let mut relocated = existing.clone();
+    if !core_running && relocate_port_if_in_use(&mut relocated)? {
+        assign_endpoint(&mut config, &relocated.endpoint())?;
+        save(profile, &relocated)?;
+        creance_vm::config::write_private_config(config_path, &config)?;
+    }
     let proxy_url = config.resolved_proxy_url()?;
     let store = applied(profile, &proxy_url, &config.proxy_revision)?;
     // Fast path (Go proxyCommand): same physical binding and a running,
@@ -473,13 +515,12 @@ pub fn start_managed(profile: &str, config_path: &str) -> Result<(), String> {
     let config_yaml = creance_vm::paths::join(&dir(profile), "config.yaml");
     let bound = crate::runtime::bound_interface(&config_yaml).unwrap_or_default();
     let physical = crate::service::physical_interface().unwrap_or_default();
-    if !physical.is_empty() && bound == physical && crate::service::running(profile, &store) {
+    if !physical.is_empty() && bound == physical && core_running {
         return Ok(());
     }
     let mut store = store;
     store.revision = token();
     save(profile, &store)?;
-    let mut config = config;
     config.proxy_revision = store.revision.clone();
     creance_vm::config::write_private_config(config_path, &config)?;
     crate::service::start(profile, &store)
@@ -620,6 +661,40 @@ mod tests {
         assert!(e.starts_with("socks5://session:"));
         assert!(e.ends_with("@127.0.0.1:17896"));
         assert_eq!(s.auth.len(), 48);
+    }
+
+    #[test]
+    fn occupied_loopback_port_is_relocated_not_claimed() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let occupied = listener.local_addr().unwrap().port();
+        let mut s = Store {
+            version: 1,
+            port: occupied,
+            auth: token(),
+            ..Default::default()
+        };
+        assert!(relocate_port_if_in_use(&mut s).unwrap());
+        assert_ne!(s.port, occupied);
+        assert!(s.endpoint().ends_with(&format!("@127.0.0.1:{}", s.port)));
+        assert!(loopback_port_available(s.port));
+        drop(listener);
+    }
+
+    #[test]
+    fn free_loopback_port_is_kept() {
+        let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let mut s = Store {
+            version: 1,
+            port,
+            auth: token(),
+            ..Default::default()
+        };
+        assert!(!relocate_port_if_in_use(&mut s).unwrap());
+        assert_eq!(s.port, port);
     }
 
     #[test]

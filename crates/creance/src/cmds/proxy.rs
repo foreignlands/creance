@@ -60,6 +60,7 @@ pub fn cmd_proxy_import(
     url: Option<String>,
     interval: u32,
     select: Option<String>,
+    host_download: bool,
 ) -> i32 {
     if interval > 168 {
         return fail("更新间隔应为 0–168 小时，0 表示手动更新".to_owned());
@@ -74,9 +75,14 @@ pub fn cmd_proxy_import(
                 Ok(c) => c,
                 Err(e) => return fail(e),
             };
-            match creance_proxy::fetch::fetch_subscription(&cfg, url) {
+            let fetched = if host_download {
+                creance_proxy::fetch::fetch_subscription_host(url)
+            } else {
+                creance_proxy::fetch::fetch_subscription(&cfg, url)
+            };
+            match fetched {
                 Ok(d) => {
-                    println!("fetched {} bytes from {url}", d.len());
+                    println!("fetched {} bytes", d.len());
                     d
                 }
                 Err(e) => return fail(e),

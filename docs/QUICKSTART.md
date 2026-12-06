@@ -34,10 +34,12 @@ creance doctor                   # 自检：工具链/核心/磁盘/内存
 
 ## 1. 配置代理
 
+首次导入时托管代理还不存在；`--host-download` 表示只用主机网络下载订阅文本，不把环境流量直连。导入后的 agent 流量仍走托管出口。
+
 ```sh
 export CREANCE_CONFIG=~/.creance/config.json   # 默认即此，可省
 creance init
-creance proxy-import --name 我的订阅 --url https://example.com/sub.yaml
+creance proxy-import --name 我的订阅 --url https://example.com/sub.yaml --host-download
 creance proxy-select "香港-01"     # 按名字或 ID
 creance proxy-start                # 启动托管核心（macOS: launchd；Linux: 进程内守护，幂等）
 creance check                      # 验证传输：失败也不回退直连

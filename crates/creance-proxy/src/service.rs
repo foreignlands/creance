@@ -382,7 +382,7 @@ pub fn start(profile: &str, store: &Store) -> Result<(), String> {
     stop(profile)?;
     // Never attach to or kill an unknown listener, even if it uses our port.
     if TcpListener::bind((Ipv4Addr::LOCALHOST, store.port)).is_err() {
-        return Err("creance 代理端口已被占用，请更换独立端口".to_owned());
+        return Err("creance 代理端口仍被占用（可能刚被其他进程抢占）；请重试，或重新应用节点让系统自动改派回环端口".to_owned());
     }
     core_path()?;
     let sock = socket(profile);

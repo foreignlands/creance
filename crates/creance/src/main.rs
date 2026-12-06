@@ -40,7 +40,8 @@ fn main() {
             url,
             interval,
             select,
-        } => cmd_proxy_import(name, file, url, interval, select),
+            host_download,
+        } => cmd_proxy_import(name, file, url, interval, select, host_download),
         Commands::ProxyRefresh => cmd_proxy_refresh(),
         Commands::ProxySelect { node } => cmd_proxy_select(node),
         Commands::Setup { memory, cpus } => cmd_setup(memory, cpus),
@@ -137,6 +138,9 @@ enum Commands {
         interval: u32,
         #[arg(long)]
         select: Option<String>,
+        /// Download the subscription through the host network instead of the managed egress.
+        #[arg(long)]
+        host_download: bool,
     },
     /// Re-fetch every source that carries a URL.
     ProxyRefresh,
