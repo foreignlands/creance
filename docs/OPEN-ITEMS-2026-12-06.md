@@ -7,14 +7,14 @@
 
 | 事项 | 状态 | 入口 |
 |---|---|---|
-| P0 vz-native spike：macOS 直接驱动 Virtualization.framework，补单出口第二层；同时是 suspend/resume 性能卖点的前提 | ❌ | `docs/BRIEF-2026-12-02-vz-native.md` |
+| P0 vz-native spike：macOS 直接驱动 Virtualization.framework，补单出口第二层；同时是 suspend/resume 性能卖点的前提 | ✅（spike 完成，生产化未开始） | spike 分支 `a904534`；生产化走 `VmRuntime` 抽象预备 |
 | P1 指纹纠偏 | 🟡 | `docs/BRIEF-2026-12-02-fingerprint-fixes.md` |
 | ├ F7 Datadog 遥测拦截 | ✅ | `TELEMETRY_KEYWORDS` REJECT 已落地 |
 | ├ MAIN world + all_frames 注入覆盖、弱断言修复 | ✅（消亡） | 2026-12-06 起 JS 注入整体移除，Worker/iframe/toString 旁路随攻击面消失 |
 | ├ F1 GPU 串仍是 Windows Direct3D11（4 处，Linux 环境自相矛盾） | ✅ | 采用任务书 b 的扩展版：删除 GPU/硬件 JS 伪造，真实 Linux 回答优先于自相矛盾伪装 |
 | ├ F2 Xvnc 仍固定 1280x800，未跟随伪装分辨率 | ✅ | 已跟随 DeviceProfile；availHeight 不再做 Windows 任务栏假设 |
 | └ F6 浏览器仍带 `--no-sandbox` | ✅ | CfT `chrome_sandbox` 改 root-setuid，启动参数已移除 |
-| macOS 单出口第二层短期宿主侧方案 | ❌ | 等 P0 spike 结论 |
+| macOS 单出口第二层宿主侧方案 | 🟡 | spike 证明 host-held endpoint 可行；生产透明 netstack 未做 |
 
 ## 二、stage0 / serve（`docs/REVIEW-2026-12-05-stage0.md` 明示保留）
 
@@ -24,7 +24,7 @@
 - ~~`/api/check` 无结构化分阶段结果~~ ✅ 2026-12-06：返回 config-load/egress-build/proxy-transport/gate-open 分阶段状态；旧客户端仍有顶层 error 摘要
 - ~~安全检查结果持久化未做~~ ✅ 2026-12-06：escape-test 写入私有 `state/security-check.json` 并经 `/api/status.security` 暴露；`vm_state` 枚举与配置指纹 drift 布尔已进 `/api/status` ✅（出口证据 drift 仍由 exit policy/escape 探针分层表达）
 - ~~`ui/src/api/client.ts` 统一客户端未抽取~~ ✅ 已抽取并由 next/boot/statusStore/FirstRun 使用；legacy vanilla JS 仍保留自有封装，随 React 化淘汰
-- `docs/design` 体积膨胀未治理
+- `docs/design` 体积已治理（2026-12-07：过程截图移出当前树，仅保留 baseline；历史可从 git 恢复）
 
 ## 三、前端与产品
 
@@ -56,6 +56,6 @@
 ## 建议顺序
 
 1. 业主在 macOS 用真实订阅验证 network-verify 正路径（唯一非 AI 闭环项）
-2. P0 vz spike：同时解锁安全缺口与性能卖点
+2. VmRuntime 抽象 + vz-native 生产化分期：承接已完成 spike，解锁安全缺口与性能卖点
 3. 签名公证：决定同事能否试用
 4. legacy 工作台 React 化：决定产品卖相
