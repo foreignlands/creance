@@ -234,3 +234,13 @@ D3 不判「方向通过」，先不进 D5。
 
 夜审的会话：工作目录指向 `creance-audit`，让它先读 `harness/OPERATOR-PROMPT.md`，
 再读 `REVIEW-PROMPTS` 的甲。
+
+## 2026-12-06 环境收敛提醒
+
+`441c41a` 与 `b4acefb` 之后，浏览器桌面几何、sandbox helper 与指纹一致性逻辑都发生在 guest provision 层；既有 VM 不会自动重写这些 first-boot 资产。业主在 macOS 验证或继续日常使用之前，需要先执行：
+
+```sh
+creance stop && creance setup
+```
+
+这会替换 VM 磁盘但保留宿主 workspace；随后再正常 `creance up` / 首启向导验证。
