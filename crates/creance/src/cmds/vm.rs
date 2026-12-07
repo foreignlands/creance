@@ -454,7 +454,8 @@ pub fn cmd_runtime_mode(mode: Option<&str>) -> i32 {
         cfg.runtime_network.as_str(),
         cfg.control_transport.as_str()
     );
-    match creance_vm::runtime::resolve_boot_intent(&cfg) {
+    let resolved_intent = creance_vm::runtime::resolve_boot_intent(&cfg);
+    match &resolved_intent {
         Ok(intent) => {
             let env_note = match (intent.network_from_env, intent.control_from_env) {
                 (false, false) => "none".to_owned(),
@@ -476,6 +477,20 @@ pub fn cmd_runtime_mode(mode: Option<&str>) -> i32 {
     if Path::new(&creance_vm::vm::instance_marker(&profile, &instance)).exists() {
         match creance_vm::qemu::runtime_instance_facts(&profile, &instance) {
             Ok(facts) => {
+                println!(
+                    "instance facts provisioned={} generation={} vsock_cid={}",
+                    facts.provisioned, facts.provision_generation, facts.vsock_cid
+                );
+                let sealed_requested = resolved_intent.as_ref().is_ok_and(|intent| {
+                    intent.network == creance_vm::runtime::RuntimeNetworkMode::None
+                });
+                let legacy_disk =
+                    facts.vsock_cid == 0 || (facts.provisioned && facts.provision_generation < 2);
+                if sealed_requested && legacy_disk {
+                    println!(
+                        "migration warning: 现有磁盘缺少 boot-time sshwire/vsock 条件；请先备份工作区并 `creance setup` 重建，再启动 sealed no-NIC"
+                    );
+                }
                 if let Some(boot) = facts.live_boot_contract {
                     println!(
                         "live boot contract network={} control={} pid={}",

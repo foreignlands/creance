@@ -250,7 +250,7 @@ macOS 必须验证：
 3. **桌面/终端全通道回归**：2026-12-07 已在 no-NIC boot 实机补验：terminal WebSocket 输入/输出闭环返回 `term-vsock-ok`；`/api/desktop/open` 成功后 desktop WebSocket 首帧为 `RFB 003.008\n`，证明 browser→serve WS→ssh -W→guest Xvnc 字节链经 boot-contract vsock 控制面工作。仍缺长时交互回归。
 4. **恢复/诊断产品化**：2026-12-07 已补两层——`creance doctor` 显示下一次 boot 的 network/control request、实例 provision generation/vsock CID/live boot contract；`creance runtime-mode nat|none` 提供持久恢复/实验入口，env 只作显式 debug override；自动回退仍不会静默发生。仍缺更产品化的向导/按钮式恢复面与 UI 状态呈现。
 5. **macOS 等价路线**：vz-native supervisor skeleton 因 Mac 关机未开始。Linux 可先领先，但如果默认语义分裂，状态机、文档和 support 成本都要按平台明说。
-6. **老环境迁移**：generation<2 磁盘没有 boot-time sshwire；默认化必须把“重建/迁移”作为明确向导步骤，而不是启动失败。
+6. **老环境迁移**：generation<2 磁盘没有 boot-time sshwire；`runtime-mode` 现在会在设置/查询 sealed 模式时前置显示重建警告，但默认化仍必须把“重建/迁移”作为明确向导步骤，而不是只依赖 CLI 警告或启动失败。
 
 建议门禁：先完成 1，再补 2 的长时/大流量证据，并把 4 写成用户可理解的恢复面；之后可以讨论 **Linux QEMU 新环境默认 no-NIC**，老环境和 macOS 继续 NAT 兼容。是否接受平台领先策略是业主决策，不应由实现侧静默发生。
 
