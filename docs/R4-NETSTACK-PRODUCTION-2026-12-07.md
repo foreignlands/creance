@@ -231,6 +231,29 @@ macOS 必须验证：
 
 透明 netstack保留为研究附录。这样更符合业主长期架构与性能优先的方向：删掉一个高风险网络栈，而不是新增一个高风险网络栈。
 
+## N4 默认切换评审（2026-12-07，云端结论）
+
+结论：**暂不默认切换**。wire-only/no-NIC 的方向、实验路径和状态建模已经成立，但“默认”还缺一组产品级闭环；现在切换会把一个强拓扑实验变成支持风险。
+
+已成立证据：
+
+- provision NAT → runtime no-NIC 的显式实验路径完成真实 QEMU 全生命周期验证；
+- no-NIC boot 中 guest 只有 `lo`（开闸后另有 `creance0` TUN），托管核心正路径、fake-ip DNS、fail-closed、恢复 NAT 均实证；
+- wire-ready 不再只凭 marker：材料匹配 + owned ssh -R pid/start-token，真实 QEMU 上观察到 `syncing → ready → off`；
+- 首次材料同步 10 秒节流已消除，实测 open→ready 约 1.3 秒；
+- QEMU boot contract 已绑定 pid/start-token，`/api/status.runtime` 能区分 NAT 与 no-NIC；无 NIC boot 后续 CLI/serve 自动继承 vsock 控制面，显式 `ip` 会 fail-fast。
+
+默认切换前仍缺：
+
+1. **provision seal/reboot 编排**：当前首次 `up` 在 NAT 内完成 provisioning 后直接返回；显式 no-NIC 依赖人工/脚本 `stop` 再以实验 env 重启。默认化必须先把这个双阶段编排进产品生命周期，不能让第一台 agent boot 停留在 NAT。
+2. **长时稳定性与背压证据**：ssh-over-vsock control + 骑其上的 ssh -R wire 已证明可用，但还缺多小时 idle、并发终端/desktop、吞吐和大文件传输测试。
+3. **桌面/终端全通道回归**：`apply_ssh_options` 理论上让 shell、terminal WS、desktop `ssh -W`、gate 材料推送共享 boot contract，但 no-NIC 下还没有逐项录证。
+4. **恢复/诊断产品化**：默认失败后用户不能依赖“记得设置两个隐藏 env”。需要显式诊断模式/命令与文档化恢复路径；自动回退 NAT 不能静默发生，否则会削弱拓扑保证。
+5. **macOS 等价路线**：vz-native supervisor skeleton 因 Mac 关机未开始。Linux 可先领先，但如果默认语义分裂，状态机、文档和 support 成本都要按平台明说。
+6. **老环境迁移**：generation<2 磁盘没有 boot-time sshwire；默认化必须把“重建/迁移”作为明确向导步骤，而不是启动失败。
+
+建议门禁：先完成 1–3，并把 4 写成用户可理解的恢复面；之后可以讨论 **Linux QEMU 新环境默认 no-NIC**，老环境和 macOS 继续 NAT 兼容。是否接受平台领先策略是业主决策，不应由实现侧静默发生。
+
 ## 参考来源
 
 - Apple `VZFileHandleNetworkDeviceAttachment`：<https://developer.apple.com/documentation/virtualization/vzfilehandlenetworkdeviceattachment>
