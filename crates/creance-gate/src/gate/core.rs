@@ -182,8 +182,12 @@ impl Gate {
             // wire 切断——端到端 ≤2s。零泄漏由 guest 侧 iptables 兜底
             // （guest 本就只有 NAT 主机白名单 + 隧道一条路）。
             let mut core_down_ticks = 0u32;
-            let mut gate_sync_ticks = 0u32;
-            let mut wire_sync_ticks = 0u32;
+            // First material push is due on the first tick: the old 0-start
+            // made every fresh gate wait ten seconds before the guest even
+            // had a chance to receive control/wire material. Failures still
+            // reset to zero and keep the twenty-tick retry throttle.
+            let mut gate_sync_ticks = 19u32;
+            let mut wire_sync_ticks = 19u32;
             loop {
                 std::thread::sleep(Duration::from_millis(500));
                 let Some(watchdog) = watchdog.upgrade() else {
@@ -263,8 +267,8 @@ impl Gate {
                     // supersedes the one `up` synced (fresh tcp_port +
                     // token — e.g. daemon restarted without `up`). Push
                     // the material once per record content; the marker
-                    // tracks what actually landed guest-side. Retried
-                    // every ~10s — a powered-off guest fails fast.
+                    // tracks what actually landed guest-side. First attempt lands on the first watchdog tick; retries then keep the
+                    // ~10s throttle — a powered-off guest fails fast.
                     gate_sync_ticks += 1;
                     let marker = Path::new(&watchdog.record_path)
                         .parent()
@@ -357,7 +361,7 @@ impl Gate {
                     };
                     // Guest forwarder material: the user unit's env file
                     // (~/.creance-wire = PORT=…) pushed like .creance-gate,
-                    // throttled, marked .wire-synced on success. Only when
+                    // first-tick then throttled, marked .wire-synced on success. Only when
                     // the bridge is actually serving: the ssh -R fallback
                     // already lands the port inside the guest, and a socat
                     // bind on the same port would fight it (F-A1).

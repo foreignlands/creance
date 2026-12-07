@@ -1428,6 +1428,16 @@ fn watchdog_fuse_source_pins() {
         1,
         "gate resync throttle verbatim"
     );
+    assert_eq!(
+        prod.matches("let mut gate_sync_ticks = 19u32").count(),
+        1,
+        "gate material first push is due on tick one, retries stay throttled"
+    );
+    assert_eq!(
+        prod.matches("let mut wire_sync_ticks = 19u32").count(),
+        1,
+        "wire material first push is due on tick one, retries stay throttled"
+    );
     assert!(
         prod.contains("systemctl --user restart creance-wire"),
         "wire env push reactivates the guest forwarder"

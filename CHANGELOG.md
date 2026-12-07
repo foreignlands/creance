@@ -26,6 +26,10 @@
   无 networkd link 的 runtime boot 仍能经 TUN fake-ip 完成 DNS 自举。云端 scratch
   已完成 provision NAT → runtime no-NIC → 托管核心正路径 → fail-closed → 恢复 NAT
   全生命周期验证。
+- **gate/wire 首次材料同步去 10 秒延迟**：daemon 的 control/wire 材料推送计数器
+  现在从“下一个 tick 到期”启动；首次 `check/grant` 后约 1 tick 即尝试推送，失败仍保持
+  20 tick（约 10 秒）重试节流。真实 QEMU scratch 实测 open→ready 从约 10 秒降为约 1.3 秒；
+  授权、熔断与重试纪律不变。
 - **wire-ready 健康证据进入状态面**：gate daemon 现在同步计算并暴露
   `wire: off/syncing/ready/degraded/unknown`；ready 必须同时满足 guest wire 材料匹配当前
   endpoint 与 transport ownership 存活证据（当前 ssh -R 校验 owned pid/start-token），
