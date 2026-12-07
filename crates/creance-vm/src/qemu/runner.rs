@@ -95,23 +95,7 @@ pub fn ensure_keypair(dir: &str) -> Result<String, String> {
     std::fs::read_to_string(&pub_key).map_err(|e| e.to_string())
 }
 
-pub const QEMU_RUNTIME_NETWORK_ENV: &str = "CREANCE_QEMU_RUNTIME_NETWORK";
-
-fn parse_runtime_network(
-    requested: Option<&str>,
-) -> Result<crate::runtime::RuntimeNetworkMode, String> {
-    match requested.map(str::trim).filter(|v| !v.is_empty()) {
-        None | Some("nat") => Ok(crate::runtime::RuntimeNetworkMode::Nat),
-        Some("none") => Ok(crate::runtime::RuntimeNetworkMode::None),
-        Some(other) => Err(format!(
-            "{QEMU_RUNTIME_NETWORK_ENV} 只支持 nat/none，当前为 {other}"
-        )),
-    }
-}
-
-pub fn requested_runtime_network() -> Result<crate::runtime::RuntimeNetworkMode, String> {
-    parse_runtime_network(std::env::var(QEMU_RUNTIME_NETWORK_ENV).ok().as_deref())
-}
+pub const QEMU_RUNTIME_NETWORK_ENV: &str = crate::runtime::RUNTIME_NETWORK_ENV;
 
 fn effective_boot_shape(
     requested_network: crate::runtime::RuntimeNetworkMode,
@@ -135,13 +119,16 @@ fn effective_boot_shape(
     (requested_network, requested_control)
 }
 
-/// The full QEMU argument vector. Locked by unit tests: the topology
-/// contract (exactly one hostfwd, one 9p share in the default NAT shape)
-/// lives here.
-pub fn build_args(inst: &Instance, dir: &str, state: &str) -> Result<Vec<String>, String> {
-    let network = requested_runtime_network()?;
-    let control = crate::control::requested_control_transport()?;
-    build_args_inner(inst, dir, state, network, control)
+/// The full QEMU argument vector for one already-resolved boot intent.
+/// Unit tests lock the production shape here; `start` uses the same helper
+/// so argv and the persisted boot contract cannot diverge.
+fn build_args(
+    inst: &Instance,
+    dir: &str,
+    state: &str,
+    intent: &crate::runtime::BootRuntimeIntent,
+) -> Result<Vec<String>, String> {
+    build_args_inner(inst, dir, state, intent.network, intent.control)
 }
 
 fn build_args_inner(
@@ -179,24 +166,26 @@ fn build_args_inner(
     if network == crate::runtime::RuntimeNetworkMode::None
         && control != crate::control::ControlTransport::Vsock
     {
-        return Err(format!(
-            "{QEMU_RUNTIME_NETWORK_ENV}=none 要求 {}=vsock；否则 seal 后 ssh 控制面会随 NIC 一起消失",
-            crate::control::CONTROL_TRANSPORT_ENV
-        ));
+        return Err(
+            "runtime_network=none 要求 control_transport=vsock；否则 seal 后 ssh 控制面会随 NIC 一起消失"
+                .to_owned(),
+        );
     }
     let (network, _control) = effective_boot_shape(network, control, provisioned);
     let no_nic = match network {
         crate::runtime::RuntimeNetworkMode::Nat => false,
         crate::runtime::RuntimeNetworkMode::None => {
             if super::provision_generation(dir) < 2 {
-                return Err(format!(
-                    "{QEMU_RUNTIME_NETWORK_ENV}=none 要求 generation>=2 的 provisioning；请重建环境以安装 boot-time creance-sshwire"
-                ));
+                return Err(
+                    "runtime_network=none 要求 generation>=2 的 provisioning；请重建环境以安装 boot-time creance-sshwire"
+                        .to_owned(),
+                );
             }
             if hw_rec.cid == 0 {
-                return Err(format!(
-                    "{QEMU_RUNTIME_NETWORK_ENV}=none 要求实例硬件记录携带 virtio-vsock CID；请重建环境"
-                ));
+                return Err(
+                    "runtime_network=none 要求实例硬件记录携带 virtio-vsock CID；请重建环境"
+                        .to_owned(),
+                );
             }
             true
         }
@@ -324,14 +313,19 @@ fn build_args_inner(
 
 /// Spawns the instance's qemu, detached in its own process group and pinned
 /// by a start-token-bound pid file. Nothing is waited for here.
-pub fn start(inst: &Instance, dir: &str, state: &str) -> Result<(), String> {
+pub fn start(
+    inst: &Instance,
+    dir: &str,
+    state: &str,
+    intent: &crate::runtime::BootRuntimeIntent,
+) -> Result<(), String> {
     kvm_available()?;
     // Resolve the boot contract once and use the same values for both the
     // qemu argv and the persisted evidence. Re-reading env after spawn could
     // record a different truth from the process actually started.
-    let network = parse_runtime_network(std::env::var(QEMU_RUNTIME_NETWORK_ENV).ok().as_deref())?;
-    let control = crate::control::requested_control_transport()?;
-    let args = build_args_inner(inst, dir, state, network, control)?;
+    let network = intent.network;
+    let control = intent.control;
+    let args = build_args(inst, dir, state, intent)?;
     let mut cmd = Command::new(qemu_binary());
     vm::strip_env(&mut cmd);
     cmd.args(&args)
@@ -555,7 +549,13 @@ mod tests {
         let base = super::super::image::base_image_path(&state, "amd64");
         std::fs::create_dir_all(Path::new(&base).parent().unwrap()).unwrap();
         std::fs::write(&base, b"x").unwrap();
-        let args = build_args(&inst(), &dir, &state).unwrap();
+        let args = build_args(
+            &inst(),
+            &dir,
+            &state,
+            &crate::runtime::BootRuntimeIntent::production(),
+        )
+        .unwrap();
         let joined = args.join(" ");
         // KVM hard-required, never silent TCG.
         assert!(joined.contains("accel=kvm"), "{joined}");
@@ -592,7 +592,13 @@ mod tests {
             r#"{"version":1,"disks":"sata","cid":40001}"#,
         )
         .unwrap();
-        let args = build_args(&inst(), &dir, &state).unwrap();
+        let args = build_args(
+            &inst(),
+            &dir,
+            &state,
+            &crate::runtime::BootRuntimeIntent::production(),
+        )
+        .unwrap();
         let joined = args.join(" ");
         // AHCI disks carry OEM ATA strings — no virtio-blk, no Red Hat.
         assert!(joined.contains("ich9-ahci"), "{joined}");
@@ -646,7 +652,13 @@ mod tests {
             .to_string_lossy()
             .into_owned();
         std::fs::create_dir_all(&empty).unwrap();
-        let err = build_args(&inst(), &empty, &state).unwrap_err();
+        let err = build_args(
+            &inst(),
+            &empty,
+            &state,
+            &crate::runtime::BootRuntimeIntent::production(),
+        )
+        .unwrap_err();
         assert!(err.contains("缺少实例文件"), "{err}");
         std::fs::remove_dir_all(&empty).unwrap();
         std::fs::remove_dir_all(&state).unwrap();
@@ -655,18 +667,18 @@ mod tests {
     #[test]
     fn runtime_network_mode_is_explicit() {
         assert_eq!(
-            parse_runtime_network(None).unwrap(),
+            crate::runtime::parse_network_mode(None, QEMU_RUNTIME_NETWORK_ENV).unwrap(),
             crate::runtime::RuntimeNetworkMode::Nat
         );
         assert_eq!(
-            parse_runtime_network(Some("nat")).unwrap(),
+            crate::runtime::parse_network_mode(Some("nat"), QEMU_RUNTIME_NETWORK_ENV).unwrap(),
             crate::runtime::RuntimeNetworkMode::Nat
         );
         assert_eq!(
-            parse_runtime_network(Some("none")).unwrap(),
+            crate::runtime::parse_network_mode(Some("none"), QEMU_RUNTIME_NETWORK_ENV).unwrap(),
             crate::runtime::RuntimeNetworkMode::None
         );
-        assert!(parse_runtime_network(Some("off")).is_err());
+        assert!(crate::runtime::parse_network_mode(Some("off"), QEMU_RUNTIME_NETWORK_ENV).is_err());
     }
 
     #[test]
@@ -777,7 +789,14 @@ mod tests {
         std::fs::create_dir_all(Path::new(&base).parent().unwrap()).unwrap();
         std::fs::write(&base, b"x").unwrap();
         std::fs::write(Path::new(&dir).join("provisioned"), b"ok\n").unwrap();
-        let args = build_args(&inst(), &dir, &state).unwrap().join(" ");
+        let args = build_args(
+            &inst(),
+            &dir,
+            &state,
+            &crate::runtime::BootRuntimeIntent::production(),
+        )
+        .unwrap()
+        .join(" ");
         assert!(args.contains("user,id=net0,restrict=on,hostfwd="), "{args}");
         std::fs::remove_dir_all(&dir).unwrap();
         std::fs::remove_dir_all(&state).unwrap();

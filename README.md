@@ -77,7 +77,7 @@ A 类（guest 内恶意代码的反逃逸纵深，已闭环）与 B 类（平台
 
 | 分组 | 命令 |
 |---|---|
-| 生命周期 | `init` `setup` `up` `stop` `shell` `list` `check` `doctor` |
+| 生命周期 | `init` `setup` `up` `stop` `shell` `list` `check` `doctor` `runtime-mode` |
 | 代理 | `proxy-import` `proxy-select` `proxy-start` `proxy-stop` `proxy-status` `proxy-refresh` |
 | 身份/迁移 | `identity-reset` `persona-save` `persona-use` `persona-list` `bundle-export` `bundle-import` `migrate-export` |
 | 使用面 | `claude` `oauth` `serve` `approve` |

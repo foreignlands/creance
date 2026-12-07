@@ -47,6 +47,14 @@
 - **serve token 不再误触逃逸探针**：精确、私有、单 token 的 `serve-token-<port>`
   工件被视为产品已发行状态；staleness 只是清理问题，不是 containment escape。形似文件若夹带额外
   48-hex 材料仍 fail-closed，权限错误也不会进入白名单。
+- **runtime mode 成为持久配置而非隐藏 env**：profile config 新增
+  `runtime_network`/`control_transport`（默认 `nat/ip`，默认值不写入 canonical config）；
+  `creance runtime-mode` 可查看持久值、effective next boot、env override 与 live boot contract，
+  `creance runtime-mode none` 原子选择 sealed no-NIC+vsock，`nat` 明确恢复兼容形态。env 仍可作为
+  显式 debug override，但 QEMU spawn 不再自行重读进程环境；命令层解析一次 intent 后传入后端，
+  保证 argv 与 boot contract 同源。macOS/Lima 对不支持的 none/vsock 请求 fail-fast，不静默降级。
+  同一 provisioned QEMU 磁盘实测：无 env 的持久 `none+vsock` boot 22 秒成功。
+  Tauri `creance_up` 也改为复用完整 CLI 编排路径，避免桌面壳绕过 seal/reboot、egress 验证或 gate 启动。
 - **runtime 恢复/迁移进入真实 doctor 输出**：`creance doctor` 现在显示下一次 boot 的
   network/control request、当前实例 provision generation/vsock CID/live boot contract；
   只有 sealed/no-NIC 相关时才追加显式诊断回退命令，并明确产品不会静默自动回退。顺带移除

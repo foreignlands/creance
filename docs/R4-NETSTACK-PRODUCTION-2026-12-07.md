@@ -184,14 +184,14 @@ wire-only 不改变现有 guest mihomo 语义：
 
 ### N2：Linux QEMU no-NIC 实验
 
-低风险实验路径已落地（2026-12-07）：`CREANCE_QEMU_RUNTIME_NETWORK=none` 只在已有 `provisioned` marker 的实例上生效，并强制要求 `CREANCE_CONTROL_TRANSPORT=vsock`；缺少任一条件都在 spawn 前 fail-fast。默认 `nat` 形态不变。首次 provisioning 仍走 NAT hostfwd；后续 runtime boot 可显式无 NIC。
+低风险实验路径已落地并产品化为持久配置（2026-12-07）：profile config 现在携带 `runtime_network`/`control_transport`（默认 `nat/ip` 且默认值不写入 canonical config），`creance runtime-mode none` 会原子持久化 `none+vsock`，`creance runtime-mode nat` 恢复 `nat+ip`；`CREANCE_QEMU_RUNTIME_NETWORK`/`CREANCE_CONTROL_TRANSPORT` 只保留为显式 debug override。缺少 generation/vsock/控制面条件仍在 spawn 前 fail-fast。默认 `nat` 形态不变。首次 provisioning 仍走 NAT hostfwd；后续 runtime boot 可显式无 NIC。
 
 实现中抓到一个关键 QEMU 陷阱：只是省略 `-netdev/-device virtio-net` 并不等于无 NIC——QEMU 会补一张默认 user-mode NIC。实验分支必须显式传 `-nic none`。这也说明网络拓扑断言必须以 guest `ip link` 实证，不能以命令行“没写网卡”推断。
 
 scratch QEMU 全生命周期实测（2026-12-07，真实重建磁盘，不再手工对齐 generation）：
 
 - provision boot：`creance setup` 后首次 `creance up` 走默认 NAT/hostfwd，cloud-init `status: done`，行为 egress guard 通过；`provisioned=ok`，`provision-gen=2`。
-- runtime boot：`stop` 后以 `CREANCE_CONTROL_TRANSPORT=vsock CREANCE_QEMU_RUNTIME_NETWORK=none creance up` 启动，24 秒返回成功；qemu 进程含 `-nic none` 与 `vhost-vsock-pci`，无 `-netdev`/hostfwd。
+- runtime boot：`stop` 后最初以 `CREANCE_CONTROL_TRANSPORT=vsock CREANCE_QEMU_RUNTIME_NETWORK=none creance up` 启动，24 秒返回成功；qemu 进程含 `-nic none` 与 `vhost-vsock-pci`，无 `-netdev`/hostfwd。2026-12-07 后续又验证持久配置路径：`creance runtime-mode none` 后在同一已 provisioned 磁盘上无 env 执行 `up`，22 秒成功，live contract 为 `none+vsock`；这证明 NEW boot intent 已从命令/编排层一路传入 QEMU argv 与 boot contract，而不是 runner 重新读取进程环境。
 - 无 NIC 拓扑：guest `ip -o link` 在闸开前只有 `lo`；开闸、egress core 启动后为 `lo,creance0`，没有任何 `enp*`/上游 NIC。测试后恢复默认 NAT，guest 重新出现 `enp0s3` 且默认 IP ssh 控制可用；随后又在默认 NAT 形态完成 `gate-open` + `curl https://example.com` 200 回归，证明全局 resolver 改动没有破坏默认路径。
 - boot/systemd 语义：`systemctl is-system-running=running`；`systemd-networkd-wait-online` 在无 NIC boot 为 `inactive` 而不是 degraded，不阻塞 `up`。boot-time `creance-sshwire.service` 自动 active，且以 guest 非 root 用户运行（`/dev/vsock` world-rw，无需 root）。
 - 控制面：ssh/exec/gate/wire 推送均经 `control-stdio` + AF_VSOCK 工作；`ssh -R` wire tunnel 也骑在同一 ssh-over-vsock 控制连接上，无需 guest-initiated vsock 数据面。
@@ -248,7 +248,7 @@ macOS 必须验证：
 1. ~~**provision seal/reboot 编排**~~（2026-12-07 已实现并云端实机验证）：显式请求 sealed runtime 时，首次 `up` 先用临时 NAT+IP 完成 provisioning；egress 行为证据和 marker 落地后，同一 `up` 编排自动停止临时 boot、以无运行时网卡 + ssh-over-vsock 重启，并在最终拓扑重新跑行为防线验证。gate daemon/wire/readiness marker 只在最终 boot 上建立。实测 fresh profile：单次 `up` 206 秒完成 provisioning→seal→reboot→最终验证；`provisioned`/`generation=2` 后 final contract 为 `none+vsock`，QEMU 参数含 `-nic none` 且无 hostfwd，guest links 仅 `lo`，sshwire active，iptables stamp armed，wire ssh -R 经 vsock ProxyCommand 建立。crash/顺序恢复路径也实测：已 provisioned 的 NAT runtime 上再次以 sealed env 执行 `up` 会自动停止临时形态并 reboot 为 `none+vsock`。过程中补修两个真实运输层问题：provisioning 末尾 networkd restart 可把 in-flight ssh 黑洞数分钟（统一 ServerAlive keepalive）；同进程 stop 需 zombie-aware liveness。仍缺的是默认化产品决策，不再是编排本身。
 2. **长时稳定性证据**：ssh-over-vsock control + 骑其上的 ssh -R wire 已证明可用；2026-12-07 补测 20MiB guest→host 传输 0.37s 完成（约 54MiB/s，单点吞吐而非性能承诺）。同一 sealed no-NIC QEMU 环境又完成 20 分钟 wire soak：20/20 次分钟级 HTTPS 小请求成功，同一 ssh -R pid 从头存活到尾（RSS 约 8.1→11.9MiB，无重启）；三轮 4 路并行 ×10MiB 大流量均全部完成，另做一轮每路限速 256KiB/s 的 4 路并发 ×10MiB sustained/backpressure 测试，40 秒后 4/4 成功且 wire 仍存活。仍缺多小时 idle/会话证据，不能把 20 分钟结果外推为默认化门禁。
 3. **桌面/终端全通道回归**：2026-12-07 已在 no-NIC boot 实机补验：terminal WebSocket 输入/输出闭环返回 `term-vsock-ok`；`/api/desktop/open` 成功后 desktop WebSocket 首帧为 `RFB 003.008\n`，证明 browser→serve WS→ssh -W→guest Xvnc 字节链经 boot-contract vsock 控制面工作。仍缺长时交互回归。
-4. **恢复/诊断产品化**：2026-12-07 已补第一层——`creance doctor` 显示下一次 boot 的 network/control request、实例 provision generation/vsock CID/live boot contract，并在 sealed/no-NIC 相关时给出显式 NAT+IP 诊断回退命令；自动回退仍不会静默发生。仍缺更产品化的向导/按钮式恢复面，以及把实验 env 变成一等配置语义。
+4. **恢复/诊断产品化**：2026-12-07 已补两层——`creance doctor` 显示下一次 boot 的 network/control request、实例 provision generation/vsock CID/live boot contract；`creance runtime-mode nat|none` 提供持久恢复/实验入口，env 只作显式 debug override；自动回退仍不会静默发生。仍缺更产品化的向导/按钮式恢复面与 UI 状态呈现。
 5. **macOS 等价路线**：vz-native supervisor skeleton 因 Mac 关机未开始。Linux 可先领先，但如果默认语义分裂，状态机、文档和 support 成本都要按平台明说。
 6. **老环境迁移**：generation<2 磁盘没有 boot-time sshwire；默认化必须把“重建/迁移”作为明确向导步骤，而不是启动失败。
 

@@ -56,12 +56,19 @@ impl NetworkOwnership {
     }
 }
 
+/// Legacy experimental env override for the runtime network shape. The
+/// persistent config field is the product surface; this remains only so
+/// existing diagnostic/recovery instructions can force a temporary shape.
+pub const RUNTIME_NETWORK_ENV: &str = "CREANCE_QEMU_RUNTIME_NETWORK";
+
 /// Runtime network topology selected for one boot. This is a boot-time
 /// contract, not a static backend capability: provisioning may temporarily
 /// use NAT while the normal runtime target is no upstream NIC.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum RuntimeNetworkMode {
     /// Backend/user-mode NAT is present for compatibility or provisioning.
+    #[default]
     Nat,
     /// No upstream guest NIC is present; control and egress must use owned
     /// non-IP channels plus the guest TUN/wire.
@@ -69,12 +76,103 @@ pub enum RuntimeNetworkMode {
 }
 
 impl RuntimeNetworkMode {
+    pub fn is_default(&self) -> bool {
+        *self == Self::Nat
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Nat => "nat",
             Self::None => "none",
         }
     }
+}
+
+pub fn parse_network_mode(
+    requested: Option<&str>,
+    source: &str,
+) -> Result<RuntimeNetworkMode, String> {
+    match requested.map(str::trim).filter(|v| !v.is_empty()) {
+        None | Some("nat") => Ok(RuntimeNetworkMode::Nat),
+        Some("none") => Ok(RuntimeNetworkMode::None),
+        Some(other) => Err(format!("{source} 只支持 nat/none，当前为 {other}")),
+    }
+}
+
+/// One fully resolved boot intent. Persistent profile configuration is the
+/// normal source; the experimental environment variables remain explicit
+/// debug overrides so existing recovery instructions keep working.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BootRuntimeIntent {
+    pub network: RuntimeNetworkMode,
+    pub control: crate::control::ControlTransport,
+    pub network_from_env: bool,
+    pub control_from_env: bool,
+}
+
+impl BootRuntimeIntent {
+    pub fn production() -> Self {
+        Self {
+            network: RuntimeNetworkMode::Nat,
+            control: crate::control::ControlTransport::Ip,
+            network_from_env: false,
+            control_from_env: false,
+        }
+    }
+}
+
+pub fn validate_boot_intent_shape(
+    network: RuntimeNetworkMode,
+    control: crate::control::ControlTransport,
+) -> Result<(), String> {
+    if network == RuntimeNetworkMode::None && control != crate::control::ControlTransport::Vsock {
+        return Err(
+            "runtime_network=none 要求 control_transport=vsock；否则无网卡启动后 ssh 控制面不存在"
+                .to_owned(),
+        );
+    }
+    Ok(())
+}
+
+fn resolve_boot_intent_with(
+    config: &crate::config::Config,
+    network_override: Option<&str>,
+    control_override: Option<&str>,
+) -> Result<BootRuntimeIntent, String> {
+    let mut network = config.runtime_network;
+    let mut network_from_env = false;
+    if let Some(raw) = network_override.filter(|raw| !raw.trim().is_empty()) {
+        network = parse_network_mode(Some(raw), RUNTIME_NETWORK_ENV)?;
+        network_from_env = true;
+    }
+
+    let mut control = config.control_transport;
+    let mut control_from_env = false;
+    if let Some(raw) = control_override.filter(|raw| !raw.trim().is_empty()) {
+        control = crate::control::parse_control_transport(Some(raw))?;
+        control_from_env = true;
+    }
+
+    validate_boot_intent_shape(network, control)?;
+    Ok(BootRuntimeIntent {
+        network,
+        control,
+        network_from_env,
+        control_from_env,
+    })
+}
+
+pub fn resolve_boot_intent(config: &crate::config::Config) -> Result<BootRuntimeIntent, String> {
+    #[cfg(target_os = "linux")]
+    let network_override = std::env::var(RUNTIME_NETWORK_ENV).ok();
+    #[cfg(not(target_os = "linux"))]
+    let network_override: Option<String> = None;
+    let control_override = std::env::var(crate::control::CONTROL_TRANSPORT_ENV).ok();
+    resolve_boot_intent_with(
+        config,
+        network_override.as_deref(),
+        control_override.as_deref(),
+    )
 }
 
 /// Control/evidence channels actually owned by creance today.
@@ -148,20 +246,6 @@ pub fn remove_boot_contract(instance_dir: &str) {
     let _ = std::fs::remove_file(boot_contract_path(instance_dir));
 }
 
-/// Network mode requested for a NEW boot on the current backend. Production
-/// backends default to NAT; experimental sealed boots are a backend-owned
-/// input and must not be visible to the product layer as qemu specifics.
-pub fn requested_boot_network_mode() -> Result<RuntimeNetworkMode, String> {
-    #[cfg(target_os = "linux")]
-    {
-        crate::qemu::runner::requested_runtime_network()
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        Ok(RuntimeNetworkMode::Nat)
-    }
-}
-
 fn seal_reboot_decision(
     seal_requested: bool,
     provisioning_proof_written: bool,
@@ -178,8 +262,12 @@ fn seal_reboot_decision(
 /// the backend boundary for the orchestration layer: callers provide the
 /// provisioning proof fact, while env/backend interpretation and recovery
 /// from a live temporary contract stay inside creance-vm.
-pub fn provision_seal_reboot_needed(instance_dir: &str, provisioning_proof_written: bool) -> bool {
-    let seal_requested = matches!(requested_boot_network_mode(), Ok(RuntimeNetworkMode::None));
+pub fn provision_seal_reboot_needed(
+    instance_dir: &str,
+    provisioning_proof_written: bool,
+    requested_network: RuntimeNetworkMode,
+) -> bool {
+    let seal_requested = requested_network == RuntimeNetworkMode::None;
     let live = live_boot_contract(instance_dir);
     seal_reboot_decision(seal_requested, provisioning_proof_written, live.as_ref())
 }
@@ -313,6 +401,30 @@ mod tests {
         assert!(load_boot_contract(&dir).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
+    #[test]
+    fn boot_intent_resolution_combines_config_and_explicit_overrides() {
+        let mut cfg = crate::config::default_config();
+        let production = resolve_boot_intent_with(&cfg, None, None).unwrap();
+        assert_eq!(production, BootRuntimeIntent::production());
+
+        cfg.runtime_network = RuntimeNetworkMode::None;
+        cfg.control_transport = crate::control::ControlTransport::Vsock;
+        let sealed = resolve_boot_intent_with(&cfg, None, None).unwrap();
+        assert_eq!(sealed.network, RuntimeNetworkMode::None);
+        assert_eq!(sealed.control, crate::control::ControlTransport::Vsock);
+        assert!(!sealed.network_from_env);
+        assert!(!sealed.control_from_env);
+
+        let overridden = resolve_boot_intent_with(&cfg, Some("nat"), Some("ip")).unwrap();
+        assert_eq!(overridden.network, RuntimeNetworkMode::Nat);
+        assert_eq!(overridden.control, crate::control::ControlTransport::Ip);
+        assert!(overridden.network_from_env);
+        assert!(overridden.control_from_env);
+
+        assert!(resolve_boot_intent_with(&cfg, Some("none"), Some("ip")).is_err());
+        assert!(resolve_boot_intent_with(&cfg, Some("off"), None).is_err());
+    }
+
     #[test]
     fn provision_seal_decision_covers_proof_and_recovery_contract() {
         let nat = BootContract {

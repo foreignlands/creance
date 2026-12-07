@@ -49,10 +49,10 @@ fn stop_core() {
 
 #[tauri::command]
 fn creance_up() -> i32 {
-    let profile = profile();
-    let instance =
-        creance_vm::vm::instance_name(&profile, &creance_vm::vm::environment_dir(&profile));
-    creance_vm::vm::up(&profile, &instance)
+    // Keep the desktop shell on the exact CLI orchestration path: lifecycle
+    // locking, egress proof, seal/reboot and gate startup are not optional
+    // backend details.
+    creance::cmds::cmd_up()
 }
 
 #[tauri::command]

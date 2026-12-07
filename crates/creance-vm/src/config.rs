@@ -37,6 +37,21 @@ pub struct Config {
     pub browser_language: String,
     #[serde(default)]
     pub exit_policy: ExitPolicy,
+    /// Requested upstream network shape for NEW boots. `none` is the sealed
+    /// no-NIC experiment; the live boot contract remains authoritative while
+    /// a VM is running.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::runtime::RuntimeNetworkMode::is_default"
+    )]
+    pub runtime_network: crate::runtime::RuntimeNetworkMode,
+    /// Requested ssh control transport for NEW boots. `vsock` is required
+    /// for a sealed no-NIC boot.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::control::ControlTransport::is_default"
+    )]
+    pub control_transport: crate::control::ControlTransport,
     /// 手机审批通道（Telegram Bot）：敏感操作要求手机回执。空=未启用。
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub approval_bot_token: String,
@@ -129,6 +144,11 @@ impl Config {
             return Err("invalid browser language tag".to_owned());
         }
         validate_approval(&self.approval_bot_token, &self.approval_chat_id)?;
+        if self.runtime_network == crate::runtime::RuntimeNetworkMode::None
+            && self.control_transport != crate::control::ControlTransport::Vsock
+        {
+            return Err("runtime_network=none 要求 control_transport=vsock；否则无网卡启动后 ssh 控制面不存在".to_owned());
+        }
         self.exit_policy.validate()
     }
 
@@ -408,6 +428,29 @@ mod tests {
             load(path.to_str().unwrap()).unwrap().fingerprint()
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn runtime_mode_defaults_stay_canonical_and_nondefault_modes_lock_running_records() {
+        let cfg = default_config();
+        let json = serde_json::to_value(&cfg).unwrap();
+        assert!(json.get("runtime_network").is_none());
+        assert!(json.get("control_transport").is_none());
+        assert_eq!(cfg.runtime_network, crate::runtime::RuntimeNetworkMode::Nat);
+        assert_eq!(cfg.control_transport, crate::control::ControlTransport::Ip);
+
+        let mut sealed = cfg.clone();
+        sealed.runtime_network = crate::runtime::RuntimeNetworkMode::None;
+        sealed.control_transport = crate::control::ControlTransport::Vsock;
+        assert!(sealed.validate().is_ok());
+        assert_ne!(cfg.fingerprint(), sealed.fingerprint());
+        let json = serde_json::to_value(&sealed).unwrap();
+        assert_eq!(json["runtime_network"], "none");
+        assert_eq!(json["control_transport"], "vsock");
+
+        let mut impossible = cfg.clone();
+        impossible.runtime_network = crate::runtime::RuntimeNetworkMode::None;
+        assert!(impossible.validate().is_err());
     }
 
     #[test]

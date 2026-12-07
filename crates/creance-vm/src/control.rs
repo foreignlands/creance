@@ -4,17 +4,24 @@
 //! is deliberately small and replaceable: IP host forwarding today, AF_VSOCK
 //! stdio when explicitly enabled for a provisioned QEMU instance.
 
-/// Environment switch for the experimental transport. `vsock` is opt-in;
-/// omitting the variable preserves the production IP host-forwarding path.
+/// Explicit debug override for the control transport. The persistent
+/// `control_transport` config field is the product surface; this variable only
+/// forces a temporary NEW-boot shape for diagnosis/experiments.
 pub const CONTROL_TRANSPORT_ENV: &str = "CREANCE_CONTROL_TRANSPORT";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum ControlTransport {
+    #[default]
     Ip,
     Vsock,
 }
 
 impl ControlTransport {
+    pub fn is_default(&self) -> bool {
+        *self == Self::Ip
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Ip => "ip",

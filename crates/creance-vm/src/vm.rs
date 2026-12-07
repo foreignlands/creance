@@ -658,15 +658,26 @@ pub fn ssh_target(profile: &str, instance: &str) -> Result<SshTarget, String> {
     }
 }
 
-/// Starts the environment VM.
-pub fn up(profile: &str, instance: &str) -> i32 {
+/// Starts the environment VM. The intent describes NEW boots only; a live
+/// boot contract remains authoritative for consumers of the running VM.
+pub fn up(profile: &str, instance: &str, intent: &crate::runtime::BootRuntimeIntent) -> i32 {
     #[cfg(target_os = "macos")]
     {
+        if intent.network != crate::runtime::RuntimeNetworkMode::Nat
+            || intent.control != crate::control::ControlTransport::Ip
+        {
+            eprintln!(
+                "当前 macOS/Lima 后端不支持 runtime_network={} control_transport={}；拒绝静默降级为 NAT+IP",
+                intent.network.as_str(),
+                intent.control.as_str()
+            );
+            return 1;
+        }
         run_attached(profile, &["start", instance])
     }
     #[cfg(not(target_os = "macos"))]
     {
-        crate::qemu::up(profile, instance)
+        crate::qemu::up(profile, instance, intent)
     }
 }
 

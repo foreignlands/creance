@@ -272,7 +272,7 @@ fn instance_up_lock(dir: &str) -> Result<UpLock, String> {
 /// on its way out and left the real qemu an orphan no `stop` could find.
 /// The flock makes the liveness check atomic with the spawn decision and
 /// serializes racing `up`s; a failure only stops the qemu THIS call booted.
-pub fn up(profile: &str, instance: &str) -> i32 {
+pub fn up(profile: &str, instance: &str, intent: &crate::runtime::BootRuntimeIntent) -> i32 {
     let mut inst = match load_instance(profile, instance) {
         Ok(i) => i,
         Err(e) => {
@@ -315,7 +315,7 @@ pub fn up(profile: &str, instance: &str) -> i32 {
                 }
             }
         }
-        if let Err(e) = runner::start(&inst, &dir, &vm::state_dir(profile)) {
+        if let Err(e) = runner::start(&inst, &dir, &vm::state_dir(profile), intent) {
             eprintln!("{e}");
             return 1;
         }

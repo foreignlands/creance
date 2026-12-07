@@ -54,6 +54,7 @@ fn main() {
         Commands::ProxyRefresh => cmd_proxy_refresh(),
         Commands::ProxySelect { node } => cmd_proxy_select(node),
         Commands::Setup { memory, cpus } => cmd_setup(memory, cpus),
+        Commands::RuntimeMode { mode } => cmd_runtime_mode(mode.as_deref()),
         Commands::List => creance_vm::vm::list(&profile()),
         Commands::Stop { keep_proxy } => cmd_stop(keep_proxy),
         Commands::Up => cmd_up(),
@@ -158,6 +159,13 @@ enum Commands {
     ProxyRefresh,
     /// Apply a node as the exit and record it in config.json.
     ProxySelect { node: String },
+    /// Show or persist the runtime network mode for NEW boots.
+    /// `none` means the experimental sealed no-NIC shape and automatically
+    /// pairs it with the required vsock control transport.
+    RuntimeMode {
+        /// `nat` restores NAT+IP; `none` selects sealed no-NIC+vsock.
+        mode: Option<String>,
+    },
     /// Create the environment VM (Lima) for this profile.
     Setup {
         #[arg(long, default_value_t = 8)]

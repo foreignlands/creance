@@ -392,6 +392,110 @@ fn sync_guest_gate(profile: &str, instance: &str, instance_dir: &str) {
     }
 }
 
+/// Show or persist the runtime network mode for NEW boots. The persistent
+/// profile configuration is the product surface; env vars remain explicit
+/// debug overrides and are shown as such instead of silently replacing the
+/// stored intent.
+pub fn cmd_runtime_mode(mode: Option<&str>) -> i32 {
+    let path = config::config_path();
+    let mut cfg = match config::load(&path) {
+        Ok(c) => c,
+        Err(e) => return fail(e),
+    };
+    let profile = profile();
+    let instance = instance();
+
+    if let Some(mode) = mode {
+        let _lifecycle = match crate::lifecycle::acquire(&profile, "runtime-mode") {
+            Ok(g) => g,
+            Err(e) => return fail(e),
+        };
+        let (network, control) = match mode {
+            "nat" => (
+                creance_vm::runtime::RuntimeNetworkMode::Nat,
+                creance_vm::control::ControlTransport::Ip,
+            ),
+            "none" => (
+                creance_vm::runtime::RuntimeNetworkMode::None,
+                creance_vm::control::ControlTransport::Vsock,
+            ),
+            other => {
+                return fail(format!(
+                    "runtime-mode 只支持 nat/none，当前为 {other}；none 会自动配对 vsock 控制面"
+                ));
+            }
+        };
+        #[cfg(target_os = "macos")]
+        if network != creance_vm::runtime::RuntimeNetworkMode::Nat {
+            return fail(
+                "当前 macOS/Lima 后端不支持 sealed no-NIC；拒绝写入一个会被静默降级的配置"
+                    .to_owned(),
+            );
+        }
+        if creance_vm::vm::instance_running(&profile, &instance) {
+            return fail(format!(
+                "实例 {instance} 仍在运行；runtime mode 只影响 NEW boot，请先 `creance stop`"
+            ));
+        }
+        cfg.runtime_network = network;
+        cfg.control_transport = control;
+        if let Err(e) = config::write_private_config(&path, &cfg) {
+            return fail(e);
+        }
+        println!(
+            "runtime mode 已持久化：network={} control={}（仅影响下一次启动）",
+            network.as_str(),
+            control.as_str()
+        );
+    }
+
+    println!(
+        "persistent runtime_network={} control_transport={}",
+        cfg.runtime_network.as_str(),
+        cfg.control_transport.as_str()
+    );
+    match creance_vm::runtime::resolve_boot_intent(&cfg) {
+        Ok(intent) => {
+            let env_note = match (intent.network_from_env, intent.control_from_env) {
+                (false, false) => "none".to_owned(),
+                (true, true) => "network+control".to_owned(),
+                (true, false) => "network".to_owned(),
+                (false, true) => "control".to_owned(),
+            };
+            println!(
+                "next boot network={} control={} env_overrides={}",
+                intent.network.as_str(),
+                intent.control.as_str(),
+                env_note
+            );
+        }
+        Err(e) => println!("next boot invalid: {e}"),
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    if Path::new(&creance_vm::vm::instance_marker(&profile, &instance)).exists() {
+        match creance_vm::qemu::runtime_instance_facts(&profile, &instance) {
+            Ok(facts) => {
+                if let Some(boot) = facts.live_boot_contract {
+                    println!(
+                        "live boot contract network={} control={} pid={}",
+                        boot.network_mode, boot.control_transport, boot.pid
+                    );
+                } else if let Some(boot) = facts.recorded_boot_contract {
+                    println!(
+                        "recorded boot contract network={} control={} pid={} (not live)",
+                        boot.network_mode, boot.control_transport, boot.pid
+                    );
+                } else {
+                    println!("live boot contract: absent");
+                }
+            }
+            Err(e) => println!("live boot contract: unavailable ({e})"),
+        }
+    }
+    0
+}
+
 pub fn cmd_up() -> i32 {
     let path = config::config_path();
     let cfg = match config::load(&path) {
@@ -401,6 +505,10 @@ pub fn cmd_up() -> i32 {
     let profile = profile();
     let _lifecycle = match crate::lifecycle::acquire(&profile, "up") {
         Ok(g) => g,
+        Err(e) => return fail(e),
+    };
+    let boot_intent = match creance_vm::runtime::resolve_boot_intent(&cfg) {
+        Ok(intent) => intent,
         Err(e) => return fail(e),
     };
     if let Err(e) = running::check_running(&creance_vm::vm::instances_root(&profile), &cfg) {
@@ -435,7 +543,7 @@ pub fn cmd_up() -> i32 {
             "实例 {instance} 不存在（未 setup 或已被删除）；拒绝启动，请先 creance setup"
         ));
     }
-    let mut code = creance_vm::vm::up(&profile, &instance);
+    let mut code = creance_vm::vm::up(&profile, &instance, &boot_intent);
     if code == 0 {
         let instance_dir =
             creance_vm::paths::join(&creance_vm::vm::instances_root(&profile), &instance);
@@ -462,7 +570,11 @@ pub fn cmd_up() -> i32 {
         // we stop that temporary boot and reboot without the upstream NIC.
         // Backend/env interpretation and recovery from a live temporary NAT
         // contract stay behind the creance-vm boundary.
-        if creance_vm::runtime::provision_seal_reboot_needed(&instance_dir, wrote) {
+        if creance_vm::runtime::provision_seal_reboot_needed(
+            &instance_dir,
+            wrote,
+            boot_intent.network,
+        ) {
             println!("正在 seal：停止临时 provisioning NAT，并以无运行时网卡形态重启");
             let stop_code = creance_vm::vm::stop_vm(&profile, &instance);
             if stop_code != 0 {
@@ -470,7 +582,7 @@ pub fn cmd_up() -> i32 {
                     "首次供给已完成，但临时 NAT boot 无法停止；未进入 seal reboot".to_owned(),
                 );
             }
-            code = creance_vm::vm::up(&profile, &instance);
+            code = creance_vm::vm::up(&profile, &instance, &boot_intent);
             if code != 0 {
                 return code;
             }

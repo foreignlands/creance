@@ -122,7 +122,8 @@ pub fn diagnose(profile: &str, config_path: &str) -> Vec<Check> {
     }
 
     // Configuration and proxy state.
-    match config::load(config_path) {
+    let loaded_config = config::load(config_path);
+    match &loaded_config {
         Ok(cfg) => {
             out.push(Check {
                 status: Status::Ok,
@@ -173,7 +174,7 @@ pub fn diagnose(profile: &str, config_path: &str) -> Vec<Check> {
         Err(e) => out.push(Check {
             status: Status::Fail,
             name: "config",
-            detail: e,
+            detail: e.clone(),
         }),
     }
 
@@ -234,32 +235,40 @@ pub fn diagnose(profile: &str, config_path: &str) -> Vec<Check> {
 
     #[cfg(not(target_os = "macos"))]
     {
-        let requested_network = creance_vm::runtime::requested_boot_network_mode();
-        let requested_control = creance_vm::control::requested_control_transport();
-        let request_bad = requested_network.is_err() || requested_control.is_err();
-        let network_text = match &requested_network {
-            Ok(mode) => mode.as_str().to_owned(),
-            Err(e) => format!("invalid ({e})"),
+        let requested_intent = match &loaded_config {
+            Ok(cfg) => creance_vm::runtime::resolve_boot_intent(cfg),
+            Err(e) => Err(e.clone()),
         };
-        let control_text = match &requested_control {
-            Ok(mode) => mode.as_str().to_owned(),
-            Err(e) => format!("invalid ({e})"),
+        let request_bad = requested_intent.is_err();
+        let (network_text, control_text, env_note) = match &requested_intent {
+            Ok(intent) => (
+                intent.network.as_str().to_owned(),
+                intent.control.as_str().to_owned(),
+                match (intent.network_from_env, intent.control_from_env) {
+                    (false, false) => "none".to_owned(),
+                    (true, true) => "network+control".to_owned(),
+                    (true, false) => "network".to_owned(),
+                    (false, true) => "control".to_owned(),
+                },
+            ),
+            Err(e) => (
+                "invalid".to_owned(),
+                "invalid".to_owned(),
+                format!("unknown ({e})"),
+            ),
         };
         out.push(Check {
             status: if request_bad { Status::Warn } else { Status::Ok },
             name: "runtime request",
             detail: format!(
-                "next boot network={network_text} control={control_text}; live boot contract remains authoritative while the VM is running"
+                "next boot network={network_text} control={control_text} env_overrides={env_note}; live boot contract remains authoritative while the VM is running"
             ),
         });
 
-        let mut sealed_relevant = matches!(
-            requested_network,
-            Ok(creance_vm::runtime::RuntimeNetworkMode::None)
-        ) || matches!(
-            requested_control,
-            Ok(creance_vm::control::ControlTransport::Vsock)
-        );
+        let mut sealed_relevant = requested_intent.as_ref().is_ok_and(|intent| {
+            intent.network == creance_vm::runtime::RuntimeNetworkMode::None
+                || intent.control == creance_vm::control::ControlTransport::Vsock
+        });
         if instance_exists {
             match creance_vm::qemu::runtime_instance_facts(profile, &instance) {
                 Ok(facts) => {
@@ -328,7 +337,7 @@ pub fn diagnose(profile: &str, config_path: &str) -> Vec<Check> {
             out.push(Check {
                 status: Status::Ok,
                 name: "runtime recovery",
-                detail: "sealed/no-NIC 控制面不可用时的显式诊断回退：同一 profile 先 `creance stop`，再以 `CREANCE_QEMU_RUNTIME_NETWORK=nat CREANCE_CONTROL_TRANSPORT=ip creance up` 启动；产品不会静默自动回退".to_owned(),
+                detail: "sealed/no-NIC 控制面不可用时的显式恢复：同一 profile 先 `creance stop`，再 `creance runtime-mode nat` 并 `creance up`；之后如仍要实验 seal，需显式 `creance runtime-mode none`。产品不会静默自动回退".to_owned(),
             });
         }
     }
