@@ -83,4 +83,8 @@ Linux QEMU provision/runtime 双阶段实验已完成云端全生命周期验证
 
 ### 2026-12-07 vz-native supervisor 预备
 
+### 2026-12-07 boot contract 预备完成
+
+QEMU 现在把每次 boot 的 network/control/pid/start-token 原子记录为 `boot-contract.json`；`/api/status.runtime` 只在 pid/start-token 匹配且 qemu 存活时暴露 active contract，legacy 工作台显示当前/默认形态。无 NIC boot 后续 ssh 控制面从 contract 继承，显式 `ip` 会 fail-fast。这是 N4 默认切换前的必要状态建模，不等于默认切换。
+
 生产化任务书已写入 `docs/BRIEF-2026-12-07-vznative-supervisor.md`：核心是 per-environment supervisor 持有 VZ VM/vsock/serial/network attachment，网络沿用 provision NAT + runtime no-NIC，初期 wire 复用 ssh -R over ssh-over-vsock。云端低风险预备已把 `RuntimeNetworkMode` 固化为共享 boot contract；后续必须 Mac 实机按 G0-G10 验收矩阵推进。
