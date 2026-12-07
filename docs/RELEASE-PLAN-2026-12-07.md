@@ -57,4 +57,4 @@
 
 ## 本轮已预备的骨架
 
-`.github/workflows/release.yml` 已加入：手动输入版本或推 `v*` tag 后，分别构建 Ubuntu x86_64 CLI tarball 与 macOS arm64 CLI tarball + 未签名 `.app.zip`，生成 sha256 并创建 draft release。它尚未经过真实 tag/GitHub Actions 验证；Linux tarball 的本地打包与解包后 `creance version/doctor` 冒烟已通过（核心路径解析正确）。首次使用前仍应在 draft release 上核对包内容。签名/公证仍明确缺席。
+`.github/workflows/release.yml` 已加入：手动输入版本或推 `v*` tag 后，分别构建 Ubuntu x86_64 CLI tarball 与 macOS arm64 CLI tarball + 未签名 `.app.zip`，生成 sha256 并创建 draft release。2026-12-07 静态收紧后，workflow 会在构建前拒绝与 workspace/app Cargo 版本不一致或形状非法的 tag，并在双平台重新验证 committed UI artifacts 新鲜度；`actionlint` 本地校验通过。它尚未经过真实 tag/GitHub Actions 验证；Linux tarball 的本地打包与解包后 `creance version/doctor` 冒烟已通过（核心路径解析正确）。首次使用前仍应在 draft release 上核对包内容。签名/公证仍明确缺席。

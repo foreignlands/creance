@@ -26,6 +26,10 @@
   无 networkd link 的 runtime boot 仍能经 TUN fake-ip 完成 DNS 自举。云端 scratch
   已完成 provision NAT → runtime no-NIC → 托管核心正路径 → fail-closed → 恢复 NAT
   全生命周期验证。
+- **release workflow 静态收紧**：`scripts/check-release-version.sh` 现在拒绝与
+  workspace/app Cargo 版本不一致或形状非法的 tag；macOS/Linux release job 在构建前重新
+  验证 committed UI artifacts 新鲜度，draft-release 创建前再次校验版本。`actionlint`
+  对 release/ci workflow 校验通过；尚未真实 tag 发版。
 - **桌面壳锁定构建纳入 CI**：刷新 `app/Cargo.lock` 以补上 workspace crate 新增的
   `fs4`/`ts-rs` 依赖，并让 `scripts/ci.sh` 显式执行 `(cd app && cargo check --locked)`；
   否则 app 锁文件失配只会在开发者本机构建桌面壳时暴露。

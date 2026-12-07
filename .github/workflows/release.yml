@@ -21,6 +21,11 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
       - name: Resolve version
         id: version
         run: |
@@ -29,6 +34,14 @@ jobs:
           else
             echo "value=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
           fi
+      - name: Verify release tag matches Cargo versions
+        run: sh scripts/check-release-version.sh "${{ steps.version.outputs.value }}"
+      - name: Verify committed UI artifacts are fresh
+        run: |
+          cd ui
+          npm ci
+          cd ..
+          sh scripts/check-ui-dist.sh
       - name: Fetch pinned proxy core
         run: sh scripts/fetch-proxy-core.sh
       - name: Build CLI
@@ -69,6 +82,14 @@ jobs:
           else
             echo "value=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
           fi
+      - name: Verify release tag matches Cargo versions
+        run: sh scripts/check-release-version.sh "${{ steps.version.outputs.value }}"
+      - name: Verify committed UI artifacts are fresh
+        run: |
+          cd ui
+          npm ci
+          cd ..
+          sh scripts/check-ui-dist.sh
       - name: Fetch pinned proxy core
         run: sh scripts/fetch-proxy-core.sh
       - name: Build CLI
@@ -113,6 +134,7 @@ jobs:
           pattern: '*'
           path: release-assets
           merge-multiple: true
+      - uses: actions/checkout@v4
       - name: Create draft release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -123,6 +145,7 @@ jobs:
           else
             version="${GITHUB_REF_NAME}"
           fi
+          sh scripts/check-release-version.sh "$version"
           ls -lh release-assets
           gh release create "$version" \
             --draft \
