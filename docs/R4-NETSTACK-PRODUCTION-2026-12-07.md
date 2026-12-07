@@ -257,4 +257,4 @@ N2 实证同时暴露一个产品事实：`gate-open` 成功只代表授权窗�
 4. wire-ready 是健康/展示状态，不是新授权维度；它不得放宽 gate-open 授权，也不得让 UI 把 `syncing` 说成“已可联网”。
 5. SSH-over-vsock control + ssh -R wire 的 N2 主线与传统 IP control + ssh -R wire 共用同一状态语义；区别只在 transport evidence，不得分叉产品含义。
 
-实施状态：gate daemon 已同步计算 `off/syncing/ready/degraded/unknown`，`/api/status.gate.wire` 经生成类型暴露，legacy 工作台只展示事实文案。当前 ssh -R 的 ready 证据是材料匹配 + owned tunnel pid/start-token；vsock wire 因生产路径仍禁用，bridge 活跃证据仍是未来强化项。该状态只用于健康展示，不参与授权放宽。
+实施状态：gate daemon 已同步计算 `off/syncing/ready/degraded/unknown`，`/api/status.gate.wire` 经生成类型暴露，legacy 工作台只展示事实文案。当前 ssh -R 的 ready 证据是材料匹配 + owned tunnel pid/start-token；vsock wire 因生产路径仍禁用，bridge 活跃证据仍是未来强化项。该状态只用于健康展示，不参与授权放宽。2026-12-07 云端真实 QEMU 补验：初始 closed/off；raw check/grant 后立即 open/syncing；约 10 秒材料推送节流后 `.wire-synced` 落地、owned ssh -R pid 存在，状态转 open/ready；`gate-close` 后 tunnel pid/process 消失并回到 closed/off。该补验使用隔离 scratch profile、fake 节点与 dummy loopback core，只验证 wire 状态/transport 证据链，不宣称真实出口可用。
