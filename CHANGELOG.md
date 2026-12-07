@@ -41,6 +41,16 @@
 - **运行中二进制被替换不再永久破坏 helper re-exec**：Linux 下 cargo/包管理器替换当前二进制后，
   `current_exe` 会带 ` (deleted)` 后缀；control-stdio、gate daemon 与 proxy helper 的 re-exec 路径统一
   归一化到 canonical path，避免升级/重建窗口后 vsock 控制面永久卡在不存在路径。
+- **seal/reboot 判定收回 VmRuntime 边界**：命令编排层不再直接读取 QEMU 实验环境变量
+  或解释临时 NAT boot contract；`creance-vm` 统一提供 provision-seal 判定。gate daemon 中
+  已休眠的 vsock 数据面也不再无谓读取 QEMU 硬件记录，backend 耦合面继续收窄，行为不变。
+- **serve token 不再误触逃逸探针**：精确、私有、单 token 的 `serve-token-<port>`
+  工件被视为产品已发行状态；staleness 只是清理问题，不是 containment escape。形似文件若夹带额外
+  48-hex 材料仍 fail-closed，权限错误也不会进入白名单。
+- **runtime 恢复/迁移进入真实 doctor 输出**：`creance doctor` 现在显示下一次 boot 的
+  network/control request、当前实例 provision generation/vsock CID/live boot contract；
+  只有 sealed/no-NIC 相关时才追加显式诊断回退命令，并明确产品不会静默自动回退。顺带移除
+  从未被 CLI 调用的 backend `doctor` 死路径，诊断继续统一走结构化 `diagnose`。
 - **VM boot contract 进入运行时状态与 ssh 控制面**：QEMU spawn 现在把
   backend/network/control/pid/start-token 原子记录为 `boot-contract.json`；`/api/status.runtime`
   增加 `boot_network_mode`、`boot_control_transport`、`boot_network_ownership`，legacy 工作台

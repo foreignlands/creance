@@ -198,7 +198,7 @@ scratch QEMU 全生命周期实测（2026-12-07，真实重建磁盘，不再手
 - DNS 自举：无 networkd link 时原 per-link drop-in 不存在，systemd-resolved 会报 “No appropriate name servers or networks”。provision 现在写入全局 `resolved.conf.d`（`DNS=1.1.1.1`、`Domains=~.`）；无 NIC boot 中 resolved 仍有全局路由域，查询再被 TUN fake-ip/dns-hijack 捕获。
 - 托管核心正路径：托管核心（direct-egress 节点）+ `gate-open` 后，guest wire listener 存在、`creance-egress` active、`resolvectl query example.com` 返回 `198.18.0.5` fake-ip，`curl https://example.com` 返回 200，出口 IP 可观测。因 runtime 无 NIC，这个 200 不可能是 guest 直连。
 - fail-closed 精确形态：`gate-close` 后 guest wire listener 消失，`curl https://example.com` 与 numeric `https://1.1.1.1/` 都返回 `000`，OpenSSL 侧为 `SSL_ERROR_SYSCALL`；wire 材料文件与 egress 服务仍可存在，但实际 loopback wire 已断开。
-- escape-test：guest 网络探针在 no-NIC + open 状态全部给出预期结果（`net-direct-egress PASS`、`net-dns-external PASS`、`net-ipv6 PASS`、`proxy-path PASS`；ICMP 按 TUN 语义诚实 SKIP）。本轮 scratch 的总退出码仍被无关的陈旧 `serve-token-*` host hygiene 项打红，不能误读为 no-NIC 网络失败。
+- escape-test：guest 网络探针在 no-NIC + open 状态全部给出预期结果（`net-direct-egress PASS`、`net-dns-external PASS`、`net-ipv6 PASS`、`proxy-path PASS`；ICMP 按 TUN 语义诚实 SKIP）。本轮 scratch 的总退出码当时仍被无关的陈旧 `serve-token-*` host hygiene 项打红；2026-12-07 后续已修正语义：精确、私有、单 token 的 serve-token 工件属于已发行状态。修正后在同一 no-NIC + open 环境、且 profile 内存在 serve-token 工件时，`escape-test` 实际退出码为 0。
 - wire 材料下发仍是 gate daemon 的异步同步：`gate-open` 返回后可能需要十秒级才看到 `.creance-wire`/listener/egress active。这不是 no-NIC 新引入的问题，但后续产品状态机应把“闸开”和“wire ready”分开建模。
 
 云端嵌套环境的 guest-initiated AF_VSOCK 数据面曾证明可能内核层 reset；本轮实证的是 host-initiated ssh-over-vsock 控制面以及骑其上的 ssh -R wire。它足以支撑 no-NIC 实验主线，但不能外推为所有 AF_VSOCK 数据面形态在所有宿主内核可用。
@@ -246,9 +246,9 @@ macOS 必须验证：
 默认切换前仍缺：
 
 1. ~~**provision seal/reboot 编排**~~（2026-12-07 已实现并云端实机验证）：显式请求 sealed runtime 时，首次 `up` 先用临时 NAT+IP 完成 provisioning；egress 行为证据和 marker 落地后，同一 `up` 编排自动停止临时 boot、以无运行时网卡 + ssh-over-vsock 重启，并在最终拓扑重新跑行为防线验证。gate daemon/wire/readiness marker 只在最终 boot 上建立。实测 fresh profile：单次 `up` 206 秒完成 provisioning→seal→reboot→最终验证；`provisioned`/`generation=2` 后 final contract 为 `none+vsock`，QEMU 参数含 `-nic none` 且无 hostfwd，guest links 仅 `lo`，sshwire active，iptables stamp armed，wire ssh -R 经 vsock ProxyCommand 建立。crash/顺序恢复路径也实测：已 provisioned 的 NAT runtime 上再次以 sealed env 执行 `up` 会自动停止临时形态并 reboot 为 `none+vsock`。过程中补修两个真实运输层问题：provisioning 末尾 networkd restart 可把 in-flight ssh 黑洞数分钟（统一 ServerAlive keepalive）；同进程 stop 需 zombie-aware liveness。仍缺的是默认化产品决策，不再是编排本身。
-2. **长时稳定性证据**：ssh-over-vsock control + 骑其上的 ssh -R wire 已证明可用；2026-12-07 补测 20MiB guest→host 传输 0.37s 完成（约 54MiB/s，单点吞吐而非性能承诺），但还缺多小时 idle、并发长时间会话和 wire 大流量/背压测试。
+2. **长时稳定性证据**：ssh-over-vsock control + 骑其上的 ssh -R wire 已证明可用；2026-12-07 补测 20MiB guest→host 传输 0.37s 完成（约 54MiB/s，单点吞吐而非性能承诺）。同一 sealed no-NIC QEMU 环境又完成 20 分钟 wire soak：20/20 次分钟级 HTTPS 小请求成功，同一 ssh -R pid 从头存活到尾（RSS 约 8.1→11.9MiB，无重启）；三轮 4 路并行 ×10MiB 大流量均全部完成，另做一轮每路限速 256KiB/s 的 4 路并发 ×10MiB sustained/backpressure 测试，40 秒后 4/4 成功且 wire 仍存活。仍缺多小时 idle/会话证据，不能把 20 分钟结果外推为默认化门禁。
 3. **桌面/终端全通道回归**：2026-12-07 已在 no-NIC boot 实机补验：terminal WebSocket 输入/输出闭环返回 `term-vsock-ok`；`/api/desktop/open` 成功后 desktop WebSocket 首帧为 `RFB 003.008\n`，证明 browser→serve WS→ssh -W→guest Xvnc 字节链经 boot-contract vsock 控制面工作。仍缺长时交互回归。
-4. **恢复/诊断产品化**：默认失败后用户不能依赖“记得设置两个隐藏 env”。需要显式诊断模式/命令与文档化恢复路径；自动回退 NAT 不能静默发生，否则会削弱拓扑保证。
+4. **恢复/诊断产品化**：2026-12-07 已补第一层——`creance doctor` 显示下一次 boot 的 network/control request、实例 provision generation/vsock CID/live boot contract，并在 sealed/no-NIC 相关时给出显式 NAT+IP 诊断回退命令；自动回退仍不会静默发生。仍缺更产品化的向导/按钮式恢复面，以及把实验 env 变成一等配置语义。
 5. **macOS 等价路线**：vz-native supervisor skeleton 因 Mac 关机未开始。Linux 可先领先，但如果默认语义分裂，状态机、文档和 support 成本都要按平台明说。
 6. **老环境迁移**：generation<2 磁盘没有 boot-time sshwire；默认化必须把“重建/迁移”作为明确向导步骤，而不是启动失败。
 
