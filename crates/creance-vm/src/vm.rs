@@ -263,6 +263,26 @@ pub fn strip_env(cmd: &mut std::process::Command) {
     }
 }
 
+/// Current executable path suitable for re-spawning helper commands. On
+/// Linux, replacing the binary while it is running makes `/proc/self/exe`
+/// read as `<path> (deleted)`; using that literal in a ProxyCommand makes
+/// every later control connection fail even after the replacement binary is
+/// in place. Helper command lines are small and stable across patch builds,
+/// so the replacement at the canonical path is the correct re-exec target.
+fn normalize_current_exe_path(exe: String) -> String {
+    exe.strip_suffix(" (deleted)")
+        .map(str::to_owned)
+        .unwrap_or(exe)
+}
+
+pub fn current_exe_path() -> Result<String, String> {
+    let exe = std::env::current_exe()
+        .map_err(|e| format!("cannot resolve current exe: {e}"))?
+        .to_string_lossy()
+        .into_owned();
+    Ok(normalize_current_exe_path(exe))
+}
+
 // ---------------------------------------------------------------------------
 // macOS: the Lima backend (drives `limactl`)
 // ---------------------------------------------------------------------------
@@ -498,7 +518,15 @@ pub fn apply_ssh_options(
         .arg("-o")
         .arg("ControlPath=none")
         .arg("-o")
-        .arg("ConnectTimeout=10");
+        .arg("ConnectTimeout=10")
+        .arg("-o")
+        .arg("ServerAliveInterval=5")
+        .arg("-o")
+        .arg("ServerAliveCountMax=3");
+    // Provisioning restarts systemd-networkd under an in-flight ssh poll;
+    // without server keepalives that blackholed TCP session can sit silent
+    // for minutes even though the guest is healthy again. Fifteen seconds is
+    // long enough for a busy boot, short enough for the cloud-init retry loop.
     // Deliberately NO StrictHostKeyChecking here: OpenSSH honors the FIRST
     // -o for a name, so a caller's later override would be silently dead.
     // The first-ever connect (runner::wait_ssh) passes accept-new to pin
@@ -532,10 +560,7 @@ pub fn apply_ssh_options(
                     crate::control::CONTROL_TRANSPORT_ENV
                 ));
             }
-            let exe = std::env::current_exe()
-                .map_err(|e| format!("cannot resolve current exe for vsock ProxyCommand: {e}"))?
-                .to_string_lossy()
-                .into_owned();
+            let exe = current_exe_path()?;
             cmd.arg("-o").arg(vsock_proxy_command(&exe, target));
         }
     }
@@ -546,12 +571,15 @@ fn effective_control_transport(
     requested: Option<&str>,
     target: &SshTarget,
 ) -> Result<crate::control::ControlTransport, String> {
-    if requested.map(str::trim).is_some_and(|v| !v.is_empty()) {
-        return crate::control::parse_control_transport(requested);
+    // A live boot contract is authoritative. The env var selects the shape
+    // of a NEW boot; once qemu is running, later ssh consumers must follow
+    // the contract instead of inheriting the boot-time intent. This matters
+    // for seal/reboot: the final intent may be vsock while the temporary
+    // provisioning boot is deliberately IP+NAT.
+    if let Some(boot) = target.boot_control_transport {
+        return Ok(boot);
     }
-    Ok(target
-        .boot_control_transport
-        .unwrap_or(crate::control::ControlTransport::Ip))
+    crate::control::parse_control_transport(requested)
 }
 
 fn vsock_proxy_command(exe: &str, target: &SshTarget) -> String {
@@ -948,7 +976,50 @@ mod tests {
     }
 
     #[test]
-    fn boot_contract_transport_is_used_only_when_env_is_absent() {
+    fn current_exe_path_strips_linux_deleted_suffix() {
+        assert_eq!(
+            normalize_current_exe_path("/tmp/creance (deleted)".to_owned()),
+            "/tmp/creance"
+        );
+        assert_eq!(
+            normalize_current_exe_path("/tmp/creance".to_owned()),
+            "/tmp/creance"
+        );
+    }
+
+    #[test]
+    fn ssh_options_include_blackhole_keepalives() {
+        let target = SshTarget {
+            port: 22,
+            user: "dev".to_owned(),
+            key: "key".to_owned(),
+            known_hosts: "kh".to_owned(),
+            host_key_alias: "alias".to_owned(),
+            vsock_cid: 12345,
+            vsock_control_ready: true,
+            boot_network_mode: None,
+            boot_control_transport: None,
+        };
+        let mut cmd = std::process::Command::new("ssh");
+        apply_ssh_options(&mut cmd, &target).unwrap();
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        for needle in [
+            "ConnectTimeout=10",
+            "ServerAliveInterval=5",
+            "ServerAliveCountMax=3",
+        ] {
+            assert!(
+                args.windows(2).any(|w| w[0] == "-o" && w[1] == needle),
+                "missing -o {needle}: {args:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn live_boot_contract_transport_wins_over_process_env() {
         let mut target = SshTarget {
             port: 22,
             user: "dev".to_owned(),
@@ -966,7 +1037,7 @@ mod tests {
         );
         assert_eq!(
             effective_control_transport(Some("ip"), &target).unwrap(),
-            crate::control::ControlTransport::Ip
+            crate::control::ControlTransport::Vsock
         );
         target.boot_control_transport = None;
         assert_eq!(

@@ -26,12 +26,27 @@
   无 networkd link 的 runtime boot 仍能经 TUN fake-ip 完成 DNS 自举。云端 scratch
   已完成 provision NAT → runtime no-NIC → 托管核心正路径 → fail-closed → 恢复 NAT
   全生命周期验证。
+- **provision seal/reboot 编排（Linux QEMU 实验路径）**：请求
+  `CREANCE_QEMU_RUNTIME_NETWORK=none` 时，首次 boot 明确使用临时 NAT+IP 完成 provisioning；
+  egress 行为证据与 marker 落地后自动停止该临时 boot，再以无运行时网卡 + ssh-over-vsock 形态重启，
+  并在最终拓扑上重新跑行为防线验证。gate daemon、wire tunnel 与 readiness marker 只在最终 boot
+  上建立，不把 provisioning 窗口误报为可交付状态。若上次在 marker 后、reboot 前中断，或 sealed env 在
+  已运行的临时 NAT boot 上再次执行 `up`，也会按 live boot contract 恢复并完成 seal。默认 NAT 路径不变。
+- **ssh 控制面抗 provisioning 网络重启黑洞**：所有 cage ssh 消费端统一带
+  `ServerAliveInterval=5` / `ServerAliveCountMax=3`。cloud-init 末尾重启 systemd-networkd 时，
+  正在执行的控制连接不再静默挂住数分钟；失败会快速返回并让 cloud-init 轮询重试。
+- **QEMU 同进程 stop 使用 zombie 感知存活判定**：seal/reboot 首次让启动 qemu 的同一进程负责停止它；
+  qemu 退出但未 wait 时，`kill(pid,0)` 仍会成功。现在 stop 通过会回收 zombie 的 `entry_alive`
+  判定，避免 powerdown 等待空耗。
+- **运行中二进制被替换不再永久破坏 helper re-exec**：Linux 下 cargo/包管理器替换当前二进制后，
+  `current_exe` 会带 ` (deleted)` 后缀；control-stdio、gate daemon 与 proxy helper 的 re-exec 路径统一
+  归一化到 canonical path，避免升级/重建窗口后 vsock 控制面永久卡在不存在路径。
 - **VM boot contract 进入运行时状态与 ssh 控制面**：QEMU spawn 现在把
   backend/network/control/pid/start-token 原子记录为 `boot-contract.json`；`/api/status.runtime`
   增加 `boot_network_mode`、`boot_control_transport`、`boot_network_ownership`，legacy 工作台
   显示当前/默认运行时形态。无 NIC 实验启动后，后续 CLI/serve 不再要求每个进程重复设置
-  `CREANCE_CONTROL_TRANSPORT=vsock`：ssh 目标会从 live boot contract 继承控制传输；显式用
-  `ip` 连接无 NIC boot 会立即失败而不是挂起。contract 只在 pid/start-token 匹配且 qemu 存活时可信。
+  `CREANCE_CONTROL_TRANSPORT=vsock`：ssh 目标会从 live boot contract 继承控制传输。环境变量只选择
+  “新 boot”的形态；一旦 VM 已运行，live contract 是权威事实。contract 只在 pid/start-token 匹配且 qemu 存活时可信。
 - **gate/wire 首次材料同步去 10 秒延迟**：daemon 的 control/wire 材料推送计数器
   现在从“下一个 tick 到期”启动；首次 `check/grant` 后约 1 tick 即尝试推送，失败仍保持
   20 tick（约 10 秒）重试节流。真实 QEMU scratch 实测 open→ready 从约 10 秒降为约 1.3 秒；

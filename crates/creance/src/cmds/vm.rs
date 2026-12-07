@@ -435,16 +435,75 @@ pub fn cmd_up() -> i32 {
             "实例 {instance} 不存在（未 setup 或已被删除）；拒绝启动，请先 creance setup"
         ));
     }
-    let code = creance_vm::vm::up(&profile, &instance);
+    let mut code = creance_vm::vm::up(&profile, &instance);
     if code == 0 {
-        // 0.4: the gate owns the wire now — Closed gate = tunnel down. Raising
-        // the daemon raises the tunnel with it; only on daemon failure do we
-        // fall back to the unconditional tunnel so the VM stays usable.
+        let instance_dir =
+            creance_vm::paths::join(&creance_vm::vm::instances_root(&profile), &instance);
+        // F-059's universal guard: whatever the backend did on THIS boot,
+        // the guest must not reach the internet directly. Behavior, not
+        // artifacts — a missing boot replay (or a backend that stopped
+        // replaying) fails `up` loudly instead of shipping an open VM.
+        // F-099/F-100: probe, verdict, sealed token and marker are one
+        // creance-vm call; no forgeable intermediate exists here.
+        let verify = || creance_vm::gateprobe::verify_and_mark(&profile, &instance);
+        let wrote = match verify() {
+            Ok(wrote) => {
+                if wrote {
+                    println!("供给完成——首次 provisioning 防线验证通过");
+                }
+                wrote
+            }
+            Err(e) => return fail(e),
+        };
+
+        // Sealed runtime requests are two real boots by design: the first
+        // boot must use NAT+IP because provisioning itself installs the
+        // boot-time sshwire unit; only after the egress proof and marker can
+        // we stop that temporary boot and reboot without the upstream NIC.
+        #[cfg(target_os = "linux")]
+        let seal_requested = matches!(
+            creance_vm::qemu::runner::requested_runtime_network(),
+            Ok(creance_vm::runtime::RuntimeNetworkMode::None)
+        );
+        #[cfg(not(target_os = "linux"))]
+        let seal_requested = false;
+        // Recovery matters as much as the happy path: a crash after the
+        // marker but before the reboot must not strand the environment in
+        // the temporary NAT shape merely because the next verify call did
+        // not write the marker again.
+        #[cfg(target_os = "linux")]
+        let unsealed_boot =
+            creance_vm::runtime::live_boot_contract(&instance_dir).is_some_and(|contract| {
+                contract.network_mode == creance_vm::runtime::RuntimeNetworkMode::Nat.as_str()
+            });
+        #[cfg(not(target_os = "linux"))]
+        let unsealed_boot = false;
+        if seal_requested && (wrote || unsealed_boot) {
+            println!("正在 seal：停止临时 provisioning NAT，并以无运行时网卡形态重启");
+            let stop_code = creance_vm::vm::stop_vm(&profile, &instance);
+            if stop_code != 0 {
+                return fail(
+                    "首次供给已完成，但临时 NAT boot 无法停止；未进入 seal reboot".to_owned(),
+                );
+            }
+            code = creance_vm::vm::up(&profile, &instance);
+            if code != 0 {
+                return code;
+            }
+            // The sealed boot is a different network topology, so the first
+            // boot's egress proof is not enough. Re-run the behavioral guard;
+            // the marker already exists and this call is evidence, not arming.
+            if let Err(e) = verify() {
+                return fail(e);
+            }
+        }
+
+        // 0.4: the gate owns the wire now — Closed gate = tunnel down. Raise
+        // it only on the final boot shape: during seal/reboot the temporary
+        // provisioning boot must not leave a daemon/transport behind.
         let port = creance_proxy::load(&profile)
             .map(|s| s.port)
             .unwrap_or(creance_proxy::DEFAULT_PORT);
-        let instance_dir =
-            creance_vm::paths::join(&creance_vm::vm::instances_root(&profile), &instance);
         if let Err(e) = gate::spawn_daemon(&profile, &instance, &path, &instance_dir, port) {
             eprintln!("warning: gate daemon not raised: {e}");
             if let Err(e) = creance_vm::tunnel::ensure(&profile, &instance, port) {
@@ -452,39 +511,6 @@ pub fn cmd_up() -> i32 {
             }
         }
         let _ = running::record_running(&instance_dir, &cfg);
-        // F-059's universal guard: whatever the backend did on THIS boot,
-        // the guest must not reach the internet directly. Behavior, not
-        // artifacts — a missing boot replay (or a backend that stopped
-        // replaying) fails `up` loudly instead of shipping an open VM.
-        // TCP is the hard gate; ICMP is checked when ping exists (F-060
-        // scoped it to the NAT subnets, so external echoes must die).
-        //
-        // F-062: positive evidence only. The transport (guest login shell
-        // sourcing ~/.bashrc on Ubuntu's patched bash) is under guest
-        // control — empty or mangled output used to fall through `Ok(_)`
-        // as a green light. The PATH reset at the top defeats PATH
-        // shadowing of the probe's commands; absolute paths for the rest.
-        // (Not defeatable from here: stdout redirection in rc files and
-        // interpreter shadowing — the README's honest-boundaries section
-        // says so; the host-side gate evidence is the security control.)
-        // F-082: the probe runs as the unprivileged guest user — the
-        // fw-armed evidence is a root-owned stamp under /run (written
-        // by the egress-lock unit from the LIVE ruleset), not an
-        // iptables read the guest user cannot perform.
-        // F-099/F-100: the whole chain — probe, verdict, sealed token,
-        // marker — is ONE call into creance-vm. No `out` exists here to
-        // forge, no verdict result to neutralize, and the marker write
-        // requires a token only a passing verdict can mint.
-        match creance_vm::gateprobe::verify_and_mark(&profile, &instance) {
-            Ok(wrote) => {
-                if wrote {
-                    println!(
-                        "供给完成——下次 creance stop && creance up 起 slirp restrict=on 第二道防线生效"
-                    );
-                }
-            }
-            Err(e) => return fail(e),
-        }
         sync_guest_gate(&profile, &instance, &instance_dir);
         // First-run routing needs one durable fact: this environment has
         // completed the full up pipeline at least once. The marker is not a

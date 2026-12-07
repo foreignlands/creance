@@ -95,7 +95,7 @@ pub fn ensure_keypair(dir: &str) -> Result<String, String> {
     std::fs::read_to_string(&pub_key).map_err(|e| e.to_string())
 }
 
-const QEMU_RUNTIME_NETWORK_ENV: &str = "CREANCE_QEMU_RUNTIME_NETWORK";
+pub const QEMU_RUNTIME_NETWORK_ENV: &str = "CREANCE_QEMU_RUNTIME_NETWORK";
 
 fn parse_runtime_network(
     requested: Option<&str>,
@@ -109,11 +109,37 @@ fn parse_runtime_network(
     }
 }
 
+pub fn requested_runtime_network() -> Result<crate::runtime::RuntimeNetworkMode, String> {
+    parse_runtime_network(std::env::var(QEMU_RUNTIME_NETWORK_ENV).ok().as_deref())
+}
+
+fn effective_boot_shape(
+    requested_network: crate::runtime::RuntimeNetworkMode,
+    requested_control: crate::control::ControlTransport,
+    provisioned: bool,
+) -> (
+    crate::runtime::RuntimeNetworkMode,
+    crate::control::ControlTransport,
+) {
+    if requested_network == crate::runtime::RuntimeNetworkMode::None && !provisioned {
+        // The seal/reboot contract: the provisioning boot must use NAT+IP
+        // regardless of the sealed runtime target, because sshwire itself is
+        // installed by that provisioning boot. The final boot contract is
+        // recorded again after the reboot, so this never misreports a sealed
+        // VM as NAT.
+        return (
+            crate::runtime::RuntimeNetworkMode::Nat,
+            crate::control::ControlTransport::Ip,
+        );
+    }
+    (requested_network, requested_control)
+}
+
 /// The full QEMU argument vector. Locked by unit tests: the topology
 /// contract (exactly one hostfwd, one 9p share in the default NAT shape)
 /// lives here.
 pub fn build_args(inst: &Instance, dir: &str, state: &str) -> Result<Vec<String>, String> {
-    let network = parse_runtime_network(std::env::var(QEMU_RUNTIME_NETWORK_ENV).ok().as_deref())?;
+    let network = requested_runtime_network()?;
     let control = crate::control::requested_control_transport()?;
     build_args_inner(inst, dir, state, network, control)
 }
@@ -150,20 +176,18 @@ fn build_args_inner(
         }
     }
     let provisioned = Path::new(&paths::join(dir, "provisioned")).is_file();
+    if network == crate::runtime::RuntimeNetworkMode::None
+        && control != crate::control::ControlTransport::Vsock
+    {
+        return Err(format!(
+            "{QEMU_RUNTIME_NETWORK_ENV}=none 要求 {}=vsock；否则 seal 后 ssh 控制面会随 NIC 一起消失",
+            crate::control::CONTROL_TRANSPORT_ENV
+        ));
+    }
+    let (network, _control) = effective_boot_shape(network, control, provisioned);
     let no_nic = match network {
         crate::runtime::RuntimeNetworkMode::Nat => false,
         crate::runtime::RuntimeNetworkMode::None => {
-            if !provisioned {
-                return Err(format!(
-                    "{QEMU_RUNTIME_NETWORK_ENV}=none 只能在完成首次 provisioning 后启用；首次启动仍需要临时 NAT"
-                ));
-            }
-            if control != crate::control::ControlTransport::Vsock {
-                return Err(format!(
-                    "{QEMU_RUNTIME_NETWORK_ENV}=none 要求 {}=vsock；否则 ssh 控制面会随 NIC 一起消失",
-                    crate::control::CONTROL_TRANSPORT_ENV
-                ));
-            }
             if super::provision_generation(dir) < 2 {
                 return Err(format!(
                     "{QEMU_RUNTIME_NETWORK_ENV}=none 要求 generation>=2 的 provisioning；请重建环境以安装 boot-time creance-sshwire"
@@ -333,11 +357,13 @@ pub fn start(inst: &Instance, dir: &str, state: &str) -> Result<(), String> {
         let _ = stop(dir);
         return Err("cannot reload the qemu pid record for the boot contract".to_owned());
     };
+    let provisioned = Path::new(&paths::join(dir, "provisioned")).is_file();
+    let (boot_network, boot_control) = effective_boot_shape(network, control, provisioned);
     let contract = crate::runtime::BootContract {
         version: 1,
         backend: crate::runtime::BackendKind::QemuKvm.as_str().to_owned(),
-        network_mode: network.as_str().to_owned(),
-        control_transport: control.as_str().to_owned(),
+        network_mode: boot_network.as_str().to_owned(),
+        control_transport: boot_control.as_str().to_owned(),
         pid: pid_entry.pid,
         started: pid_entry.started,
         recorded_at,
@@ -401,7 +427,10 @@ pub fn stop(dir: &str) -> Result<(), String> {
         crate::runtime::remove_boot_contract(dir);
         return Ok(());
     };
-    let alive = || pidfile::process_alive(entry.pid);
+    // entry_alive first reaps a zombie child. seal/reboot is the first
+    // flow where the same process that spawned qemu also stops it; plain
+    // kill(pid,0) keeps answering for that zombie long after qemu exits.
+    let alive = || pidfile::entry_alive(&entry);
     if !alive() {
         let _ = std::fs::remove_file(&pid_file);
         crate::runtime::remove_boot_contract(dir);
@@ -587,6 +616,26 @@ mod tests {
     }
 
     #[test]
+    fn stop_liveness_reaps_same_process_zombies() {
+        // seal/reboot stops a qemu that this same process spawned. A raw
+        // kill(pid,0) probe reads that zombie as alive until pidfile::stop
+        // happens to reap it; entry_alive makes the powerdown wait correct
+        // liveness test here (and it reaps the child for the next boot).
+        let src = include_str!("runner.rs");
+        let start = src.find("pub fn stop(dir: &str)").unwrap();
+        let end = src[start..].find("fn wait_until").unwrap() + start;
+        let stop = &src[start..end];
+        assert!(
+            stop.contains("pidfile::entry_alive(&entry)"),
+            "qemu stop must use zombie-aware liveness"
+        );
+        assert!(
+            !stop.contains("pidfile::process_alive(entry.pid)"),
+            "kill(pid,0) alone keeps a same-process zombie alive"
+        );
+    }
+
+    #[test]
     fn missing_instance_files_refuse_to_boot() {
         let state = dir_with_files();
         let empty = std::env::temp_dir()
@@ -660,18 +709,21 @@ mod tests {
     }
 
     #[test]
-    fn no_nic_runtime_requires_provisioning_and_vsock_control() {
+    fn no_nic_runtime_provisions_over_nat_then_requires_vsock_control() {
         let dir = dir_with_files();
         let state = state_with_base();
-        let err = build_args_inner(
+        let args = build_args_inner(
             &inst(),
             &dir,
             &state,
             crate::runtime::RuntimeNetworkMode::None,
             crate::control::ControlTransport::Vsock,
         )
-        .unwrap_err();
-        assert!(err.contains("完成首次 provisioning"), "{err}");
+        .unwrap()
+        .join(" ");
+        assert!(args.contains("-netdev"), "{args}");
+        assert!(args.contains("hostfwd="), "{args}");
+        assert!(!args.contains("-nic none"), "{args}");
         std::fs::write(
             Path::new(&dir).join("provisioned"),
             b"ok
@@ -729,5 +781,31 @@ mod tests {
         assert!(args.contains("user,id=net0,restrict=on,hostfwd="), "{args}");
         std::fs::remove_dir_all(&dir).unwrap();
         std::fs::remove_dir_all(&state).unwrap();
+    }
+
+    #[test]
+    fn effective_boot_shape_separates_provision_boot_from_sealed_boot() {
+        assert_eq!(
+            effective_boot_shape(
+                crate::runtime::RuntimeNetworkMode::None,
+                crate::control::ControlTransport::Vsock,
+                false,
+            ),
+            (
+                crate::runtime::RuntimeNetworkMode::Nat,
+                crate::control::ControlTransport::Ip
+            )
+        );
+        assert_eq!(
+            effective_boot_shape(
+                crate::runtime::RuntimeNetworkMode::None,
+                crate::control::ControlTransport::Vsock,
+                true,
+            ),
+            (
+                crate::runtime::RuntimeNetworkMode::None,
+                crate::control::ControlTransport::Vsock
+            )
+        );
     }
 }

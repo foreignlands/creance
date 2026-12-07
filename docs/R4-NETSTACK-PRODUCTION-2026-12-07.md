@@ -245,7 +245,7 @@ macOS 必须验证：
 
 默认切换前仍缺：
 
-1. **provision seal/reboot 编排**：当前首次 `up` 在 NAT 内完成 provisioning 后直接返回；显式 no-NIC 依赖人工/脚本 `stop` 再以实验 env 重启。默认化必须先把这个双阶段编排进产品生命周期，不能让第一台 agent boot 停留在 NAT。
+1. ~~**provision seal/reboot 编排**~~（2026-12-07 已实现并云端实机验证）：显式请求 sealed runtime 时，首次 `up` 先用临时 NAT+IP 完成 provisioning；egress 行为证据和 marker 落地后，同一 `up` 编排自动停止临时 boot、以无运行时网卡 + ssh-over-vsock 重启，并在最终拓扑重新跑行为防线验证。gate daemon/wire/readiness marker 只在最终 boot 上建立。实测 fresh profile：单次 `up` 206 秒完成 provisioning→seal→reboot→最终验证；`provisioned`/`generation=2` 后 final contract 为 `none+vsock`，QEMU 参数含 `-nic none` 且无 hostfwd，guest links 仅 `lo`，sshwire active，iptables stamp armed，wire ssh -R 经 vsock ProxyCommand 建立。crash/顺序恢复路径也实测：已 provisioned 的 NAT runtime 上再次以 sealed env 执行 `up` 会自动停止临时形态并 reboot 为 `none+vsock`。过程中补修两个真实运输层问题：provisioning 末尾 networkd restart 可把 in-flight ssh 黑洞数分钟（统一 ServerAlive keepalive）；同进程 stop 需 zombie-aware liveness。仍缺的是默认化产品决策，不再是编排本身。
 2. **长时稳定性证据**：ssh-over-vsock control + 骑其上的 ssh -R wire 已证明可用；2026-12-07 补测 20MiB guest→host 传输 0.37s 完成（约 54MiB/s，单点吞吐而非性能承诺），但还缺多小时 idle、并发长时间会话和 wire 大流量/背压测试。
 3. **桌面/终端全通道回归**：2026-12-07 已在 no-NIC boot 实机补验：terminal WebSocket 输入/输出闭环返回 `term-vsock-ok`；`/api/desktop/open` 成功后 desktop WebSocket 首帧为 `RFB 003.008\n`，证明 browser→serve WS→ssh -W→guest Xvnc 字节链经 boot-contract vsock 控制面工作。仍缺长时交互回归。
 4. **恢复/诊断产品化**：默认失败后用户不能依赖“记得设置两个隐藏 env”。需要显式诊断模式/命令与文档化恢复路径；自动回退 NAT 不能静默发生，否则会削弱拓扑保证。

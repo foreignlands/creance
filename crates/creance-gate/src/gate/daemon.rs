@@ -86,10 +86,7 @@ pub fn spawn_daemon(
         // Fall through to a fresh spawn; if the old daemon is somehow still
         // retiring, the run_id ownership handoff (F-028) sorts the overlap.
     }
-    let exe = std::env::current_exe()
-        .map_err(|e| e.to_string())?
-        .to_string_lossy()
-        .into_owned();
+    let exe = creance_vm::vm::current_exe_path()?;
     use std::process::{Command, Stdio};
     // F-025: a virgin profile has no proxy/ directory yet — create it
     // before touching the log or the pid file, or a healthy spawn reads

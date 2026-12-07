@@ -28,10 +28,7 @@ const STOP_BUDGET: Duration = Duration::from_secs(5);
 
 /// The bundled core binary. Never searches PATH or another app's bundle.
 pub fn core_path() -> Result<String, String> {
-    let exe = std::env::current_exe()
-        .map_err(|e| e.to_string())?
-        .to_string_lossy()
-        .into_owned();
+    let exe = creance_vm::vm::current_exe_path()?;
     let exe_dir = Path::new(&exe)
         .parent()
         .map(|p| p.to_string_lossy().into_owned())
@@ -401,10 +398,7 @@ pub fn start(profile: &str, store: &Store) -> Result<(), String> {
     // directory: a copy of this binary as the relay, and the bundled core
     // beside it. Release bundles install both next to each other anyway,
     // and a copy keeps the job independent of a moving build directory.
-    let exe = std::env::current_exe()
-        .map_err(|e| e.to_string())?
-        .to_string_lossy()
-        .into_owned();
+    let exe = creance_vm::vm::current_exe_path()?;
     let relay_bin = Path::new(&dir(profile)).join("relay");
     copy_executable_if_changed(&exe, relay_bin.to_string_lossy().as_ref())?;
     let core = core_path()?;
