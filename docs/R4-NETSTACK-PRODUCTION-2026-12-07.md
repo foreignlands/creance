@@ -218,7 +218,7 @@ macOS 必须验证：
 
 ## 对 VmRuntime 能力模型的修正
 
-`NetworkOwnership` 已增加 `NoRuntimeNetwork`：runtime 正常运行态没有 guest NIC；所有应用出口经由 guest TUN + vsock/ssh wire。它比 `HostHeldEndpoint` 更强，也不应被表述成“网络能力缺失”。对 agent 产品语义来说，它是网络收口完成态。当前 `/api/status.runtime` 仍只是静态后端能力描述，不会因为是显式实验 boot 就动态改报 no-NIC；动态 runtime 状态建模属于 N4 前的工作。
+`NetworkOwnership` 已增加 `NoRuntimeNetwork`：runtime 正常运行态没有 guest NIC；所有应用出口经由 guest TUN + vsock/ssh wire。它比 `HostHeldEndpoint` 更强，也不应被表述成“网络能力缺失”。对 agent 产品语义来说，它是网络收口完成态。`/api/status.runtime` 现在同时报告静态后端能力与可信 active boot contract：QEMU spawn 记录 network/control/pid/start-token，只有 pid/start-token 匹配且 qemu 存活才生效；无 NIC boot 后续 ssh 控制面也从该 contract 继承，不再依赖每个调用进程重复设置实验环境变量。
 
 ## 最终建议
 

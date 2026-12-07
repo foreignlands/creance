@@ -95,6 +95,11 @@ pub struct SshTarget {
     /// A CID alone is not enough: pre-generation-2 disks have the device but
     /// no guest listener on the control port.
     pub vsock_control_ready: bool,
+    /// Live boot contract topology/transport when the backend recorded one.
+    /// These fields steer later commands because the process invoking ssh
+    /// usually does not share the environment of the process that booted qemu.
+    pub boot_network_mode: Option<crate::runtime::RuntimeNetworkMode>,
+    pub boot_control_transport: Option<crate::control::ControlTransport>,
 }
 
 /// The root every instance of this profile lives under — gate records,
@@ -498,7 +503,21 @@ pub fn apply_ssh_options(
     // -o for a name, so a caller's later override would be silently dead.
     // The first-ever connect (runner::wait_ssh) passes accept-new to pin
     // the key; every later consumer passes yes.
-    match crate::control::requested_control_transport()? {
+    let control = effective_control_transport(
+        std::env::var(crate::control::CONTROL_TRANSPORT_ENV)
+            .ok()
+            .as_deref(),
+        target,
+    )?;
+    if control == crate::control::ControlTransport::Ip
+        && target.boot_network_mode == Some(crate::runtime::RuntimeNetworkMode::None)
+    {
+        return Err(
+            "当前 VM 以无运行时网卡启动，IP ssh 控制面不存在；请不要显式设置 CREANCE_CONTROL_TRANSPORT=ip"
+                .to_owned(),
+        );
+    }
+    match control {
         crate::control::ControlTransport::Ip => {}
         crate::control::ControlTransport::Vsock => {
             if target.vsock_cid == 0 {
@@ -521,6 +540,18 @@ pub fn apply_ssh_options(
         }
     }
     Ok(())
+}
+
+fn effective_control_transport(
+    requested: Option<&str>,
+    target: &SshTarget,
+) -> Result<crate::control::ControlTransport, String> {
+    if requested.map(str::trim).is_some_and(|v| !v.is_empty()) {
+        return crate::control::parse_control_transport(requested);
+    }
+    Ok(target
+        .boot_control_transport
+        .unwrap_or(crate::control::ControlTransport::Ip))
 }
 
 fn vsock_proxy_command(exe: &str, target: &SshTarget) -> String {
@@ -589,6 +620,8 @@ pub fn ssh_target(profile: &str, instance: &str) -> Result<SshTarget, String> {
             host_key_alias: host_key_alias(instance),
             vsock_cid: 0,
             vsock_control_ready: false,
+            boot_network_mode: None,
+            boot_control_transport: None,
         })
     }
     #[cfg(not(target_os = "macos"))]
@@ -904,11 +937,42 @@ mod tests {
             host_key_alias: "alias".to_owned(),
             vsock_cid: 12345,
             vsock_control_ready: true,
+            boot_network_mode: None,
+            boot_control_transport: None,
         };
         assert_eq!(
             vsock_proxy_command("/tmp/creance", &target),
             "ProxyCommand='/tmp/creance' control-stdio 12345 2222"
         );
         assert_eq!(shell_quote("a'b"), "'a'\''b'");
+    }
+
+    #[test]
+    fn boot_contract_transport_is_used_only_when_env_is_absent() {
+        let mut target = SshTarget {
+            port: 22,
+            user: "dev".to_owned(),
+            key: "key".to_owned(),
+            known_hosts: "kh".to_owned(),
+            host_key_alias: "alias".to_owned(),
+            vsock_cid: 12345,
+            vsock_control_ready: true,
+            boot_network_mode: Some(crate::runtime::RuntimeNetworkMode::None),
+            boot_control_transport: Some(crate::control::ControlTransport::Vsock),
+        };
+        assert_eq!(
+            effective_control_transport(None, &target).unwrap(),
+            crate::control::ControlTransport::Vsock
+        );
+        assert_eq!(
+            effective_control_transport(Some("ip"), &target).unwrap(),
+            crate::control::ControlTransport::Ip
+        );
+        target.boot_control_transport = None;
+        assert_eq!(
+            effective_control_transport(None, &target).unwrap(),
+            crate::control::ControlTransport::Ip
+        );
+        assert!(effective_control_transport(Some("auto"), &target).is_err());
     }
 }

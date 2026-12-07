@@ -38,7 +38,19 @@ export type SecurityCheckItem = { id: string, layer: string, outcome: SecurityOu
 
 export type SecurityCheckReport = { passed: boolean, total: number, contained: number, escaped: number, not_enforced: number, ran_at: number, items: Array<SecurityCheckItem>, };
 
-export type RuntimeStatusResponse = { backend: string, network_ownership: string, control_channels: Array<string>, host_held_network: boolean, vsock: boolean, save_restore: boolean, snapshot_clone: boolean, shared_folder: boolean, gui_agent_support: boolean, };
+export type RuntimeStatusResponse = { backend: string,
+/**
+ * Static ownership shape of the backend's default boot. The active
+ * boot-time override is reported separately below because a running VM
+ * may have been started with an explicit experimental topology.
+ */
+network_ownership: string, control_channels: Array<string>, host_held_network: boolean, vsock: boolean, save_restore: boolean, snapshot_clone: boolean, shared_folder: boolean, gui_agent_support: boolean,
+/**
+ * Persisted contract of the currently running boot. Absent means the VM
+ * is stopped, the backend predates boot contracts, or the record is not
+ * trusted; it never means "default" by inference.
+ */
+boot_network_mode?: string, boot_control_transport?: string, boot_network_ownership?: string, };
 
 export type StatusResponse = { instance: string, configured: boolean, setup_completed: boolean, environment_ready: boolean,
 /**
@@ -56,8 +68,9 @@ config_drift?: boolean, gate: GateStatusResponse, timezone?: string, locale?: st
  */
 security?: SecurityCheckReport,
 /**
- * Current VM backend capability descriptor. This is additive runtime
- * metadata for the VmRuntime migration, not a trust decision by itself.
+ * Current VM backend descriptor plus any trusted active boot contract.
+ * This is additive runtime metadata for the VmRuntime migration, not a
+ * trust decision by itself.
  */
 runtime?: RuntimeStatusResponse, };
 

@@ -46,6 +46,21 @@ async function refresh() {
     const wireLabels = {off:'关闭', syncing:'同步中', ready:'就绪', degraded:'退化', unknown:'未知'};
     const wire = s.gate?.wire?.state ? ` · 通道${wireLabels[s.gate.wire.state] || s.gate.wire.state}` : '';
     $('st-gate').textContent = `${gateState}${lease}${wire}`;
+    const ownershipLabels = {
+      'backend-managed': '后端托管网络',
+      'host-held-endpoint': '宿主持有端点',
+      'user-mode-nat': 'NAT',
+      'no-runtime-network': '无运行时网卡'
+    };
+    if (s.runtime) {
+      const booted = typeof s.runtime.boot_network_mode === 'string';
+      const ownership = s.runtime.boot_network_ownership || s.runtime.network_ownership;
+      const control = s.runtime.boot_control_transport ? ` · 控制 ${s.runtime.boot_control_transport}` : '';
+      const suffix = booted ? '' : (s.vm_running ? ' · 未记录启动契约' : ' · 默认能力');
+      $('st-runtime').textContent = `${s.runtime.backend} · ${ownershipLabels[ownership] || ownership}${control}${suffix}`;
+    } else {
+      $('st-runtime').textContent = '—';
+    }
     $('st-exit').textContent = s.exit
       ? `${s.exit.ip || '—'} · ${s.exit.country || '未知'} · ${new Date((s.exit.observed_at || 0) * 1000).toLocaleTimeString()}`
       : '尚未验证';

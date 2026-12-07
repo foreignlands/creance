@@ -302,7 +302,12 @@ fn build_args_inner(
 /// by a start-token-bound pid file. Nothing is waited for here.
 pub fn start(inst: &Instance, dir: &str, state: &str) -> Result<(), String> {
     kvm_available()?;
-    let args = build_args(inst, dir, state)?;
+    // Resolve the boot contract once and use the same values for both the
+    // qemu argv and the persisted evidence. Re-reading env after spawn could
+    // record a different truth from the process actually started.
+    let network = parse_runtime_network(std::env::var(QEMU_RUNTIME_NETWORK_ENV).ok().as_deref())?;
+    let control = crate::control::requested_control_transport()?;
+    let args = build_args_inner(inst, dir, state, network, control)?;
     let mut cmd = Command::new(qemu_binary());
     vm::strip_env(&mut cmd);
     cmd.args(&args)
@@ -319,6 +324,27 @@ pub fn start(inst: &Instance, dir: &str, state: &str) -> Result<(), String> {
         let mut child = child;
         let _ = child.wait();
         return Err(format!("cannot pin the qemu process: {e}"));
+    }
+    let recorded_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let Some(pid_entry) = pidfile::load(&pid_file) else {
+        let _ = stop(dir);
+        return Err("cannot reload the qemu pid record for the boot contract".to_owned());
+    };
+    let contract = crate::runtime::BootContract {
+        version: 1,
+        backend: crate::runtime::BackendKind::QemuKvm.as_str().to_owned(),
+        network_mode: network.as_str().to_owned(),
+        control_transport: control.as_str().to_owned(),
+        pid: pid_entry.pid,
+        started: pid_entry.started,
+        recorded_at,
+    };
+    if let Err(e) = crate::runtime::write_boot_contract(dir, &contract) {
+        let _ = stop(dir);
+        return Err(format!("cannot persist the qemu boot contract: {e}"));
     }
     std::mem::forget(child);
     Ok(())
@@ -372,22 +398,26 @@ pub fn stop(dir: &str) -> Result<(), String> {
     let pid_file = paths::join(dir, "qemu.pid");
     let entry = pidfile::load(&pid_file);
     let Some(entry) = entry else {
+        crate::runtime::remove_boot_contract(dir);
         return Ok(());
     };
     let alive = || pidfile::process_alive(entry.pid);
     if !alive() {
         let _ = std::fs::remove_file(&pid_file);
+        crate::runtime::remove_boot_contract(dir);
         return Ok(());
     }
     let qmp = paths::join(dir, "qmp.sock");
     let _ = qmp_powerdown(&qmp);
     if wait_until(|| !alive(), POWERDOWN_BUDGET, SSH_POLL) {
         let _ = std::fs::remove_file(&pid_file);
+        crate::runtime::remove_boot_contract(dir);
         return Ok(());
     }
     pidfile::stop(&pid_file);
     if wait_until(|| !alive(), TERM_BUDGET, SSH_POLL) {
         let _ = std::fs::remove_file(&pid_file);
+        crate::runtime::remove_boot_contract(dir);
         return Ok(());
     }
     if !entry.started.is_empty() && pidfile::process_start_token(entry.pid) == entry.started {
@@ -396,6 +426,7 @@ pub fn stop(dir: &str) -> Result<(), String> {
         }
         if wait_until(|| !alive(), TERM_BUDGET, SSH_POLL) {
             let _ = std::fs::remove_file(&pid_file);
+            crate::runtime::remove_boot_contract(dir);
             return Ok(());
         }
         return Err("qemu 拒绝退出（SIGKILL 后仍存活）".to_owned());

@@ -14,6 +14,15 @@ pub enum ControlTransport {
     Vsock,
 }
 
+impl ControlTransport {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ip => "ip",
+            Self::Vsock => "vsock",
+        }
+    }
+}
+
 pub fn parse_control_transport(requested: Option<&str>) -> Result<ControlTransport, String> {
     match requested.map(str::trim).filter(|v| !v.is_empty()) {
         None | Some("ip") => Ok(ControlTransport::Ip),

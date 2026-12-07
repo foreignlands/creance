@@ -1418,9 +1418,27 @@ fn reset_broken_config(
     Ok(api::ConfigResetResponse { ok: true, backup })
 }
 
-fn runtime_status() -> api::RuntimeStatusResponse {
+fn runtime_status(instance_dir: Option<&str>) -> api::RuntimeStatusResponse {
     let backend = creance_vm::runtime::current_backend();
     let caps = backend.capabilities;
+    let boot = instance_dir
+        .and_then(creance_vm::runtime::live_boot_contract)
+        .filter(|contract| contract.backend == backend.kind.as_str());
+    let boot_network_ownership =
+        boot.as_ref()
+            .and_then(|contract| match contract.network_mode.as_str() {
+                "nat" => Some(
+                    creance_vm::runtime::NetworkOwnership::UserModeNat
+                        .as_str()
+                        .to_owned(),
+                ),
+                "none" => Some(
+                    creance_vm::runtime::NetworkOwnership::NoRuntimeNetwork
+                        .as_str()
+                        .to_owned(),
+                ),
+                _ => None,
+            });
     api::RuntimeStatusResponse {
         backend: backend.kind.as_str().to_owned(),
         network_ownership: caps.network_ownership.as_str().to_owned(),
@@ -1435,6 +1453,9 @@ fn runtime_status() -> api::RuntimeStatusResponse {
         snapshot_clone: caps.snapshot_clone,
         shared_folder: caps.shared_folder,
         gui_agent_support: caps.gui_agent_support,
+        boot_network_mode: boot.as_ref().map(|c| c.network_mode.clone()),
+        boot_control_transport: boot.as_ref().map(|c| c.control_transport.clone()),
+        boot_network_ownership,
     }
 }
 
@@ -1457,9 +1478,10 @@ fn status_json(ctx: &ServeCtx) -> api::StatusResponse {
     } else {
         api::VmState::Missing
     };
+    let instance_dir =
+        creance_vm::paths::join(&creance_vm::vm::instances_root(&ctx.profile), &instance);
     let gate = (|| {
-        let dir = creance_vm::paths::join(&creance_vm::vm::instances_root(&ctx.profile), &instance);
-        let client = creance_gate::gate::GateClient::open(&dir).ok()?;
+        let client = creance_gate::gate::GateClient::open(&instance_dir).ok()?;
         let status = client.status().ok()?;
         Some(api::GateStatusResponse {
             state: status.state.into(),
@@ -1517,7 +1539,7 @@ fn status_json(ctx: &ServeCtx) -> api::StatusResponse {
         exit: load_exit_evidence(&ctx.profile),
         exit_bind: None,
         security: crate::escape::load_report(&ctx.profile),
-        runtime: Some(runtime_status()),
+        runtime: Some(runtime_status(vm_running.then_some(instance_dir.as_str()))),
     };
     if let Ok(cfg) = cfg {
         let applied = cfg
@@ -1726,6 +1748,46 @@ mod tests {
         let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(v["onboarding_complete"], true);
         std::fs::remove_dir_all(&profile).unwrap();
+    }
+
+    #[test]
+    fn runtime_status_reports_only_a_matching_valid_boot_contract() {
+        let dir = std::env::temp_dir().join(format!(
+            "creance-runtime-status-test-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = dir.to_string_lossy().into_owned();
+        let backend = creance_vm::runtime::current_backend();
+        let pid_file = creance_vm::paths::join(&dir, "qemu.pid");
+        creance_vm::pidfile::write(&pid_file, std::process::id() as i32).unwrap();
+        let pid_entry = creance_vm::pidfile::load(&pid_file).unwrap();
+        let contract = creance_vm::runtime::BootContract {
+            version: 1,
+            backend: backend.kind.as_str().to_owned(),
+            network_mode: "none".into(),
+            control_transport: "vsock".into(),
+            pid: pid_entry.pid,
+            started: pid_entry.started,
+            recorded_at: 1,
+        };
+        creance_vm::runtime::write_boot_contract(&dir, &contract).unwrap();
+        let status = runtime_status(Some(&dir));
+        assert_eq!(status.boot_network_mode.as_deref(), Some("none"));
+        assert_eq!(status.boot_control_transport.as_deref(), Some("vsock"));
+        assert_eq!(
+            status.boot_network_ownership.as_deref(),
+            Some("no-runtime-network")
+        );
+        let stopped = runtime_status(None);
+        assert!(stopped.boot_network_mode.is_none());
+
+        let mut foreign = contract;
+        foreign.backend = "not-this-backend".into();
+        creance_vm::runtime::write_boot_contract(&dir, &foreign).unwrap();
+        let status = runtime_status(Some(&dir));
+        assert!(status.boot_network_mode.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

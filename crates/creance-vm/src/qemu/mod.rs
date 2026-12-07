@@ -593,6 +593,7 @@ pub fn ssh_target(profile: &str, instance: &str) -> Result<SshTarget, String> {
     }
     let dir = instance_dir(profile, instance);
     let guest = crate::guestprofile::Profile::load_or_create(profile)?;
+    let boot = crate::runtime::live_boot_contract(&dir);
     Ok(SshTarget {
         port: inst.ssh_local_port,
         user: guest.username,
@@ -601,6 +602,18 @@ pub fn ssh_target(profile: &str, instance: &str) -> Result<SshTarget, String> {
         host_key_alias: format!("creance-{instance}"),
         vsock_cid: load_hw_dir(&dir).cid,
         vsock_control_ready: provision_generation(&dir) >= 2,
+        boot_network_mode: boot.as_ref().and_then(|c| match c.network_mode.as_str() {
+            "nat" => Some(crate::runtime::RuntimeNetworkMode::Nat),
+            "none" => Some(crate::runtime::RuntimeNetworkMode::None),
+            _ => None,
+        }),
+        boot_control_transport: boot
+            .as_ref()
+            .and_then(|c| match c.control_transport.as_str() {
+                "ip" => Some(crate::control::ControlTransport::Ip),
+                "vsock" => Some(crate::control::ControlTransport::Vsock),
+                _ => None,
+            }),
     })
 }
 

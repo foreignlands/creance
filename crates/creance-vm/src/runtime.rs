@@ -95,6 +95,59 @@ impl ControlChannel {
     }
 }
 
+/// Boot-time contract recorded by the backend that actually spawned the VM.
+/// Environment variables are intentionally not consulted at status time: the
+/// process serving `/api/status` may have a different environment from the
+/// process that booted the VM.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct BootContract {
+    pub version: u32,
+    pub backend: String,
+    pub network_mode: String,
+    pub control_transport: String,
+    pub pid: i32,
+    pub started: String,
+    pub recorded_at: u64,
+}
+
+pub fn boot_contract_path(instance_dir: &str) -> String {
+    crate::paths::join(instance_dir, "boot-contract.json")
+}
+
+pub fn write_boot_contract(instance_dir: &str, contract: &BootContract) -> Result<(), String> {
+    let bytes = serde_json::to_vec_pretty(contract).map_err(|e| e.to_string())?;
+    crate::write_private_atomic(&boot_contract_path(instance_dir), &bytes)
+}
+
+pub fn load_boot_contract(instance_dir: &str) -> Option<BootContract> {
+    let raw = std::fs::read(boot_contract_path(instance_dir)).ok()?;
+    let contract: BootContract = serde_json::from_slice(&raw).ok()?;
+    let valid = contract.version == 1
+        && !contract.backend.trim().is_empty()
+        && matches!(contract.network_mode.as_str(), "nat" | "none")
+        && matches!(contract.control_transport.as_str(), "ip" | "vsock")
+        && contract.pid > 0
+        && !contract.started.is_empty();
+    valid.then_some(contract)
+}
+
+/// Boot contract only when it is bound to the live qemu pid/start token.
+/// A file left behind by a crash or an older stop path is evidence of
+/// nothing and must not steer future ssh transports.
+pub fn live_boot_contract(instance_dir: &str) -> Option<BootContract> {
+    let contract = load_boot_contract(instance_dir)?;
+    let pid_file = crate::paths::join(instance_dir, "qemu.pid");
+    let entry = crate::pidfile::load(&pid_file)?;
+    (entry.pid == contract.pid
+        && entry.started == contract.started
+        && crate::pidfile::entry_alive(&entry))
+    .then_some(contract)
+}
+
+pub fn remove_boot_contract(instance_dir: &str) {
+    let _ = std::fs::remove_file(boot_contract_path(instance_dir));
+}
+
 /// Capabilities the product layer may rely on. Absence means unavailable or
 /// unverified, never “probably present”.
 #[derive(Clone, Debug)]
@@ -187,5 +240,41 @@ mod tests {
     fn runtime_network_mode_is_a_boot_contract() {
         assert_eq!(RuntimeNetworkMode::Nat.as_str(), "nat");
         assert_eq!(RuntimeNetworkMode::None.as_str(), "none");
+    }
+
+    #[test]
+    fn boot_contract_round_trips_and_rejects_unknown_versions() {
+        let dir =
+            std::env::temp_dir().join(format!("creance-boot-contract-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = dir.to_string_lossy().into_owned();
+        let contract = BootContract {
+            version: 1,
+            backend: "qemu-kvm".into(),
+            network_mode: "none".into(),
+            control_transport: "vsock".into(),
+            pid: 1,
+            started: "token".into(),
+            recorded_at: 1,
+        };
+        write_boot_contract(&dir, &contract).unwrap();
+        let loaded = load_boot_contract(&dir).unwrap();
+        assert_eq!(loaded.network_mode, "none");
+        assert_eq!(loaded.control_transport, "vsock");
+        std::fs::write(
+            boot_contract_path(&dir),
+            br#"{"version":2,"backend":"qemu-kvm","network_mode":"none","control_transport":"vsock","pid":1,"started":"token","recorded_at":1}"#,
+        )
+        .unwrap();
+        assert!(load_boot_contract(&dir).is_none());
+        std::fs::write(
+            boot_contract_path(&dir),
+            br#"{"version":1,"backend":"qemu-kvm","network_mode":"host-open","control_transport":"vsock","pid":1,"started":"token","recorded_at":1}"#,
+        )
+        .unwrap();
+        assert!(load_boot_contract(&dir).is_none());
+        remove_boot_contract(&dir);
+        assert!(load_boot_contract(&dir).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

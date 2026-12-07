@@ -26,6 +26,12 @@
   无 networkd link 的 runtime boot 仍能经 TUN fake-ip 完成 DNS 自举。云端 scratch
   已完成 provision NAT → runtime no-NIC → 托管核心正路径 → fail-closed → 恢复 NAT
   全生命周期验证。
+- **VM boot contract 进入运行时状态与 ssh 控制面**：QEMU spawn 现在把
+  backend/network/control/pid/start-token 原子记录为 `boot-contract.json`；`/api/status.runtime`
+  增加 `boot_network_mode`、`boot_control_transport`、`boot_network_ownership`，legacy 工作台
+  显示当前/默认运行时形态。无 NIC 实验启动后，后续 CLI/serve 不再要求每个进程重复设置
+  `CREANCE_CONTROL_TRANSPORT=vsock`：ssh 目标会从 live boot contract 继承控制传输；显式用
+  `ip` 连接无 NIC boot 会立即失败而不是挂起。contract 只在 pid/start-token 匹配且 qemu 存活时可信。
 - **gate/wire 首次材料同步去 10 秒延迟**：daemon 的 control/wire 材料推送计数器
   现在从“下一个 tick 到期”启动；首次 `check/grant` 后约 1 tick 即尝试推送，失败仍保持
   20 tick（约 10 秒）重试节流。真实 QEMU scratch 实测 open→ready 从约 10 秒降为约 1.3 秒；

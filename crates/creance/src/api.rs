@@ -204,6 +204,9 @@ pub struct SecurityCheckReport {
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 pub struct RuntimeStatusResponse {
     pub backend: String,
+    /// Static ownership shape of the backend's default boot. The active
+    /// boot-time override is reported separately below because a running VM
+    /// may have been started with an explicit experimental topology.
     pub network_ownership: String,
     pub control_channels: Vec<String>,
     pub host_held_network: bool,
@@ -212,6 +215,18 @@ pub struct RuntimeStatusResponse {
     pub snapshot_clone: bool,
     pub shared_folder: bool,
     pub gui_agent_support: bool,
+    /// Persisted contract of the currently running boot. Absent means the VM
+    /// is stopped, the backend predates boot contracts, or the record is not
+    /// trusted; it never means "default" by inference.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub boot_network_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub boot_control_transport: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub boot_network_ownership: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
@@ -260,8 +275,9 @@ pub struct StatusResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub security: Option<SecurityCheckReport>,
-    /// Current VM backend capability descriptor. This is additive runtime
-    /// metadata for the VmRuntime migration, not a trust decision by itself.
+    /// Current VM backend descriptor plus any trusted active boot contract.
+    /// This is additive runtime metadata for the VmRuntime migration, not a
+    /// trust decision by itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub runtime: Option<RuntimeStatusResponse>,
