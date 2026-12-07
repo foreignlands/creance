@@ -38,7 +38,7 @@ pub fn ensure_named(
     // key, pinned host key, user) come from the backend.
     let target = vm::ssh_target(profile, instance)?;
     let mut cmd = Command::new("ssh");
-    vm::apply_ssh_options(&mut cmd, &target);
+    vm::apply_ssh_options(&mut cmd, &target)?;
     let child = cmd
         .arg("-o")
         .arg("StrictHostKeyChecking=yes")

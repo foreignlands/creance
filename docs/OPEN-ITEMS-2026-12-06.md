@@ -15,6 +15,7 @@
 | ├ F2 Xvnc 仍固定 1280x800，未跟随伪装分辨率 | ✅ | 已跟随 DeviceProfile；availHeight 不再做 Windows 任务栏假设 |
 | └ F6 浏览器仍带 `--no-sandbox` | ✅ | CfT `chrome_sandbox` 改 root-setuid，启动参数已移除 |
 | macOS 单出口第二层宿主侧方案 | 🟡 | spike 证明 host-held endpoint 可行；2026-12-07 R4 复审改走 wire-only/no-NIC 主线，透明 netstack 降为备选 |
+| control/wire transport 抽象 | 🟡 | 2026-12-07：Linux QEMU ssh-over-vsock 实验路径落地并云端实测；默认仍 IP/ssh -R，后续做 provision/runtime 双阶段与 wire 数据面健康证据 |
 
 ## 二、stage0 / serve（`docs/REVIEW-2026-12-05-stage0.md` 明示保留）
 

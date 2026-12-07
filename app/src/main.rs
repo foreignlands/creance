@@ -76,6 +76,24 @@ fn proxy_start() -> i32 {
 }
 
 fn main() {
+    // The same executable may be used as an ssh ProxyCommand helper when
+    // ssh-over-vsock is explicitly enabled. Handle that before touching the
+    // desktop environment or starting any Tauri machinery.
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("control-stdio") {
+        let parsed = match (args.get(2), args.get(3)) {
+            (Some(cid), Some(port)) => match (cid.parse::<u32>(), port.parse::<u32>()) {
+                (Ok(cid), Ok(port)) => creance_vm::vsockctl::stdio_bridge(cid, port),
+                _ => Err("control-stdio requires numeric cid and port".to_owned()),
+            },
+            _ => Err("usage: control-stdio <cid> <port>".to_owned()),
+        };
+        if let Err(e) = parsed {
+            eprintln!("creance: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     // Finder-launched apps inherit a minimal PATH; resolve Homebrew tools
     // (limactl et al) the way a terminal would. Unsafe env mutation is sound
     // here: it happens before any thread is started.

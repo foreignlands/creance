@@ -17,6 +17,13 @@
 - **VmRuntime 网络能力词汇扩展**：`NetworkOwnership` 增加 `no-runtime-network`，
   正式记录 R4 复审后的目标形态——runtime 正常运行态无上游 NIC，应用出口经
   guest TUN + host-controlled wire；当前后端行为不变。
+- **ssh-over-vsock 控制面实验路径**：Linux QEMU 实例的 `SshTarget` 现在携带
+  vsock CID 与 provisioning generation；provision generation 2 安装 guest
+  `creance-sshwire.service`，host 可用显式 `CREANCE_CONTROL_TRANSPORT=vsock`
+  让既有 ssh/exec/desktop/wire 推送路径经 `ProxyCommand` 走 AF_VSOCK。默认仍是
+  IP hostfwd/ssh -R；老 generation 环境会明确要求重建而不是静默失败。`control-stdio`
+  使用非阻塞 connect/poll 避免 ProxyCommand 脱离 ssh `ConnectTimeout` 后永久卡住，
+  并按帧 flush stdout，保证 OpenSSH 二进制协议不被管道缓冲隐藏。
 
 ## 2026-12-06（架构与终端性能）
 

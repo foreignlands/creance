@@ -29,7 +29,7 @@ pub fn run_bridge(mut stream: TcpStream, key: &str, profile: &str) -> Result<(),
     let instance = crate::serve::running_instance(profile)?;
     let target = creance_vm::vm::ssh_target(profile, &instance)?;
     let mut cmd = Command::new("ssh");
-    creance_vm::vm::apply_ssh_options(&mut cmd, &target);
+    creance_vm::vm::apply_ssh_options(&mut cmd, &target)?;
     cmd.arg("-o")
         .arg("StrictHostKeyChecking=yes")
         // -W：把 guest loopback 的 Xvnc 端口 multiplex 到 stdio——无 -L

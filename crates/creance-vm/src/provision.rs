@@ -258,6 +258,24 @@ RestartSec=3
 WantedBy=default.target
 GATEWIREUNIT
 systemctl --global enable creance-gatewire.service
+# Experimental ssh-over-vsock control forwarder (R4): host ssh may later use
+# a ProxyCommand to reach guest sshd without any IP NIC. Inert until a host
+# connects; sshd authentication is unchanged. ssh -R/IP remains the default
+# until end-to-end vsock health evidence exists.
+cat > /etc/systemd/user/creance-sshwire.service <<'SSHWIREUNIT'
+[Unit]
+Description=creance ssh control forwarder
+ConditionPathExists=/dev/vsock
+
+[Service]
+ExecStart=/usr/bin/socat VSOCK-LISTEN:2222,reuseaddr,fork TCP:127.0.0.1:22
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target
+SSHWIREUNIT
+systemctl --global enable creance-sshwire.service
 # Toolchain installs are best-effort (F-031) AND time-bounded (F-054):
 # `|| true` guards against failure, but a network BLACKHOLE neither
 # fails nor succeeds — the provisioner's own timeout then killed the
@@ -805,8 +823,8 @@ mod tests {
         let norm: String = s.chars().filter(|c| *c != '\'' && *c != '"').collect();
         assert_eq!(
             norm.matches("cat >").count(),
-            12,
-            "原基础文件 + creance-egress 四件（0.9.4）+ DNS drop-in 一件；浏览器指纹扩展两件已随 JS 注入移除——{s}"
+            13,
+            "原基础文件 + creance-egress 四件（0.9.4）+ DNS drop-in 一件 + sshwire 一件；浏览器指纹扩展两件已随 JS 注入移除——{s}"
         );
         // Navigation/side-write verbs are banned outright: a `cd` into
         // the unit dir plus a relative `cat > x` writes a second unit
@@ -877,6 +895,7 @@ mod tests {
                         "systemctl restart egress-lock.service",
                         "systemctl --global enable creance-wire.service",
                         "systemctl --global enable creance-gatewire.service",
+                        "systemctl --global enable creance-sshwire.service",
                         "systemctl enable --now creance-egress.path >/dev/null",
                         "systemctl restart systemd-networkd",
                         "systemctl restart systemd-resolved"
@@ -899,7 +918,7 @@ mod tests {
         }
         assert_eq!(
             norm.matches("systemd/").count(),
-            12,
+            13,
             "DNS drop-in adds /run+mkdir+cat three systemd/ paths (0.9.4 TUN 接管); M-094 adds one (EGRESSPATH_UNIT var)—{s}"
         );
         // F-096/F-098: the rules.v4 heredoc is checked STRUCTURALLY AND
@@ -1177,6 +1196,7 @@ mod tests {
                 "enable egress-lock.service",
                 "--global enable creance-wire.service",
                 "--global enable creance-gatewire.service",
+                "--global enable creance-sshwire.service",
                 "restart systemd-networkd",
                 "restart systemd-resolved",
                 "daemon-reload",
@@ -1251,6 +1271,14 @@ mod tests {
         assert!(
             wire.contains("ConditionPathExists=%h/.creance-wire"),
             "{wire}"
+        );
+
+        let sshwire = s.split("SSHWIREUNIT").nth(1).expect("sshwire unit heredoc");
+        assert!(
+            sshwire.contains("ConditionPathExists=/dev/vsock")
+                && sshwire.contains("VSOCK-LISTEN:2222")
+                && sshwire.contains("TCP:127.0.0.1:22"),
+            "sshwire must only expose sshd over vsock: {sshwire}"
         );
     }
 

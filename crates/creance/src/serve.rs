@@ -385,7 +385,7 @@ fn guest_exec(ctx: &ServeCtx, script: &str) -> Result<std::process::Output, Stri
     let instance = running_instance(&ctx.profile)?;
     let target = creance_vm::vm::ssh_target(&ctx.profile, &instance)?;
     let mut cmd = std::process::Command::new("ssh");
-    creance_vm::vm::apply_ssh_options(&mut cmd, &target);
+    creance_vm::vm::apply_ssh_options(&mut cmd, &target)?;
     cmd.arg("-o")
         .arg("StrictHostKeyChecking=yes")
         .arg("127.0.0.1")

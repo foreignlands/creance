@@ -287,7 +287,7 @@ pub fn wait_ssh(target: &SshTarget, pid_file: &str, budget: Duration) -> Result<
             );
         }
         let mut cmd = Command::new("ssh");
-        vm::apply_ssh_options(&mut cmd, target);
+        vm::apply_ssh_options(&mut cmd, target)?;
         cmd.arg("-o")
             .arg("StrictHostKeyChecking=accept-new")
             .arg("127.0.0.1")

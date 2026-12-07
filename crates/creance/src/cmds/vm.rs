@@ -525,7 +525,9 @@ pub fn cmd_oauth() -> i32 {
         Err(e) => return fail(format!("cannot allocate a local port: {e}")),
     };
     let mut fwd = std::process::Command::new("ssh");
-    creance_vm::vm::apply_ssh_options(&mut fwd, &target);
+    if let Err(e) = creance_vm::vm::apply_ssh_options(&mut fwd, &target) {
+        return fail(e);
+    }
     let mut child = match fwd
         .arg("-o")
         .arg("StrictHostKeyChecking=yes")

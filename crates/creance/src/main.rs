@@ -27,6 +27,15 @@ fn main() {
     let cli = Cli::parse();
     std::process::exit(match cli.command {
         Commands::Init => cmd_init(),
+        Commands::ControlStdio { cid, port } => {
+            match creance_vm::vsockctl::stdio_bridge(cid, port) {
+                Ok(()) => 0,
+                Err(e) => {
+                    eprintln!("creance: {e}");
+                    1
+                }
+            }
+        }
         Commands::Check => cmd_check(),
         Commands::ProxyStart => cmd_proxy_start(),
         Commands::ProxyStop => cmd_simple(|| {
@@ -118,6 +127,9 @@ struct Cli {
 enum Commands {
     /// Create a private profile configuration.
     Init,
+    /// Experimental ssh ProxyCommand stdio bridge over AF_VSOCK.
+    #[command(hide = true)]
+    ControlStdio { cid: u32, port: u32 },
     /// Verify the proxy transport through the configured upstream (no VM).
     Check,
     /// Start the managed proxy core with the applied node.

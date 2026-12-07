@@ -495,7 +495,10 @@ pub fn shell(profile: &str, instance: &str, command: &[&str]) -> i32 {
         }
     };
     let mut cmd = std::process::Command::new("ssh");
-    vm::apply_ssh_options(&mut cmd, &target);
+    if let Err(e) = vm::apply_ssh_options(&mut cmd, &target) {
+        eprintln!("{e}");
+        return 1;
+    }
     cmd.arg("-o")
         .arg("StrictHostKeyChecking=yes")
         .arg("127.0.0.1")
@@ -575,6 +578,13 @@ pub fn doctor(profile: &str) -> i32 {
 }
 
 /// The ssh coordinates, reconstructed from the instance record.
+fn provision_generation(dir: &str) -> u32 {
+    std::fs::read_to_string(paths::join(dir, "provision-gen"))
+        .ok()
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .unwrap_or(0)
+}
+
 pub fn ssh_target(profile: &str, instance: &str) -> Result<SshTarget, String> {
     let inst = load_instance(profile, instance)?;
     if !qemu_alive(&vm::instances_root(profile), instance) {
@@ -588,6 +598,8 @@ pub fn ssh_target(profile: &str, instance: &str) -> Result<SshTarget, String> {
         key: paths::join(&dir, "id_ed25519"),
         known_hosts: paths::join(&dir, "known_hosts"),
         host_key_alias: format!("creance-{instance}"),
+        vsock_cid: load_hw_dir(&dir).cid,
+        vsock_control_ready: provision_generation(&dir) >= 2,
     })
 }
 
@@ -822,6 +834,9 @@ mod tests {
                     "running.rs" => (2, 0),
                     "tunnel.rs" => (2, 0),
                     "vm.rs" => (2, 0),
+                    // AF_VSOCK socket/OwnedFd/connect/poll/getsockopt/fcntl
+                    // and write-half shutdown, plus the module-level allow line.
+                    "vsockctl.rs" => (9, 0),
                     _ => (0, 0),
                 };
                 assert_eq!(prod.matches("unsafe").count(), u, "{rel}: new unsafe block");
@@ -913,5 +928,20 @@ mod tests {
             def < call && call < body_end,
             "vm.rs 的 dispatch 调用必须在 mark_provisioned 本体内"
         );
+    }
+
+    #[test]
+    fn provision_generation_defaults_to_legacy_zero() {
+        let dir = std::env::temp_dir()
+            .join(format!("cage-gen-{}", crate::token()[..12].to_owned()))
+            .to_string_lossy()
+            .into_owned();
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(provision_generation(&dir), 0);
+        std::fs::write(paths::join(&dir, "provision-gen"), b"2\n").unwrap();
+        assert_eq!(provision_generation(&dir), 2);
+        std::fs::write(paths::join(&dir, "provision-gen"), b"bad\n").unwrap();
+        assert_eq!(provision_generation(&dir), 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

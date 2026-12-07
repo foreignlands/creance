@@ -88,6 +88,13 @@ pub struct SshTarget {
     pub known_hosts: String,
     /// HostKeyAlias so pinning survives IP/port changes.
     pub host_key_alias: String,
+    /// QEMU guest CID when the instance has a vhost-vsock device; 0 means
+    /// no ssh-over-vsock control path is available for this instance.
+    pub vsock_cid: u32,
+    /// Whether the baked provisioning generation includes creance-sshwire.
+    /// A CID alone is not enough: pre-generation-2 disks have the device but
+    /// no guest listener on the control port.
+    pub vsock_control_ready: bool,
 }
 
 /// The root every instance of this profile lives under — gate records,
@@ -436,7 +443,7 @@ pub fn guest_script(profile: &str, instance: &str, script: &str) -> Result<Strin
     let mut cmd = {
         let target = ssh_target(profile, instance)?;
         let mut cmd = Command::new("ssh");
-        apply_ssh_options(&mut cmd, &target);
+        apply_ssh_options(&mut cmd, &target)?;
         cmd.arg("-o")
             .arg("StrictHostKeyChecking=yes")
             .arg("127.0.0.1")
@@ -462,7 +469,10 @@ pub fn guest_script(profile: &str, instance: &str, script: &str) -> Result<Strin
 /// Applies the cage ssh discipline to a Command: our key, pinned host key,
 /// the generated identity, no control sockets, batch mode. The destination
 /// (and any remote command) is appended by the caller.
-pub fn apply_ssh_options(cmd: &mut std::process::Command, target: &SshTarget) {
+pub fn apply_ssh_options(
+    cmd: &mut std::process::Command,
+    target: &SshTarget,
+) -> Result<(), String> {
     strip_env(cmd);
     cmd.arg("-p")
         .arg(target.port.to_string())
@@ -488,6 +498,42 @@ pub fn apply_ssh_options(cmd: &mut std::process::Command, target: &SshTarget) {
     // -o for a name, so a caller's later override would be silently dead.
     // The first-ever connect (runner::wait_ssh) passes accept-new to pin
     // the key; every later consumer passes yes.
+    match crate::control::requested_control_transport()? {
+        crate::control::ControlTransport::Ip => {}
+        crate::control::ControlTransport::Vsock => {
+            if target.vsock_cid == 0 {
+                return Err(format!(
+                    "{}=vsock 要求实例带 vhost-vsock；当前实例没有可用 CID",
+                    crate::control::CONTROL_TRANSPORT_ENV
+                ));
+            }
+            if !target.vsock_control_ready {
+                return Err(format!(
+                    "{}=vsock 要求 generation>=2 的 provisioning；请重建环境以安装 creance-sshwire",
+                    crate::control::CONTROL_TRANSPORT_ENV
+                ));
+            }
+            let exe = std::env::current_exe()
+                .map_err(|e| format!("cannot resolve current exe for vsock ProxyCommand: {e}"))?
+                .to_string_lossy()
+                .into_owned();
+            cmd.arg("-o").arg(vsock_proxy_command(&exe, target));
+        }
+    }
+    Ok(())
+}
+
+fn vsock_proxy_command(exe: &str, target: &SshTarget) -> String {
+    format!(
+        "ProxyCommand={} control-stdio {} {}",
+        shell_quote(exe),
+        target.vsock_cid,
+        crate::vsockctl::SSH_VSOCK_PORT
+    )
+}
+
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\''"))
 }
 
 /// The ssh host-key alias for an instance — pining identity, not address.
@@ -541,6 +587,8 @@ pub fn ssh_target(profile: &str, instance: &str) -> Result<SshTarget, String> {
             key: paths::join(&home, "_config/user"),
             known_hosts: paths::join(&home, &format!("{instance}/ssh.known_hosts")),
             host_key_alias: host_key_alias(instance),
+            vsock_cid: 0,
+            vsock_control_ready: false,
         })
     }
     #[cfg(not(target_os = "macos"))]
@@ -844,5 +892,23 @@ mod tests {
         assert!(std::path::Path::new(&home).exists(), "own link must live");
         std::fs::remove_dir_all(&profile).unwrap();
         let _ = std::fs::remove_file(&home);
+    }
+
+    #[test]
+    fn vsock_proxy_command_shell_quotes_the_executable() {
+        let target = SshTarget {
+            port: 22,
+            user: "dev".to_owned(),
+            key: "key".to_owned(),
+            known_hosts: "kh".to_owned(),
+            host_key_alias: "alias".to_owned(),
+            vsock_cid: 12345,
+            vsock_control_ready: true,
+        };
+        assert_eq!(
+            vsock_proxy_command("/tmp/creance", &target),
+            "ProxyCommand='/tmp/creance' control-stdio 12345 2222"
+        );
+        assert_eq!(shell_quote("a'b"), "'a'\''b'");
     }
 }

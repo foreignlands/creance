@@ -120,6 +120,27 @@ Linux QEMU 则可以直接使用 host AF_VSOCK/UDS 形态，但应走同一 `Con
 
 注意现实约束：0.9.4 已把 ssh -R 恢复为唯一默认数据面，因为宿主 vsock bind/listen 成功不代表 guest→host 传输可用；嵌套虚拟化云内核上出现过连接直接 reset。wire-only 路线不是“直接打开现有 vsock 代码”——必须先加入端到端健康证据、传输失败回退和吞吐/背压测试，否则只是把已知静默坏死换个位置。
 
+### N1 低风险落地状态（2026-12-07 云端 Linux 实测）
+
+已落地的不是默认切换，而是一个显式 opt-in 的控制面 seam：
+
+- `creance-vm/src/control.rs` 定义 `ControlTransport::{Ip,Vsock}`；默认仍为 `Ip`，`CREANCE_CONTROL_TRANSPORT=vsock` 才启用实验路径，非法值直接失败。
+- QEMU `SshTarget` 现在携带 guest CID 与 provisioning generation；只有 generation≥2 的磁盘才被允许走 ssh-over-vsock，老磁盘给出“重建环境”错误而不是静默超时。
+- provision generation 2 安装 `creance-sshwire.service`：guest user 级 `VSOCK-LISTEN:2222` → `127.0.0.1:22`。认证仍是 sshd/pinned host key，不新增 trust bypass。
+- host 隐藏命令 `creance control-stdio <cid> <port>` 作为 ssh `ProxyCommand`；所有既有 ssh 调用点仍走同一个 `apply_ssh_options` 入口，因此 terminal、desktop `ssh -W`、exec、wire 材料推送共享同一 transport seam。
+- Tauri 壳也识别同一 helper 模式，避免桌面进程把自身路径写进 `ProxyCommand` 后无法执行。
+
+云端 scratch QEMU 实测（cid 已分配、guest 内临时启动同命令的 forwarder）：
+
+- vsock echo 在 stdin 保持打开时仍能双向收发；
+- 完整 OpenSSH over vsock 命令返回 `vsock-ssh-ok`；
+- `CREANCE_CONTROL_TRANSPORT=vsock creance shell` 集成路径返回 `integrated-vsock-ok`；
+- 未设置变量时默认 IP hostfwd 仍返回 `default-ip-ok`；非法 transport 值 fail-fast。
+
+这轮实测同时抓到两个实现级问题并已修复：AF_VSOCK connect 不受 ssh `ConnectTimeout` 保护，必须非阻塞 connect/poll 加 5 秒上限；ProxyCommand 的 stdout 是管道，Rust stdout 缓冲会把 ssh banner 藏到 EOF，必须每帧 flush。它们正是为什么不能把“socket 能开”当成健康证据。
+
+边界仍明确：这只是 host-initiated ssh 控制面证据；既有 guest-initiated wire 数据面（`VSOCK-CONNECT:2:<port>`）在嵌套云内核上的传输坏死问题没有因此被推翻。`vsock` 不是默认值，也不能在首次 provision 前假定可用；老 generation 1 环境需要重建才会拥有 sshwire。
+
 ### UDP/DNS/QUIC 策略
 
 wire-only 不改变现有 guest mihomo 语义：
@@ -171,7 +192,7 @@ wire-only 不改变现有 guest mihomo 语义：
 - direct DNS/IP 不是“超时”，而是没有上游 NIC 可发出；
 - cloud-init 不卡网络等待。
 
-云端嵌套环境的 AF_VSOCK 已经证明可能内核层 reset，因此 N2 的 vsock 端到端部分可能必须标注环境边界，不能伪造通过。
+云端嵌套环境的 guest-initiated AF_VSOCK 数据面曾证明可能内核层 reset；本轮仅证实 host-initiated ssh-over-vsock 在一个 scratch QEMU 环境可用。N2 的 wire 端到端部分仍必须独立验证并标注环境边界，不能伪造通过。
 
 ### N3：vz-native supervisor spike
 

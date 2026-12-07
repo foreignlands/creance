@@ -8,6 +8,7 @@
 
 pub mod bundle;
 pub mod config;
+pub mod control;
 pub mod deviceprofile;
 pub mod exit_policy;
 pub mod gateprobe;
@@ -32,6 +33,7 @@ compile_error!("creance-vm supports macOS and Linux only");
 pub mod tunnel;
 pub mod vm;
 pub mod vmname;
+pub mod vsockctl;
 
 /// The managed-proxy directory of a profile (tunnel pid lives there).
 pub fn proxy_dir(profile: &str) -> String {
