@@ -246,13 +246,13 @@ macOS 必须验证：
 默认切换前仍缺：
 
 1. **provision seal/reboot 编排**：当前首次 `up` 在 NAT 内完成 provisioning 后直接返回；显式 no-NIC 依赖人工/脚本 `stop` 再以实验 env 重启。默认化必须先把这个双阶段编排进产品生命周期，不能让第一台 agent boot 停留在 NAT。
-2. **长时稳定性与背压证据**：ssh-over-vsock control + 骑其上的 ssh -R wire 已证明可用，但还缺多小时 idle、并发终端/desktop、吞吐和大文件传输测试。
-3. **桌面/终端全通道回归**：`apply_ssh_options` 理论上让 shell、terminal WS、desktop `ssh -W`、gate 材料推送共享 boot contract，但 no-NIC 下还没有逐项录证。
+2. **长时稳定性证据**：ssh-over-vsock control + 骑其上的 ssh -R wire 已证明可用；2026-12-07 补测 20MiB guest→host 传输 0.37s 完成（约 54MiB/s，单点吞吐而非性能承诺），但还缺多小时 idle、并发长时间会话和 wire 大流量/背压测试。
+3. **桌面/终端全通道回归**：2026-12-07 已在 no-NIC boot 实机补验：terminal WebSocket 输入/输出闭环返回 `term-vsock-ok`；`/api/desktop/open` 成功后 desktop WebSocket 首帧为 `RFB 003.008\n`，证明 browser→serve WS→ssh -W→guest Xvnc 字节链经 boot-contract vsock 控制面工作。仍缺长时交互回归。
 4. **恢复/诊断产品化**：默认失败后用户不能依赖“记得设置两个隐藏 env”。需要显式诊断模式/命令与文档化恢复路径；自动回退 NAT 不能静默发生，否则会削弱拓扑保证。
 5. **macOS 等价路线**：vz-native supervisor skeleton 因 Mac 关机未开始。Linux 可先领先，但如果默认语义分裂，状态机、文档和 support 成本都要按平台明说。
 6. **老环境迁移**：generation<2 磁盘没有 boot-time sshwire；默认化必须把“重建/迁移”作为明确向导步骤，而不是启动失败。
 
-建议门禁：先完成 1–3，并把 4 写成用户可理解的恢复面；之后可以讨论 **Linux QEMU 新环境默认 no-NIC**，老环境和 macOS 继续 NAT 兼容。是否接受平台领先策略是业主决策，不应由实现侧静默发生。
+建议门禁：先完成 1，再补 2 的长时/大流量证据，并把 4 写成用户可理解的恢复面；之后可以讨论 **Linux QEMU 新环境默认 no-NIC**，老环境和 macOS 继续 NAT 兼容。是否接受平台领先策略是业主决策，不应由实现侧静默发生。
 
 ## 参考来源
 

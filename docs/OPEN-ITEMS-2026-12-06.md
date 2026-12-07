@@ -15,7 +15,7 @@
 | ├ F2 Xvnc 仍固定 1280x800，未跟随伪装分辨率 | ✅ | 已跟随 DeviceProfile；availHeight 不再做 Windows 任务栏假设 |
 | └ F6 浏览器仍带 `--no-sandbox` | ✅ | CfT `chrome_sandbox` 改 root-setuid，启动参数已移除 |
 | macOS 单出口第二层宿主侧方案 | 🟡 | spike 证明 host-held endpoint 可行；2026-12-07 R4 复审改走 wire-only/no-NIC 主线，透明 netstack 降为备选 |
-| control/wire transport 抽象 | 🟡 | 2026-12-07：Linux QEMU ssh-over-vsock 与显式 no-NIC runtime 实验路径已完成云端全生命周期实测（provision NAT → runtime no-NIC → 托管核心正路径 → fail-closed → 恢复 NAT）；wire-ready/健康证据已实现并完成真实 QEMU 状态链补验；QEMU boot contract 已持久化并驱动 `/api/status.runtime` 与后续 ssh 控制面（无 NIC boot 不再要求每个进程重复设置实验 env）。默认仍 NAT/IP/ssh -R；默认切换评审已出：暂不默认，缺 provision seal/reboot、长时/背压、桌面终端全通道、恢复面、macOS 等价路线与老环境迁移 |
+| control/wire transport 抽象 | 🟡 | 2026-12-07：Linux QEMU ssh-over-vsock 与显式 no-NIC runtime 实验路径已完成云端全生命周期实测（provision NAT → runtime no-NIC → 托管核心正路径 → fail-closed → 恢复 NAT）；wire-ready/健康证据已实现并完成真实 QEMU 状态链补验；QEMU boot contract 已持久化并驱动 `/api/status.runtime` 与后续 ssh 控制面（无 NIC boot 不再要求每个进程重复设置实验 env）。默认仍 NAT/IP/ssh -R；默认切换评审已出：暂不默认，缺 provision seal/reboot、长时/大流量 wire 证据、恢复面、macOS 等价路线与老环境迁移；桌面/终端通道已在 no-NIC 实机补验 |
 
 ## 二、stage0 / serve（`docs/REVIEW-2026-12-05-stage0.md` 明示保留）
 
