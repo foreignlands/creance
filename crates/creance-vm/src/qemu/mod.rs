@@ -426,11 +426,12 @@ fn write_marker(dir: &str) -> bool {
     if !std::fs::write(&marker, b"ok\n").is_ok() {
         return false;
     }
-    // Generation stamp (0.9.2): the guest-internal unit set (wire/gatewire/
-    // probe) is provision-time baked, so a disk built before the vsock
-    // generation can never grow a data plane. The stamp lets `up` name
-    // that drift instead of leaving a dead-egress mystery.
-    let _ = std::fs::write(paths::join(dir, "provision-gen"), b"1\n");
+    // Generation stamp: the guest-internal unit/resolver set is
+    // provision-time baked, so a disk built before generation 2 can never
+    // grow the boot-time sshwire control forwarder or the no-NIC resolver
+    // bootstrap. The stamp lets `up` name that drift instead of leaving a
+    // dead-control-plane mystery.
+    let _ = std::fs::write(paths::join(dir, "provision-gen"), b"2\n");
     true
 }
 
@@ -724,6 +725,10 @@ mod tests {
             assert!(write_marker(&dir), "{dir}");
             let marker = paths::join(&dir, "provisioned");
             assert_eq!(std::fs::read(&marker).unwrap(), b"ok\n");
+            assert_eq!(
+                std::fs::read(paths::join(&dir, "provision-gen")).unwrap(),
+                b"2\n"
+            );
             std::fs::write(&marker, b"keep\n").unwrap();
             assert!(!write_marker(&dir), "{dir}");
             assert_eq!(std::fs::read(&marker).unwrap(), b"keep\n");

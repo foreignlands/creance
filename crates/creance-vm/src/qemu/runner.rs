@@ -95,9 +95,40 @@ pub fn ensure_keypair(dir: &str) -> Result<String, String> {
     std::fs::read_to_string(&pub_key).map_err(|e| e.to_string())
 }
 
+const QEMU_RUNTIME_NETWORK_ENV: &str = "CREANCE_QEMU_RUNTIME_NETWORK";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RuntimeNetwork {
+    Nat,
+    None,
+}
+
+fn parse_runtime_network(requested: Option<&str>) -> Result<RuntimeNetwork, String> {
+    match requested.map(str::trim).filter(|v| !v.is_empty()) {
+        None | Some("nat") => Ok(RuntimeNetwork::Nat),
+        Some("none") => Ok(RuntimeNetwork::None),
+        Some(other) => Err(format!(
+            "{QEMU_RUNTIME_NETWORK_ENV} 只支持 nat/none，当前为 {other}"
+        )),
+    }
+}
+
 /// The full QEMU argument vector. Locked by unit tests: the topology
-/// contract (exactly one hostfwd, one 9p share) lives here.
+/// contract (exactly one hostfwd, one 9p share in the default NAT shape)
+/// lives here.
 pub fn build_args(inst: &Instance, dir: &str, state: &str) -> Result<Vec<String>, String> {
+    let network = parse_runtime_network(std::env::var(QEMU_RUNTIME_NETWORK_ENV).ok().as_deref())?;
+    let control = crate::control::requested_control_transport()?;
+    build_args_inner(inst, dir, state, network, control)
+}
+
+fn build_args_inner(
+    inst: &Instance,
+    dir: &str,
+    state: &str,
+    network: RuntimeNetwork,
+    control: crate::control::ControlTransport,
+) -> Result<Vec<String>, String> {
     if super::ARCH == "unsupported" {
         return Err("QEMU 后端当前仅支持 x86_64 Linux 主机".to_owned());
     }
@@ -123,6 +154,33 @@ pub fn build_args(inst: &Instance, dir: &str, state: &str) -> Result<Vec<String>
         }
     }
     let provisioned = Path::new(&paths::join(dir, "provisioned")).is_file();
+    let no_nic = match network {
+        RuntimeNetwork::Nat => false,
+        RuntimeNetwork::None => {
+            if !provisioned {
+                return Err(format!(
+                    "{QEMU_RUNTIME_NETWORK_ENV}=none 只能在完成首次 provisioning 后启用；首次启动仍需要临时 NAT"
+                ));
+            }
+            if control != crate::control::ControlTransport::Vsock {
+                return Err(format!(
+                    "{QEMU_RUNTIME_NETWORK_ENV}=none 要求 {}=vsock；否则 ssh 控制面会随 NIC 一起消失",
+                    crate::control::CONTROL_TRANSPORT_ENV
+                ));
+            }
+            if super::provision_generation(dir) < 2 {
+                return Err(format!(
+                    "{QEMU_RUNTIME_NETWORK_ENV}=none 要求 generation>=2 的 provisioning；请重建环境以安装 boot-time creance-sshwire"
+                ));
+            }
+            if hw_rec.cid == 0 {
+                return Err(format!(
+                    "{QEMU_RUNTIME_NETWORK_ENV}=none 要求实例硬件记录携带 virtio-vsock CID；请重建环境"
+                ));
+            }
+            true
+        }
+    };
     if provisioned && !Path::new(&paths::join(dir, "provision-gen")).is_file() {
         eprintln!(
             "注意：此环境由 vsock 数据面之前的 provisioning 创建，guest 内缺少 wire/gatewire \
@@ -142,29 +200,6 @@ pub fn build_args(inst: &Instance, dir: &str, state: &str) -> Result<Vec<String>
         // The boot disk: the instance's overlay of the verified base image.
         "-drive".into(),
         format!("file={disk},if=none,id=boot,format=qcow2,discard=on"),
-        // slirp user networking: unprivileged NAT, same posture as the
-        // macOS backend's usernet — the in-guest OUTPUT DROP firewall
-        // (provision script) is the enforcement plane, so first-boot
-        // provisioning (apt, node) still has a network until the lockdown
-        // lands. Once the instance is provisioned, `restrict=on` is the
-        // second line of defense: slirp drops every guest-initiated
-        // packet — even to the host — so a guest that defeats iptables
-        // still has no raw egress. The sanctioned path is unaffected:
-        // ssh rides hostfwd inbound, and the managed core is reached
-        // through the ssh -R channel, not raw IP. restrict cannot be
-        // toggled on a live VM, so it applies from the next boot.
-        "-netdev".into(),
-        format!(
-            "user,id=net0,{}hostfwd=tcp:127.0.0.1:{}-:22",
-            if provisioned { "restrict=on," } else { "" },
-            inst.ssh_local_port
-        ),
-        "-device".into(),
-        // virtio-net stays (model swap would strand the guest's rendered
-        // netplan — verified live). inst.hw_mac is pinned at setup: legacy
-        // records keep QEMU's default because their netplan was rendered
-        // for it; new instances carry the seeded real-vendor OUI.
-        format!("virtio-net-pci,netdev=net0,mac={}", inst.hw_mac),
         "-fsdev".into(),
         format!(
             "local,id=host0,path={},security_model=mapped-xattr",
@@ -192,6 +227,29 @@ pub fn build_args(inst: &Instance, dir: &str, state: &str) -> Result<Vec<String>
         "-smbios".into(),
         hw.smbios_type3,
     ];
+    if no_nic {
+        // QEMU creates a default user-mode NIC when no network option is
+        // present at all; no-NIC must be explicit or the topology claim is
+        // false (verified live: enp0s2 otherwise appears DOWN but present).
+        args.extend(["-nic".into(), "none".into()]);
+    } else {
+        // slirp user networking: unprivileged NAT, same posture as the
+        // macOS backend's usernet — the in-guest OUTPUT DROP firewall
+        // (provision script) is the enforcement plane, so first-boot
+        // provisioning (apt, node) still has a network until the lockdown
+        // lands. Once the instance is provisioned, `restrict=on` is the
+        // second line of defense. restrict cannot be toggled live.
+        args.extend([
+            "-netdev".into(),
+            format!(
+                "user,id=net0,{}hostfwd=tcp:127.0.0.1:{}-:22",
+                if provisioned { "restrict=on," } else { "" },
+                inst.ssh_local_port
+            ),
+            "-device".into(),
+            format!("virtio-net-pci,netdev=net0,mac={}", inst.hw_mac),
+        ]);
+    }
     // Disks: legacy records keep virtio-blk (their first boot rendered
     // for it); new instances get an ICH9 AHCI controller + OEM ATA
     // identify strings — a real laptop's storage topology, no Red Hat
@@ -426,6 +484,14 @@ mod tests {
         dir
     }
 
+    fn state_with_base() -> String {
+        let state = dir_with_files();
+        let base = super::super::image::base_image_path(&state, "amd64");
+        std::fs::create_dir_all(Path::new(&base).parent().unwrap()).unwrap();
+        std::fs::write(&base, b"x").unwrap();
+        state
+    }
+
     #[test]
     fn args_lock_the_topology_contract() {
         let dir = dir_with_files();
@@ -507,6 +573,115 @@ mod tests {
         let err = build_args(&inst(), &empty, &state).unwrap_err();
         assert!(err.contains("缺少实例文件"), "{err}");
         std::fs::remove_dir_all(&empty).unwrap();
+        std::fs::remove_dir_all(&state).unwrap();
+    }
+
+    #[test]
+    fn runtime_network_mode_is_explicit() {
+        assert_eq!(parse_runtime_network(None).unwrap(), RuntimeNetwork::Nat);
+        assert_eq!(
+            parse_runtime_network(Some("nat")).unwrap(),
+            RuntimeNetwork::Nat
+        );
+        assert_eq!(
+            parse_runtime_network(Some("none")).unwrap(),
+            RuntimeNetwork::None
+        );
+        assert!(parse_runtime_network(Some("off")).is_err());
+    }
+
+    #[test]
+    fn no_nic_runtime_removes_the_upstream_device() {
+        let dir = dir_with_files();
+        let state = state_with_base();
+        std::fs::write(
+            Path::new(&dir).join("provisioned"),
+            b"ok
+",
+        )
+        .unwrap();
+        std::fs::write(
+            Path::new(&dir).join("provision-gen"),
+            b"2
+",
+        )
+        .unwrap();
+        std::fs::write(
+            Path::new(&dir).join("hw.json"),
+            r#"{"version":1,"disks":"sata","cid":40001}"#,
+        )
+        .unwrap();
+        let args = build_args_inner(
+            &inst(),
+            &dir,
+            &state,
+            RuntimeNetwork::None,
+            crate::control::ControlTransport::Vsock,
+        )
+        .unwrap()
+        .join(" ");
+        assert!(!args.contains("-netdev"), "{args}");
+        assert!(!args.contains("virtio-net"), "{args}");
+        assert!(!args.contains("hostfwd="), "{args}");
+        assert!(args.contains("-nic none"), "{args}");
+        assert!(args.contains("vhost-vsock-pci,guest-cid=40001"), "{args}");
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&state).unwrap();
+    }
+
+    #[test]
+    fn no_nic_runtime_requires_provisioning_and_vsock_control() {
+        let dir = dir_with_files();
+        let state = state_with_base();
+        let err = build_args_inner(
+            &inst(),
+            &dir,
+            &state,
+            RuntimeNetwork::None,
+            crate::control::ControlTransport::Vsock,
+        )
+        .unwrap_err();
+        assert!(err.contains("完成首次 provisioning"), "{err}");
+        std::fs::write(
+            Path::new(&dir).join("provisioned"),
+            b"ok
+",
+        )
+        .unwrap();
+        let err = build_args_inner(
+            &inst(),
+            &dir,
+            &state,
+            RuntimeNetwork::None,
+            crate::control::ControlTransport::Ip,
+        )
+        .unwrap_err();
+        assert!(err.contains("=vsock"), "{err}");
+        let err = build_args_inner(
+            &inst(),
+            &dir,
+            &state,
+            RuntimeNetwork::None,
+            crate::control::ControlTransport::Vsock,
+        )
+        .unwrap_err();
+        assert!(err.contains("generation>=2"), "{err}");
+        std::fs::write(
+            Path::new(&dir).join("provision-gen"),
+            b"2
+",
+        )
+        .unwrap();
+        let err = build_args_inner(
+            &inst(),
+            &dir,
+            &state,
+            RuntimeNetwork::None,
+            crate::control::ControlTransport::Vsock,
+        )
+        .unwrap_err();
+        assert!(err.contains("virtio-vsock CID"), "{err}");
+        std::fs::remove_dir_all(&dir).unwrap();
         std::fs::remove_dir_all(&state).unwrap();
     }
 

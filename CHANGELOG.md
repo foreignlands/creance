@@ -17,6 +17,15 @@
 - **VmRuntime 网络能力词汇扩展**：`NetworkOwnership` 增加 `no-runtime-network`，
   正式记录 R4 复审后的目标形态——runtime 正常运行态无上游 NIC，应用出口经
   guest TUN + host-controlled wire；当前后端行为不变。
+- **QEMU no-NIC runtime 实验路径**：`CREANCE_QEMU_RUNTIME_NETWORK=none` 可在
+  已完成首次 provisioning 的实例上显式启动无上游 NIC 的 runtime；该模式强制要求
+  `CREANCE_CONTROL_TRANSPORT=vsock`，默认 NAT/hostfwd 不变。实现显式传 `-nic none`，
+  避免 QEMU 在完全缺省网络参数时自动补一张默认 user-mode NIC；`creance-sshwire`
+  改为开机即起、以 guest 非 root 用户运行的 system unit，避免 no-NIC 后 user manager
+  永远等不到第一次 IP ssh 登录；provision 同时写入全局 systemd-resolved 路由域，
+  无 networkd link 的 runtime boot 仍能经 TUN fake-ip 完成 DNS 自举。云端 scratch
+  已完成 provision NAT → runtime no-NIC → 托管核心正路径 → fail-closed → 恢复 NAT
+  全生命周期验证。
 - **ssh-over-vsock 控制面实验路径**：Linux QEMU 实例的 `SshTarget` 现在携带
   vsock CID 与 provisioning generation；provision generation 2 安装 guest
   `creance-sshwire.service`，host 可用显式 `CREANCE_CONTROL_TRANSPORT=vsock`

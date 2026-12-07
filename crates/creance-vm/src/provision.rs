@@ -259,10 +259,12 @@ WantedBy=default.target
 GATEWIREUNIT
 systemctl --global enable creance-gatewire.service
 # Experimental ssh-over-vsock control forwarder (R4): host ssh may later use
-# a ProxyCommand to reach guest sshd without any IP NIC. Inert until a host
-# connects; sshd authentication is unchanged. ssh -R/IP remains the default
-# until end-to-end vsock health evidence exists.
-cat > /etc/systemd/user/creance-sshwire.service <<'SSHWIREUNIT'
+# a ProxyCommand to reach guest sshd without any IP NIC. This must be a SYSTEM
+# unit: in the no-NIC shape there is no first IP ssh login that could start a
+# user manager, so a user unit would deadlock its own control plane. Inert
+# until a host connects; sshd authentication is unchanged. ssh -R/IP remains
+# the default until end-to-end vsock health evidence exists.
+cat > /etc/systemd/system/creance-sshwire.service <<'SSHWIREUNIT'
 [Unit]
 Description=creance ssh control forwarder
 ConditionPathExists=/dev/vsock
@@ -271,11 +273,16 @@ ConditionPathExists=/dev/vsock
 ExecStart=/usr/bin/socat VSOCK-LISTEN:2222,reuseaddr,fork TCP:127.0.0.1:22
 Restart=always
 RestartSec=3
+# /dev/vsock is world-rw on Ubuntu guests and the forwarder only needs to
+# connect sshd on loopback; root would be needless privilege inside the guest.
+User={username}
+Group={username}
+NoNewPrivileges=true
 
 [Install]
-WantedBy=default.target
+WantedBy=multi-user.target
 SSHWIREUNIT
-systemctl --global enable creance-sshwire.service
+systemctl enable creance-sshwire.service >/dev/null
 # Toolchain installs are best-effort (F-031) AND time-bounded (F-054):
 # `|| true` guards against failure, but a network BLACKHOLE neither
 # fails nor succeeds — the provisioner's own timeout then killed the
@@ -442,6 +449,17 @@ UseDNS=no
 UseDNS=no
 DNSDROPIN
 done
+# The per-link drop-ins above cannot exist in a no-NIC runtime boot: there
+# is no networkd link to attach them to. A global route-only domain keeps
+# systemd-resolved pointed at a real upstream address shape even with zero
+# physical interfaces; the query itself is still captured by the TUN core
+# fake-ip/dns-hijack path, or dropped fail-closed while the gate is closed.
+mkdir -p /etc/systemd/resolved.conf.d
+cat > /etc/systemd/resolved.conf.d/creance-dns.conf <<'RESOLVEDDROPIN'
+[Resolve]
+DNS=1.1.1.1
+Domains=~.
+RESOLVEDDROPIN
 systemctl restart systemd-networkd
 systemctl restart systemd-resolved
 
@@ -823,8 +841,8 @@ mod tests {
         let norm: String = s.chars().filter(|c| *c != '\'' && *c != '"').collect();
         assert_eq!(
             norm.matches("cat >").count(),
-            13,
-            "原基础文件 + creance-egress 四件（0.9.4）+ DNS drop-in 一件 + sshwire 一件；浏览器指纹扩展两件已随 JS 注入移除——{s}"
+            14,
+            "原基础文件 + creance-egress 四件（0.9.4）+ DNS drop-in 两件 + sshwire 一件；浏览器指纹扩展两件已随 JS 注入移除——{s}"
         );
         // Navigation/side-write verbs are banned outright: a `cd` into
         // the unit dir plus a relative `cat > x` writes a second unit
@@ -895,7 +913,7 @@ mod tests {
                         "systemctl restart egress-lock.service",
                         "systemctl --global enable creance-wire.service",
                         "systemctl --global enable creance-gatewire.service",
-                        "systemctl --global enable creance-sshwire.service",
+                        "systemctl enable creance-sshwire.service >/dev/null",
                         "systemctl enable --now creance-egress.path >/dev/null",
                         "systemctl restart systemd-networkd",
                         "systemctl restart systemd-resolved"
@@ -918,8 +936,8 @@ mod tests {
         }
         assert_eq!(
             norm.matches("systemd/").count(),
-            13,
-            "DNS drop-in adds /run+mkdir+cat three systemd/ paths (0.9.4 TUN 接管); M-094 adds one (EGRESSPATH_UNIT var)—{s}"
+            15,
+            "DNS drop-ins add /run+mkdir+cat systemd/ paths (0.9.4 TUN 接管 + no-NIC global resolver); M-094 adds one (EGRESSPATH_UNIT var)—{s}"
         );
         // F-096/F-098: the rules.v4 heredoc is checked STRUCTURALLY AND
         // EXECUTED. Structure: the `cat >` line is exactly the literal
@@ -1175,6 +1193,7 @@ mod tests {
             [
                 "creance-egress.path",
                 "creance-egress.service",
+                "creance-sshwire.service",
                 "egress-lock.service"
             ],
             "unexpected units: {units:?}"
@@ -1196,7 +1215,7 @@ mod tests {
                 "enable egress-lock.service",
                 "--global enable creance-wire.service",
                 "--global enable creance-gatewire.service",
-                "--global enable creance-sshwire.service",
+                "enable creance-sshwire.service",
                 "restart systemd-networkd",
                 "restart systemd-resolved",
                 "daemon-reload",
@@ -1273,12 +1292,23 @@ mod tests {
             "{wire}"
         );
 
+        assert!(
+            s.contains("cat > /etc/systemd/system/creance-sshwire.service"),
+            "sshwire must be a boot-time system unit, not login-dependent"
+        );
         let sshwire = s.split("SSHWIREUNIT").nth(1).expect("sshwire unit heredoc");
         assert!(
             sshwire.contains("ConditionPathExists=/dev/vsock")
                 && sshwire.contains("VSOCK-LISTEN:2222")
-                && sshwire.contains("TCP:127.0.0.1:22"),
+                && sshwire.contains("TCP:127.0.0.1:22")
+                && sshwire.contains("WantedBy=multi-user.target")
+                && sshwire.contains("User=dev0123abcd")
+                && sshwire.contains("NoNewPrivileges=true"),
             "sshwire must only expose sshd over vsock: {sshwire}"
+        );
+        assert!(
+            s.contains("/etc/systemd/resolved.conf.d/creance-dns.conf") && s.contains("Domains=~."),
+            "the no-NIC resolver bootstrap must not depend on a physical link"
         );
     }
 

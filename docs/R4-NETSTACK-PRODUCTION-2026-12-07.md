@@ -126,7 +126,7 @@ Linux QEMU 则可以直接使用 host AF_VSOCK/UDS 形态，但应走同一 `Con
 
 - `creance-vm/src/control.rs` 定义 `ControlTransport::{Ip,Vsock}`；默认仍为 `Ip`，`CREANCE_CONTROL_TRANSPORT=vsock` 才启用实验路径，非法值直接失败。
 - QEMU `SshTarget` 现在携带 guest CID 与 provisioning generation；只有 generation≥2 的磁盘才被允许走 ssh-over-vsock，老磁盘给出“重建环境”错误而不是静默超时。
-- provision generation 2 安装 `creance-sshwire.service`：guest user 级 `VSOCK-LISTEN:2222` → `127.0.0.1:22`。认证仍是 sshd/pinned host key，不新增 trust bypass。
+- provision generation 2 安装 system 级 `creance-sshwire.service`：`VSOCK-LISTEN:2222` → `127.0.0.1:22`。必须是开机即起的 system unit——no-NIC 后不存在“第一次 IP ssh 登录”来启动 user manager。认证仍是 sshd/pinned host key，不新增 trust bypass。
 - host 隐藏命令 `creance control-stdio <cid> <port>` 作为 ssh `ProxyCommand`；所有既有 ssh 调用点仍走同一个 `apply_ssh_options` 入口，因此 terminal、desktop `ssh -W`、exec、wire 材料推送共享同一 transport seam。
 - Tauri 壳也识别同一 helper 模式，避免桌面进程把自身路径写进 `ProxyCommand` 后无法执行。
 
@@ -184,15 +184,24 @@ wire-only 不改变现有 guest mihomo 语义：
 
 ### N2：Linux QEMU no-NIC 实验
 
-在 scratch profile 中验证：
+低风险实验路径已落地（2026-12-07）：`CREANCE_QEMU_RUNTIME_NETWORK=none` 只在已有 `provisioned` marker 的实例上生效，并强制要求 `CREANCE_CONTROL_TRANSPORT=vsock`；缺少任一条件都在 spawn 前 fail-fast。默认 `nat` 形态不变。首次 provisioning 仍走 NAT hostfwd；后续 runtime boot 可显式无 NIC。
 
-- provision boot 有 NAT，runtime boot 无 NIC；
-- guest 内 `ip link` 无 virtio-net；
-- mihomo TUN 仍可启动，wire 上游仍可解析为 127.0.0.1；
-- direct DNS/IP 不是“超时”，而是没有上游 NIC 可发出；
-- cloud-init 不卡网络等待。
+实现中抓到一个关键 QEMU 陷阱：只是省略 `-netdev/-device virtio-net` 并不等于无 NIC——QEMU 会补一张默认 user-mode NIC。实验分支必须显式传 `-nic none`。这也说明网络拓扑断言必须以 guest `ip link` 实证，不能以命令行“没写网卡”推断。
 
-云端嵌套环境的 guest-initiated AF_VSOCK 数据面曾证明可能内核层 reset；本轮仅证实 host-initiated ssh-over-vsock 在一个 scratch QEMU 环境可用。N2 的 wire 端到端部分仍必须独立验证并标注环境边界，不能伪造通过。
+scratch QEMU 全生命周期实测（2026-12-07，真实重建磁盘，不再手工对齐 generation）：
+
+- provision boot：`creance setup` 后首次 `creance up` 走默认 NAT/hostfwd，cloud-init `status: done`，行为 egress guard 通过；`provisioned=ok`，`provision-gen=2`。
+- runtime boot：`stop` 后以 `CREANCE_CONTROL_TRANSPORT=vsock CREANCE_QEMU_RUNTIME_NETWORK=none creance up` 启动，24 秒返回成功；qemu 进程含 `-nic none` 与 `vhost-vsock-pci`，无 `-netdev`/hostfwd。
+- 无 NIC 拓扑：guest `ip -o link` 在闸开前只有 `lo`；开闸、egress core 启动后为 `lo,creance0`，没有任何 `enp*`/上游 NIC。测试后恢复默认 NAT，guest 重新出现 `enp0s3` 且默认 IP ssh 控制可用；随后又在默认 NAT 形态完成 `gate-open` + `curl https://example.com` 200 回归，证明全局 resolver 改动没有破坏默认路径。
+- boot/systemd 语义：`systemctl is-system-running=running`；`systemd-networkd-wait-online` 在无 NIC boot 为 `inactive` 而不是 degraded，不阻塞 `up`。boot-time `creance-sshwire.service` 自动 active，且以 guest 非 root 用户运行（`/dev/vsock` world-rw，无需 root）。
+- 控制面：ssh/exec/gate/wire 推送均经 `control-stdio` + AF_VSOCK 工作；`ssh -R` wire tunnel 也骑在同一 ssh-over-vsock 控制连接上，无需 guest-initiated vsock 数据面。
+- DNS 自举：无 networkd link 时原 per-link drop-in 不存在，systemd-resolved 会报 “No appropriate name servers or networks”。provision 现在写入全局 `resolved.conf.d`（`DNS=1.1.1.1`、`Domains=~.`）；无 NIC boot 中 resolved 仍有全局路由域，查询再被 TUN fake-ip/dns-hijack 捕获。
+- 托管核心正路径：托管核心（direct-egress 节点）+ `gate-open` 后，guest wire listener 存在、`creance-egress` active、`resolvectl query example.com` 返回 `198.18.0.5` fake-ip，`curl https://example.com` 返回 200，出口 IP 可观测。因 runtime 无 NIC，这个 200 不可能是 guest 直连。
+- fail-closed 精确形态：`gate-close` 后 guest wire listener 消失，`curl https://example.com` 与 numeric `https://1.1.1.1/` 都返回 `000`，OpenSSL 侧为 `SSL_ERROR_SYSCALL`；wire 材料文件与 egress 服务仍可存在，但实际 loopback wire 已断开。
+- escape-test：guest 网络探针在 no-NIC + open 状态全部给出预期结果（`net-direct-egress PASS`、`net-dns-external PASS`、`net-ipv6 PASS`、`proxy-path PASS`；ICMP 按 TUN 语义诚实 SKIP）。本轮 scratch 的总退出码仍被无关的陈旧 `serve-token-*` host hygiene 项打红，不能误读为 no-NIC 网络失败。
+- wire 材料下发仍是 gate daemon 的异步同步：`gate-open` 返回后可能需要十秒级才看到 `.creance-wire`/listener/egress active。这不是 no-NIC 新引入的问题，但后续产品状态机应把“闸开”和“wire ready”分开建模。
+
+云端嵌套环境的 guest-initiated AF_VSOCK 数据面曾证明可能内核层 reset；本轮实证的是 host-initiated ssh-over-vsock 控制面以及骑其上的 ssh -R wire。它足以支撑 no-NIC 实验主线，但不能外推为所有 AF_VSOCK 数据面形态在所有宿主内核可用。
 
 ### N3：vz-native supervisor spike
 
@@ -209,17 +218,7 @@ macOS 必须验证：
 
 ## 对 VmRuntime 能力模型的修正
 
-`NetworkOwnership` 目前只有：
-
-- `BackendManaged`
-- `HostHeldEndpoint`
-- `UserModeNat`
-
-应增加一个更准确的形态：
-
-- `NoRuntimeNetwork`：runtime 正常运行态没有 guest NIC；所有应用出口经由 guest TUN + vsock wire。
-
-这比 `HostHeldEndpoint` 更强，也不应被表述成“网络能力缺失”。对 agent 产品语义来说，它是网络收口完成态。
+`NetworkOwnership` 已增加 `NoRuntimeNetwork`：runtime 正常运行态没有 guest NIC；所有应用出口经由 guest TUN + vsock/ssh wire。它比 `HostHeldEndpoint` 更强，也不应被表述成“网络能力缺失”。对 agent 产品语义来说，它是网络收口完成态。当前 `/api/status.runtime` 仍只是静态后端能力描述，不会因为是显式实验 boot 就动态改报 no-NIC；动态 runtime 状态建模属于 N4 前的工作。
 
 ## 最终建议
 

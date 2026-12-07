@@ -56,7 +56,7 @@
 - 先定义 runtime 能力边界：create/start/stop/delete、console/evidence、network endpoint、vsock/control、snapshot/suspend、identity/persona、resource metrics。
 - 现有 Lima/QEMU 路径保持行为不变；vz-native 作为后续 macOS runtime backend。
 - Linux 短期仍以原生 QEMU/KVM 为主；同时评估 cloud-hypervisor/Firecracker 是否值得引入。
-- 网络目标是宿主持有 endpoint + 托管 egress，而不是依赖 guest iptables 自觉。
+- 网络目标按 R4 修正为 wire-only/no-NIC + vsock/ssh 控制面；host-held endpoint 与透明 netstack 只保留为未来原始 IP 需求备选。
 
 ## 五、明确不做
 
@@ -76,3 +76,7 @@
 ## 2026-12-07 后续修正
 
 R4 网络路线复审完成：优先 wire-only/no-NIC + vsock 控制面；透明 netstack 降级为未来原始 IP 需求的备选。详见 `R4-NETSTACK-PRODUCTION-2026-12-07.md`。
+
+### 2026-12-07 N2 状态修正
+
+Linux QEMU provision/runtime 双阶段实验已完成云端全生命周期验证：provision NAT、runtime 显式 no-NIC、ssh-over-vsock 控制面、ssh -R wire、fake-ip DNS、自托管核心正路径、fail-closed与恢复 NAT均实证。默认行为仍未切换；wire-ready 健康建模与 vz-native 默认化评审属于下一阶段。
