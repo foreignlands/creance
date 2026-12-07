@@ -460,25 +460,9 @@ pub fn cmd_up() -> i32 {
         // boot must use NAT+IP because provisioning itself installs the
         // boot-time sshwire unit; only after the egress proof and marker can
         // we stop that temporary boot and reboot without the upstream NIC.
-        #[cfg(target_os = "linux")]
-        let seal_requested = matches!(
-            creance_vm::qemu::runner::requested_runtime_network(),
-            Ok(creance_vm::runtime::RuntimeNetworkMode::None)
-        );
-        #[cfg(not(target_os = "linux"))]
-        let seal_requested = false;
-        // Recovery matters as much as the happy path: a crash after the
-        // marker but before the reboot must not strand the environment in
-        // the temporary NAT shape merely because the next verify call did
-        // not write the marker again.
-        #[cfg(target_os = "linux")]
-        let unsealed_boot =
-            creance_vm::runtime::live_boot_contract(&instance_dir).is_some_and(|contract| {
-                contract.network_mode == creance_vm::runtime::RuntimeNetworkMode::Nat.as_str()
-            });
-        #[cfg(not(target_os = "linux"))]
-        let unsealed_boot = false;
-        if seal_requested && (wrote || unsealed_boot) {
+        // Backend/env interpretation and recovery from a live temporary NAT
+        // contract stay behind the creance-vm boundary.
+        if creance_vm::runtime::provision_seal_reboot_needed(&instance_dir, wrote) {
             println!("正在 seal：停止临时 provisioning NAT，并以无运行时网卡形态重启");
             let stop_code = creance_vm::vm::stop_vm(&profile, &instance);
             if stop_code != 0 {

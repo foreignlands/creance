@@ -217,7 +217,8 @@ pub fn diagnose(profile: &str, config_path: &str) -> Vec<Check> {
 
     // The environment VM, if it was ever created.
     let instance = vm::instance_name(profile, &vm::environment_dir(profile));
-    if Path::new(&vm::instance_marker(profile, &instance)).exists() {
+    let instance_exists = Path::new(&vm::instance_marker(profile, &instance)).exists();
+    if instance_exists {
         out.push(Check {
             status: Status::Ok,
             name: "environment",
@@ -229,6 +230,107 @@ pub fn diagnose(profile: &str, config_path: &str) -> Vec<Check> {
             name: "environment",
             detail: format!("no instance yet; `creance setup` creates {instance}"),
         });
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let requested_network = creance_vm::runtime::requested_boot_network_mode();
+        let requested_control = creance_vm::control::requested_control_transport();
+        let request_bad = requested_network.is_err() || requested_control.is_err();
+        let network_text = match &requested_network {
+            Ok(mode) => mode.as_str().to_owned(),
+            Err(e) => format!("invalid ({e})"),
+        };
+        let control_text = match &requested_control {
+            Ok(mode) => mode.as_str().to_owned(),
+            Err(e) => format!("invalid ({e})"),
+        };
+        out.push(Check {
+            status: if request_bad { Status::Warn } else { Status::Ok },
+            name: "runtime request",
+            detail: format!(
+                "next boot network={network_text} control={control_text}; live boot contract remains authoritative while the VM is running"
+            ),
+        });
+
+        let mut sealed_relevant = matches!(
+            requested_network,
+            Ok(creance_vm::runtime::RuntimeNetworkMode::None)
+        ) || matches!(
+            requested_control,
+            Ok(creance_vm::control::ControlTransport::Vsock)
+        );
+        if instance_exists {
+            match creance_vm::qemu::runtime_instance_facts(profile, &instance) {
+                Ok(facts) => {
+                    let generation = facts.provision_generation;
+                    let cid = facts.vsock_cid;
+                    let provisioned = facts.provisioned;
+                    let running = vm::instance_running(profile, &instance);
+                    let live = facts.live_boot_contract;
+                    let recorded = facts.recorded_boot_contract;
+                    sealed_relevant = sealed_relevant
+                        || live
+                            .as_ref()
+                            .is_some_and(|boot| boot.network_mode == "none")
+                        || recorded
+                            .as_ref()
+                            .is_some_and(|boot| boot.network_mode == "none");
+                    let contract = if let Some(boot) = &live {
+                        format!(
+                            "live {}/{} pid={}",
+                            boot.network_mode, boot.control_transport, boot.pid
+                        )
+                    } else if let Some(boot) = &recorded {
+                        format!(
+                            "stale-or-stopped {}/{} pid={}",
+                            boot.network_mode, boot.control_transport, boot.pid
+                        )
+                    } else {
+                        "absent".to_owned()
+                    };
+                    let ready = generation >= 2 && cid != 0;
+                    let contract_ok = !running || live.is_some();
+                    let topology_problem = sealed_relevant && (!ready || !contract_ok);
+                    out.push(Check {
+                        status: if topology_problem {
+                            Status::Warn
+                        } else {
+                            Status::Ok
+                        },
+                        name: "runtime topology",
+                        detail: format!(
+                            "proof={provisioned} generation={generation} vsock_cid={cid} boot_contract={contract}"
+                        ),
+                    });
+                    if sealed_relevant && !ready {
+                        out.push(Check {
+                            status: Status::Warn,
+                            name: "runtime migration",
+                            detail: "该磁盘缺少 generation>=2 的 boot-time sshwire/vsock 条件；如要实验 no-NIC，请备份工作区后 `creance stop && creance setup` 重建".to_owned(),
+                        });
+                    } else if sealed_relevant && running && live.is_none() {
+                        out.push(Check {
+                            status: Status::Warn,
+                            name: "runtime migration",
+                            detail: "运行中的 boot 没有 live boot contract；用当前版本重启一次后，状态面与 ssh 控制面才能继承真实拓扑".to_owned(),
+                        });
+                    }
+                }
+                Err(e) => out.push(Check {
+                    status: Status::Warn,
+                    name: "runtime topology",
+                    detail: e,
+                }),
+            }
+        }
+        if sealed_relevant {
+            out.push(Check {
+                status: Status::Ok,
+                name: "runtime recovery",
+                detail: "sealed/no-NIC 控制面不可用时的显式诊断回退：同一 profile 先 `creance stop`，再以 `CREANCE_QEMU_RUNTIME_NETWORK=nat CREANCE_CONTROL_TRANSPORT=ip creance up` 启动；产品不会静默自动回退".to_owned(),
+            });
+        }
     }
     out
 }
@@ -309,6 +411,8 @@ mod tests {
             "ssh",
             #[cfg(not(target_os = "macos"))]
             "curl",
+            #[cfg(not(target_os = "macos"))]
+            "runtime request",
             "mihomo core",
             "config",
             "disk",

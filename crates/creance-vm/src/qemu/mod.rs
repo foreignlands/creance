@@ -565,25 +565,50 @@ pub fn list(profile: &str) -> i32 {
     0
 }
 
-/// Prints instance diagnostics.
-pub fn doctor(profile: &str) -> i32 {
-    if let Err(e) = runner::require_tools() {
-        eprintln!("{e}");
-        return 1;
-    }
-    match runner::kvm_available() {
-        Ok(()) => println!("kvm: /dev/kvm 可用"),
-        Err(e) => println!("kvm: {e}"),
-    }
-    list(profile)
-}
-
 /// The ssh coordinates, reconstructed from the instance record.
 fn provision_generation(dir: &str) -> u32 {
     std::fs::read_to_string(paths::join(dir, "provision-gen"))
         .ok()
         .and_then(|s| s.trim().parse::<u32>().ok())
         .unwrap_or(0)
+}
+
+/// Provision facts diagnostics may read without knowing marker filenames or
+/// generation storage layout. The first bool is the proof marker's presence;
+/// the integer is the provisioning generation (0 = legacy/unknown).
+fn provision_state(dir: &str) -> (bool, u32) {
+    (
+        Path::new(&paths::join(dir, "provisioned")).exists(),
+        provision_generation(dir),
+    )
+}
+
+/// Runtime topology facts for diagnostics. Keeping the path/marker/hw record
+/// assembly inside qemu preserves the backend boundary: callers ask for facts,
+/// not for the instance directory layout.
+#[derive(Clone, Debug)]
+pub struct RuntimeInstanceFacts {
+    pub provisioned: bool,
+    pub provision_generation: u32,
+    pub vsock_cid: u32,
+    pub live_boot_contract: Option<crate::runtime::BootContract>,
+    pub recorded_boot_contract: Option<crate::runtime::BootContract>,
+}
+
+pub fn runtime_instance_facts(
+    profile: &str,
+    instance: &str,
+) -> Result<RuntimeInstanceFacts, String> {
+    load_instance(profile, instance)?;
+    let dir = instance_dir(profile, instance);
+    let (provisioned, generation) = provision_state(&dir);
+    Ok(RuntimeInstanceFacts {
+        provisioned,
+        provision_generation: generation,
+        vsock_cid: load_hw_dir(&dir).cid,
+        live_boot_contract: crate::runtime::live_boot_contract(&dir),
+        recorded_boot_contract: crate::runtime::load_boot_contract(&dir),
+    })
 }
 
 pub fn ssh_target(profile: &str, instance: &str) -> Result<SshTarget, String> {
@@ -664,6 +689,45 @@ mod tests {
         // Every setup mints a fresh cloud-init instance-id.
         let other = Instance::new("ws-0123abcd", &options(), 40022);
         assert_ne!(inst.instance_id, other.instance_id);
+    }
+
+    #[test]
+    fn runtime_instance_facts_hide_marker_layout() {
+        let profile = std::env::temp_dir()
+            .join(format!(
+                "creance-qemu-facts-{}",
+                crate::token()[..8].to_owned()
+            ))
+            .to_string_lossy()
+            .into_owned();
+        let instance = "ws-facts";
+        let dir = instance_dir(&profile, instance);
+        std::fs::create_dir_all(&dir).unwrap();
+        let inst = Instance::new(instance, &options(), 40022);
+        std::fs::write(
+            instance_file(&profile, instance),
+            serde_json::to_vec_pretty(&inst).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            paths::join(&dir, "provisioned"),
+            b"ok
+",
+        )
+        .unwrap();
+        std::fs::write(
+            paths::join(&dir, "provision-gen"),
+            b"2
+",
+        )
+        .unwrap();
+        let facts = runtime_instance_facts(&profile, instance).unwrap();
+        assert!(facts.provisioned);
+        assert_eq!(facts.provision_generation, 2);
+        assert_eq!(facts.vsock_cid, 0, "missing hw record is legacy zero");
+        assert!(facts.live_boot_contract.is_none());
+        assert!(facts.recorded_boot_contract.is_none());
+        std::fs::remove_dir_all(&profile).unwrap();
     }
 
     #[test]

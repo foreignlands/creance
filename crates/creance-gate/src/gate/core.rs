@@ -129,14 +129,6 @@ impl Gate {
         // fallback——wire 会静默坏死。ssh -R 复用已存在、已认证、
         // 跨 QEMU/Lima 一致的通道；vsock 代码保留但不再被选择，
         // 直到有端到端健康探针。Lima/macOS 与 legacy 记录本就读 0。
-        #[cfg(target_os = "linux")]
-        let hw_cid = {
-            let _recorded = creance_vm::qemu::load_hw(profile_dir, instance)
-                .map(|h| h.cid)
-                .unwrap_or(0);
-            0
-        };
-        #[cfg(not(target_os = "linux"))]
         let hw_cid: u32 = 0;
 
         let gate = Arc::new(Gate {

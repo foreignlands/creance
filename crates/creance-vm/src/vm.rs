@@ -710,31 +710,6 @@ pub fn delete(profile: &str, instance: &str) -> i32 {
     }
 }
 
-/// Prints instance diagnostics.
-pub fn doctor(profile: &str, _instance: &str) -> i32 {
-    #[cfg(target_os = "macos")]
-    {
-        match run_captured(profile, &["list", "--format", "json"]) {
-            Ok((true, text)) => {
-                print!("{text}");
-                0
-            }
-            Ok((false, text)) => {
-                eprint!("{text}");
-                1
-            }
-            Err(e) => {
-                eprintln!("cannot run limactl: {e}");
-                1
-            }
-        }
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        crate::qemu::doctor(profile)
-    }
-}
-
 /// Whether the named instance reports itself running.
 pub fn instance_running(profile: &str, instance: &str) -> bool {
     #[cfg(target_os = "macos")]

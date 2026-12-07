@@ -148,6 +148,42 @@ pub fn remove_boot_contract(instance_dir: &str) {
     let _ = std::fs::remove_file(boot_contract_path(instance_dir));
 }
 
+/// Network mode requested for a NEW boot on the current backend. Production
+/// backends default to NAT; experimental sealed boots are a backend-owned
+/// input and must not be visible to the product layer as qemu specifics.
+pub fn requested_boot_network_mode() -> Result<RuntimeNetworkMode, String> {
+    #[cfg(target_os = "linux")]
+    {
+        crate::qemu::runner::requested_runtime_network()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Ok(RuntimeNetworkMode::Nat)
+    }
+}
+
+fn seal_reboot_decision(
+    seal_requested: bool,
+    provisioning_proof_written: bool,
+    live_contract: Option<&BootContract>,
+) -> bool {
+    seal_requested
+        && (provisioning_proof_written
+            || live_contract
+                .is_some_and(|contract| contract.network_mode == RuntimeNetworkMode::Nat.as_str()))
+}
+
+/// Whether the just-verified boot is only the temporary provisioning shape
+/// and must be stopped/rebooted into the requested sealed runtime. This is
+/// the backend boundary for the orchestration layer: callers provide the
+/// provisioning proof fact, while env/backend interpretation and recovery
+/// from a live temporary contract stay inside creance-vm.
+pub fn provision_seal_reboot_needed(instance_dir: &str, provisioning_proof_written: bool) -> bool {
+    let seal_requested = matches!(requested_boot_network_mode(), Ok(RuntimeNetworkMode::None));
+    let live = live_boot_contract(instance_dir);
+    seal_reboot_decision(seal_requested, provisioning_proof_written, live.as_ref())
+}
+
 /// Capabilities the product layer may rely on. Absence means unavailable or
 /// unverified, never “probably present”.
 #[derive(Clone, Debug)]
@@ -276,5 +312,27 @@ mod tests {
         remove_boot_contract(&dir);
         assert!(load_boot_contract(&dir).is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn provision_seal_decision_covers_proof_and_recovery_contract() {
+        let nat = BootContract {
+            version: 1,
+            backend: "qemu-kvm".into(),
+            network_mode: "nat".into(),
+            control_transport: "ip".into(),
+            pid: 1,
+            started: "token".into(),
+            recorded_at: 1,
+        };
+        let none = BootContract {
+            network_mode: "none".into(),
+            control_transport: "vsock".into(),
+            ..nat.clone()
+        };
+        assert!(!seal_reboot_decision(false, true, Some(&nat)));
+        assert!(seal_reboot_decision(true, true, Some(&nat)));
+        assert!(seal_reboot_decision(true, false, Some(&nat)));
+        assert!(!seal_reboot_decision(true, false, Some(&none)));
+        assert!(!seal_reboot_decision(true, false, None));
     }
 }
