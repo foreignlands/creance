@@ -239,3 +239,22 @@ macOS 必须验证：
 - sing-tun gVisor stack：<https://github.com/SagerNet/sing-tun/blob/dev/stack_gvisor.go>
 - mihomo TUN 文档：<https://wiki.metacubex.one/en/config/inbound/tun/>
 - Lima/vsock 进程所有权调研参考：<https://github.com/archcorsair/drawbridge/blob/a3b23dfa/docs/transport.md>
+
+## wire-ready 健康证据建模（2026-12-07 设计约束）
+
+N2 实证同时暴露一个产品事实：`gate-open` 成功只代表授权窗口和 daemon 启动，不代表 wire 材料已经落到 guest。现阶段 daemon 会异步推送 `~/.creance-wire` 并用 state dir 内 `.wire-synced` 记录，因此短暂窗口内 UI 会看到“核心运行 + 闸门开”，但 guest 实际还没有可用 wire。下一轮不能把这段竞态隐藏掉，必须把状态说实。
+
+设计约束：
+
+1. **wire truth 归 gate daemon**。CLI/serve 不应靠猜 `.wire-synced` 文件直接宣称 ready：marker 只证明某次材料推送成功，不证明 transport 仍活着，也不证明它匹配当前 endpoint。
+2. 状态至少分 `off/syncing/ready/degraded/unknown`：
+   - `off`：gate closed 或 daemon 不存在；
+   - `syncing`：gate 非 closed，但材料尚未确认落到 guest；
+   - `ready`：材料匹配当前 endpoint，且当前 transport（ssh -R 或 vsock bridge）有存活证据；
+   - `degraded`：材料匹配但 transport 证据缺失/冲突，或 endpoint revision 漂移；
+   - `unknown`：legacy record/状态损坏，不能推断。
+3. `ready` 不能只用“端口能 connect”判断：宿主 loopback connect 证明的是托管核心入口，不证明 guest 侧通路。ssh -R 形态至少要核对 owned tunnel pid/start-token；vsock 形态要由 daemon 记录 bridge active/error。
+4. wire-ready 是健康/展示状态，不是新授权维度；它不得放宽 gate-open 授权，也不得让 UI 把 `syncing` 说成“已可联网”。
+5. SSH-over-vsock control + ssh -R wire 的 N2 主线与传统 IP control + ssh -R wire 共用同一状态语义；区别只在 transport evidence，不得分叉产品含义。
+
+实施入口建议：先扩展 gate daemon 的私有 status（它知道 record、proxy_port、bridge/tunnel ownership），再由 `/api/status.gate.wire` 生成类型暴露；UI 先只展示事实文案，不新增用户动作。这个改动触及 gate/serve 边界，按仓库纪律需要额外自审。
