@@ -39,11 +39,11 @@
 
 ## 四、生产级 / 发布（试用前必须）
 
-- **签名+公证未做**——`scripts/build-local-app.sh` 产物会被 Gatekeeper 拦，同事装不上
+- **签名+公证未做**——业主明确暂缓；`scripts/build-local-app.sh` 产物会被 Gatekeeper 拦，同事装不上
 - Tauri updater：自动更新 + 签名校验 + 回滚
-- mihomo/Ubuntu 镜像的外部工件 pin + SBOM（CfT 已有 sha256 pin，模式可复制）
+- 外部工件 pin + SBOM：mihomo 已有 sha256 pin；Ubuntu 镜像 pin/SBOM 与 release manifest 未闭环
 - 配置/状态文件版本化迁移；破坏性操作前磁盘快照（APFS clonefile）；crash-safe 写入
-- 托管 CI：`.github/workflows/ci.yml` 已存在 ✅；J1/J2 真实旅程自动化验收未做
+- 托管 CI：`.github/workflows/ci.yml` 已存在 ✅；Tauri app lockfile 已纳入 `scripts/ci.sh` ✅；release workflow 已静态收紧但未真实 tag 验证；J1/J2 真实旅程自动化验收未做
 - 一键导出诊断包（`diagnose.rs` 有基础，未接到 UI）
 
 ## 五、性能卖点（全部未开始）
