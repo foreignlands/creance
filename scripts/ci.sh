@@ -62,6 +62,11 @@ else
     echo "cargo-semver-checks not installed — API drift check skipped"
 fi
 echo "== probe inventory =="; sh scripts/check-probe-inventory.sh
+echo "== app lock =="
+# app/ is a separate cargo package, so the workspace checks above never
+# validate its lockfile. Keep the desktop shell in the same fail-closed
+# dependency discipline instead of discovering drift only on a developer Mac.
+(cd app && cargo check --locked)
 echo "== test =="; cargo test --locked
 echo "== release =="; cargo build --locked --release
 echo "OK"

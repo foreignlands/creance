@@ -26,6 +26,9 @@
   无 networkd link 的 runtime boot 仍能经 TUN fake-ip 完成 DNS 自举。云端 scratch
   已完成 provision NAT → runtime no-NIC → 托管核心正路径 → fail-closed → 恢复 NAT
   全生命周期验证。
+- **桌面壳锁定构建纳入 CI**：刷新 `app/Cargo.lock` 以补上 workspace crate 新增的
+  `fs4`/`ts-rs` 依赖，并让 `scripts/ci.sh` 显式执行 `(cd app && cargo check --locked)`；
+  否则 app 锁文件失配只会在开发者本机构建桌面壳时暴露。
 - **vz-native supervisor 生产化任务书**：新增
   `docs/BRIEF-2026-12-07-vznative-supervisor.md`，明确 per-environment supervisor
   持有 VZ VM/vsock/serial/network attachment，macOS 生产网络沿用 provision NAT +
