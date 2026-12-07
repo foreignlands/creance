@@ -97,16 +97,12 @@ pub fn ensure_keypair(dir: &str) -> Result<String, String> {
 
 const QEMU_RUNTIME_NETWORK_ENV: &str = "CREANCE_QEMU_RUNTIME_NETWORK";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RuntimeNetwork {
-    Nat,
-    None,
-}
-
-fn parse_runtime_network(requested: Option<&str>) -> Result<RuntimeNetwork, String> {
+fn parse_runtime_network(
+    requested: Option<&str>,
+) -> Result<crate::runtime::RuntimeNetworkMode, String> {
     match requested.map(str::trim).filter(|v| !v.is_empty()) {
-        None | Some("nat") => Ok(RuntimeNetwork::Nat),
-        Some("none") => Ok(RuntimeNetwork::None),
+        None | Some("nat") => Ok(crate::runtime::RuntimeNetworkMode::Nat),
+        Some("none") => Ok(crate::runtime::RuntimeNetworkMode::None),
         Some(other) => Err(format!(
             "{QEMU_RUNTIME_NETWORK_ENV} 只支持 nat/none，当前为 {other}"
         )),
@@ -126,7 +122,7 @@ fn build_args_inner(
     inst: &Instance,
     dir: &str,
     state: &str,
-    network: RuntimeNetwork,
+    network: crate::runtime::RuntimeNetworkMode,
     control: crate::control::ControlTransport,
 ) -> Result<Vec<String>, String> {
     if super::ARCH == "unsupported" {
@@ -155,8 +151,8 @@ fn build_args_inner(
     }
     let provisioned = Path::new(&paths::join(dir, "provisioned")).is_file();
     let no_nic = match network {
-        RuntimeNetwork::Nat => false,
-        RuntimeNetwork::None => {
+        crate::runtime::RuntimeNetworkMode::Nat => false,
+        crate::runtime::RuntimeNetworkMode::None => {
             if !provisioned {
                 return Err(format!(
                     "{QEMU_RUNTIME_NETWORK_ENV}=none 只能在完成首次 provisioning 后启用；首次启动仍需要临时 NAT"
@@ -578,14 +574,17 @@ mod tests {
 
     #[test]
     fn runtime_network_mode_is_explicit() {
-        assert_eq!(parse_runtime_network(None).unwrap(), RuntimeNetwork::Nat);
+        assert_eq!(
+            parse_runtime_network(None).unwrap(),
+            crate::runtime::RuntimeNetworkMode::Nat
+        );
         assert_eq!(
             parse_runtime_network(Some("nat")).unwrap(),
-            RuntimeNetwork::Nat
+            crate::runtime::RuntimeNetworkMode::Nat
         );
         assert_eq!(
             parse_runtime_network(Some("none")).unwrap(),
-            RuntimeNetwork::None
+            crate::runtime::RuntimeNetworkMode::None
         );
         assert!(parse_runtime_network(Some("off")).is_err());
     }
@@ -615,7 +614,7 @@ mod tests {
             &inst(),
             &dir,
             &state,
-            RuntimeNetwork::None,
+            crate::runtime::RuntimeNetworkMode::None,
             crate::control::ControlTransport::Vsock,
         )
         .unwrap()
@@ -637,7 +636,7 @@ mod tests {
             &inst(),
             &dir,
             &state,
-            RuntimeNetwork::None,
+            crate::runtime::RuntimeNetworkMode::None,
             crate::control::ControlTransport::Vsock,
         )
         .unwrap_err();
@@ -652,7 +651,7 @@ mod tests {
             &inst(),
             &dir,
             &state,
-            RuntimeNetwork::None,
+            crate::runtime::RuntimeNetworkMode::None,
             crate::control::ControlTransport::Ip,
         )
         .unwrap_err();
@@ -661,7 +660,7 @@ mod tests {
             &inst(),
             &dir,
             &state,
-            RuntimeNetwork::None,
+            crate::runtime::RuntimeNetworkMode::None,
             crate::control::ControlTransport::Vsock,
         )
         .unwrap_err();
@@ -676,7 +675,7 @@ mod tests {
             &inst(),
             &dir,
             &state,
-            RuntimeNetwork::None,
+            crate::runtime::RuntimeNetworkMode::None,
             crate::control::ControlTransport::Vsock,
         )
         .unwrap_err();

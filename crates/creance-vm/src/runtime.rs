@@ -56,6 +56,27 @@ impl NetworkOwnership {
     }
 }
 
+/// Runtime network topology selected for one boot. This is a boot-time
+/// contract, not a static backend capability: provisioning may temporarily
+/// use NAT while the normal runtime target is no upstream NIC.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RuntimeNetworkMode {
+    /// Backend/user-mode NAT is present for compatibility or provisioning.
+    Nat,
+    /// No upstream guest NIC is present; control and egress must use owned
+    /// non-IP channels plus the guest TUN/wire.
+    None,
+}
+
+impl RuntimeNetworkMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Nat => "nat",
+            Self::None => "none",
+        }
+    }
+}
+
 /// Control/evidence channels actually owned by creance today.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ControlChannel {
@@ -160,5 +181,11 @@ mod tests {
             NetworkOwnership::NoRuntimeNetwork.as_str(),
             "no-runtime-network"
         );
+    }
+
+    #[test]
+    fn runtime_network_mode_is_a_boot_contract() {
+        assert_eq!(RuntimeNetworkMode::Nat.as_str(), "nat");
+        assert_eq!(RuntimeNetworkMode::None.as_str(), "none");
     }
 }

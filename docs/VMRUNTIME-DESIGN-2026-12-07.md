@@ -125,6 +125,8 @@ pub trait VmRuntime {
 
 ### 阶段 R3：vz-native backend skeleton
 
+详细生产化任务书见 `docs/BRIEF-2026-12-07-vznative-supervisor.md`。核心变化：spike 不直接产品化，先生成 per-environment supervisor，由它持有 VM/vsock/serial/network attachment；网络按 R4 走 provision NAT + runtime no-NIC。
+
 macOS-only `vznative/`，只实现：
 
 - EFI raw image boot
@@ -169,4 +171,4 @@ macOS-only `vznative/`，只实现：
 
 ## 本轮结论
 
-R1 的最小 descriptor 已落地：`creance-vm/src/runtime.rs` 声明当前平台事实，`/api/status.runtime` 以生成类型暴露；未做后端选择或大重构。真正生产化 vz-native 前，必须先完成 R4 生产网络形态；2026-12-07 复审结论是优先 wire-only/no-NIC，而不是先写宿主机透明 netstack，否则会得到一个“能启动但不能给 agent 用”或“能联网但难审计”的 runtime。
+R1 的最小 descriptor 已落地：`creance-vm/src/runtime.rs` 声明当前平台事实，`/api/status.runtime` 以生成类型暴露；`RuntimeNetworkMode` 也已固化为 boot-time contract 词汇（nat/none），供 QEMU 实验与未来 vz-native 共用。未做后端选择或大重构。真正生产化 vz-native 前，必须先完成 R4 生产网络形态；2026-12-07 复审结论是优先 wire-only/no-NIC，而不是先写宿主机透明 netstack，否则会得到一个“能启动但不能给 agent 用”或“能联网但难审计”的 runtime。

@@ -26,6 +26,12 @@
   无 networkd link 的 runtime boot 仍能经 TUN fake-ip 完成 DNS 自举。云端 scratch
   已完成 provision NAT → runtime no-NIC → 托管核心正路径 → fail-closed → 恢复 NAT
   全生命周期验证。
+- **vz-native supervisor 生产化任务书**：新增
+  `docs/BRIEF-2026-12-07-vznative-supervisor.md`，明确 per-environment supervisor
+  持有 VZ VM/vsock/serial/network attachment，macOS 生产网络沿用 provision NAT +
+  runtime no-NIC；透明 netstack 不再是第一主线。`RuntimeNetworkMode` 固化为共享
+  boot-time contract（nat/none），供当前 QEMU 实验和未来 vz-native runtime 使用；
+  不改变默认 backend 或现有启动行为。
 - **ssh-over-vsock 控制面实验路径**：Linux QEMU 实例的 `SshTarget` 现在携带
   vsock CID 与 provisioning generation；provision generation 2 安装 guest
   `creance-sshwire.service`，host 可用显式 `CREANCE_CONTROL_TRANSPORT=vsock`

@@ -80,3 +80,7 @@ R4 网络路线复审完成：优先 wire-only/no-NIC + vsock 控制面；透明
 ### 2026-12-07 N2 状态修正
 
 Linux QEMU provision/runtime 双阶段实验已完成云端全生命周期验证：provision NAT、runtime 显式 no-NIC、ssh-over-vsock 控制面、ssh -R wire、fake-ip DNS、自托管核心正路径、fail-closed与恢复 NAT均实证。默认行为仍未切换；wire-ready 健康建模与 vz-native 默认化评审属于下一阶段。
+
+### 2026-12-07 vz-native supervisor 预备
+
+生产化任务书已写入 `docs/BRIEF-2026-12-07-vznative-supervisor.md`：核心是 per-environment supervisor 持有 VZ VM/vsock/serial/network attachment，网络沿用 provision NAT + runtime no-NIC，初期 wire 复用 ssh -R over ssh-over-vsock。云端低风险预备已把 `RuntimeNetworkMode` 固化为共享 boot contract；后续必须 Mac 实机按 G0-G10 验收矩阵推进。

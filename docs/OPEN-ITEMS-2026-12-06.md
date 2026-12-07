@@ -7,7 +7,7 @@
 
 | 事项 | 状态 | 入口 |
 |---|---|---|
-| P0 vz-native spike：macOS 直接驱动 Virtualization.framework，补单出口第二层；同时是 suspend/resume 性能卖点的前提 | ✅（spike 完成，生产化未开始） | spike 分支 `a904534`；生产化走 `VmRuntime` 抽象预备 |
+| P0 vz-native spike：macOS 直接驱动 Virtualization.framework，补单出口第二层；同时是 suspend/resume 性能卖点的前提 | ✅（spike 完成，生产化未开始） | spike 分支 `a904534`；生产化任务书 `docs/BRIEF-2026-12-07-vznative-supervisor.md` 已出，下一步需 Mac 实机做 supervisor skeleton |
 | P1 指纹纠偏 | 🟡 | `docs/BRIEF-2026-12-02-fingerprint-fixes.md` |
 | ├ F7 Datadog 遥测拦截 | ✅ | `TELEMETRY_KEYWORDS` REJECT 已落地 |
 | ├ MAIN world + all_frames 注入覆盖、弱断言修复 | ✅（消亡） | 2026-12-06 起 JS 注入整体移除，Worker/iframe/toString 旁路随攻击面消失 |
