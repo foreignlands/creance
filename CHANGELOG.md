@@ -26,6 +26,11 @@
   无 networkd link 的 runtime boot 仍能经 TUN fake-ip 完成 DNS 自举。云端 scratch
   已完成 provision NAT → runtime no-NIC → 托管核心正路径 → fail-closed → 恢复 NAT
   全生命周期验证。
+- **wire-ready 健康证据进入状态面**：gate daemon 现在同步计算并暴露
+  `wire: off/syncing/ready/degraded/unknown`；ready 必须同时满足 guest wire 材料匹配当前
+  endpoint 与 transport ownership 存活证据（当前 ssh -R 校验 owned pid/start-token），
+  不再把 `.wire-synced` marker 单独误当可用。`/api/status.gate.wire` 经生成类型暴露，
+  legacy 工作台闸门状态会显示通道同步/就绪/退化；该状态只用于健康展示，不参与授权放宽。
 - **release workflow 静态收紧**：`scripts/check-release-version.sh` 现在拒绝与
   workspace/app Cargo 版本不一致或形状非法的 tag；macOS/Linux release job 在构建前重新
   验证 committed UI artifacts 新鲜度，draft-release 创建前再次校验版本。`actionlint`

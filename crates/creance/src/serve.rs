@@ -1470,6 +1470,7 @@ fn status_json(ctx: &ServeCtx) -> api::StatusResponse {
             open_for_s: Some(status.open_for_s),
             max_open_s: Some(status.max_open_s),
             counts: Some(status.counts),
+            wire: status.wire.into(),
         })
     })()
     .unwrap_or_else(|| api::GateStatusResponse {
@@ -1481,6 +1482,10 @@ fn status_json(ctx: &ServeCtx) -> api::StatusResponse {
         open_for_s: None,
         max_open_s: None,
         counts: None,
+        wire: api::WireHealthResponse {
+            state: api::ApiWireState::Off,
+            detail: "gate daemon not running".into(),
+        },
     });
     let setup_completed = std::path::Path::new(&creance_vm::paths::join(
         &vm::state_dir(&ctx.profile),

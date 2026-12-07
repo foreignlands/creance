@@ -89,6 +89,44 @@ impl From<creance_gate::gate::GateState> for ApiGateState {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum ApiWireState {
+    Off,
+    Syncing,
+    Ready,
+    Degraded,
+    Unknown,
+}
+
+impl From<creance_gate::gate::WireState> for ApiWireState {
+    fn from(value: creance_gate::gate::WireState) -> Self {
+        match value {
+            creance_gate::gate::WireState::Off => Self::Off,
+            creance_gate::gate::WireState::Syncing => Self::Syncing,
+            creance_gate::gate::WireState::Ready => Self::Ready,
+            creance_gate::gate::WireState::Degraded => Self::Degraded,
+            creance_gate::gate::WireState::Unknown => Self::Unknown,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct WireHealthResponse {
+    pub state: ApiWireState,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub detail: String,
+}
+
+impl From<creance_gate::gate::WireHealth> for WireHealthResponse {
+    fn from(value: creance_gate::gate::WireHealth) -> Self {
+        Self {
+            state: value.state.into(),
+            detail: value.detail,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
 pub struct GateStatusResponse {
     pub state: ApiGateState,
     pub reason: String,
@@ -106,6 +144,7 @@ pub struct GateStatusResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub counts: Option<BTreeMap<String, u64>>,
+    pub wire: WireHealthResponse,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
@@ -402,6 +441,8 @@ pub fn typescript_declarations() -> String {
     decl::<Event>(&mut out, &cfg);
     decl::<EventsResponse>(&mut out, &cfg);
     decl::<ApiGateState>(&mut out, &cfg);
+    decl::<ApiWireState>(&mut out, &cfg);
+    decl::<WireHealthResponse>(&mut out, &cfg);
     decl::<GateStatusResponse>(&mut out, &cfg);
     decl::<ExitEvidenceResponse>(&mut out, &cfg);
     decl::<ExitPolicyStatus>(&mut out, &cfg);
@@ -492,6 +533,10 @@ mod tests {
                 open_for_s: None,
                 max_open_s: None,
                 counts: None,
+                wire: WireHealthResponse {
+                    state: ApiWireState::Off,
+                    detail: "gate daemon not running".into(),
+                },
             },
             timezone: None,
             locale: None,
@@ -508,7 +553,8 @@ mod tests {
                 "state":"closed",
                 "reason":"gate daemon not running",
                 "opened_at":0,
-                "lease_remaining_s":0
+                "lease_remaining_s":0,
+                "wire":{"state":"off","detail":"gate daemon not running"}
             })
         );
         assert_eq!(v["onboarding_complete"], false);

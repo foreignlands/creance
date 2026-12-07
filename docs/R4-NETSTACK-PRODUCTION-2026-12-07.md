@@ -257,4 +257,4 @@ N2 实证同时暴露一个产品事实：`gate-open` 成功只代表授权窗�
 4. wire-ready 是健康/展示状态，不是新授权维度；它不得放宽 gate-open 授权，也不得让 UI 把 `syncing` 说成“已可联网”。
 5. SSH-over-vsock control + ssh -R wire 的 N2 主线与传统 IP control + ssh -R wire 共用同一状态语义；区别只在 transport evidence，不得分叉产品含义。
 
-实施入口建议：先扩展 gate daemon 的私有 status（它知道 record、proxy_port、bridge/tunnel ownership），再由 `/api/status.gate.wire` 生成类型暴露；UI 先只展示事实文案，不新增用户动作。这个改动触及 gate/serve 边界，按仓库纪律需要额外自审。
+实施状态：gate daemon 已同步计算 `off/syncing/ready/degraded/unknown`，`/api/status.gate.wire` 经生成类型暴露，legacy 工作台只展示事实文案。当前 ssh -R 的 ready 证据是材料匹配 + owned tunnel pid/start-token；vsock wire 因生产路径仍禁用，bridge 活跃证据仍是未来强化项。该状态只用于健康展示，不参与授权放宽。

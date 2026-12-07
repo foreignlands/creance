@@ -68,11 +68,35 @@ fn gate_lifecycle_over_the_private_socket() {
     assert_eq!(status.state, GateState::Closed);
     assert_eq!(status.policy, POLICY);
     assert_eq!(status.run_id, record.run_id);
+    assert_eq!(status.wire.state, WireState::Off);
 
-    // Checking opens the check window and issues its id.
+    // Checking opens the check window and issues its id. Wire health is
+    // computed synchronously by the daemon: no marker yet means syncing,
+    // never a hopeful ready.
     let status = client.begin_check().unwrap();
     assert_eq!(status.state, GateState::Checking);
+    assert_eq!(status.wire.state, WireState::Syncing);
     let check_id = status.check_id.clone();
+
+    // A synced fallback marker plus an owned live ssh pid is the smallest
+    // honest ready shape; killing the process degrades without moving the
+    // marker. This pins readiness to transport evidence, not the file alone.
+    fs::write(
+        creance_vm::paths::join(&instance_dir, ".wire-synced"),
+        "PORT=17896\nMIGRATE-v1",
+    )
+    .unwrap();
+    let mut owned = std::process::Command::new("tail")
+        .args(["-f", "/dev/null"])
+        .spawn()
+        .unwrap();
+    let tunnel_pid = creance_vm::pidfile::proxy_pid_file(&profile, "tunnel.pid");
+    creance_vm::pidfile::write(&tunnel_pid, owned.id() as i32).unwrap();
+    assert_eq!(client.status().unwrap().wire.state, WireState::Ready);
+    owned.kill().unwrap();
+    owned.wait().unwrap();
+    assert_eq!(client.status().unwrap().wire.state, WireState::Degraded);
+    let _ = fs::remove_file(&tunnel_pid);
     assert!(!check_id.is_empty());
 
     // A grant bound to this window but missing required checks: refused
@@ -134,6 +158,7 @@ fn gate_lifecycle_over_the_private_socket() {
     let status = client.close("测试关闭").unwrap();
     assert_eq!(status.state, GateState::Closed);
     assert_eq!(status.reason, "测试关闭");
+    assert_eq!(status.wire.state, WireState::Off);
 
     // FINDING-008 regressions ------------------------------------
     // A grant while Closed is refused outright (Go: Checking-only).

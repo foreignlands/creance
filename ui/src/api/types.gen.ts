@@ -20,7 +20,11 @@ export type EventsResponse = { events: Array<Event>, };
 
 export type ApiGateState = "closed" | "checking" | "open";
 
-export type GateStatusResponse = { state: ApiGateState, reason: string, epoch?: number, opened_at: number, lease_remaining_s: number, open_for_s?: number, max_open_s?: number, counts?: { [key in string]: number }, };
+export type ApiWireState = "off" | "syncing" | "ready" | "degraded" | "unknown";
+
+export type WireHealthResponse = { state: ApiWireState, detail?: string, };
+
+export type GateStatusResponse = { state: ApiGateState, reason: string, epoch?: number, opened_at: number, lease_remaining_s: number, open_for_s?: number, max_open_s?: number, counts?: { [key in string]: number }, wire: WireHealthResponse, };
 
 export type ExitEvidenceResponse = { ip: string, country: string, observed_at: number, corroborated: boolean, };
 

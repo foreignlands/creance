@@ -43,7 +43,9 @@ async function refresh() {
     const lease = typeof s.gate?.lease_remaining_s === 'number' && s.gate.lease_remaining_s > 0
       ? ` · 租约 ${Math.ceil(s.gate.lease_remaining_s / 60)} 分钟`
       : '';
-    $('st-gate').textContent = `${gateState}${lease}`;
+    const wireLabels = {off:'关闭', syncing:'同步中', ready:'就绪', degraded:'退化', unknown:'未知'};
+    const wire = s.gate?.wire?.state ? ` · 通道${wireLabels[s.gate.wire.state] || s.gate.wire.state}` : '';
+    $('st-gate').textContent = `${gateState}${lease}${wire}`;
     $('st-exit').textContent = s.exit
       ? `${s.exit.ip || '—'} · ${s.exit.country || '未知'} · ${new Date((s.exit.observed_at || 0) * 1000).toLocaleTimeString()}`
       : '尚未验证';

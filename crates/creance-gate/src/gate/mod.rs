@@ -89,6 +89,24 @@ pub enum GateState {
     Open,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WireState {
+    Off,
+    Syncing,
+    Ready,
+    Degraded,
+    #[default]
+    Unknown,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct WireHealth {
+    pub state: WireState,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub detail: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GateStatus {
     pub state: GateState,
@@ -118,6 +136,10 @@ pub struct GateStatus {
     pub max_open_s: u64,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub counts: std::collections::BTreeMap<String, u64>,
+    /// Health of the guest wire, computed by the daemon from material sync
+    /// plus transport ownership. Display/evidence only; never authorization.
+    #[serde(default)]
+    pub wire: WireHealth,
 }
 
 #[derive(Debug, Deserialize)]
@@ -242,6 +264,7 @@ impl GateInner {
                 .unwrap_or(0),
             max_open_s: OPEN_MAX.as_secs(),
             counts: self.counts.clone(),
+            wire: WireHealth::default(),
         }
     }
 

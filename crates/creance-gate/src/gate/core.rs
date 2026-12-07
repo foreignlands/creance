@@ -23,6 +23,59 @@ impl Gate {
         let mut inner = lock_or_recover(&self.inner);
         self.close_with(&mut inner, reason);
     }
+
+    fn attach_wire(&self, status: GateStatus) -> GateStatus {
+        let wire = self.compute_wire_health(status.state == GateState::Closed);
+        GateStatus { wire, ..status }
+    }
+
+    fn compute_wire_health(&self, closed: bool) -> WireHealth {
+        if closed {
+            return WireHealth {
+                state: WireState::Off,
+                detail: "gate closed".to_owned(),
+            };
+        }
+        let vsock_active = lock_or_recover(&self.vbridge).is_some();
+        let tunnel_pid = creance_vm::pidfile::proxy_pid_file(&self.profile_dir, "tunnel.pid");
+        let transport_ready = if self.hw_cid != 0 && vsock_active {
+            true
+        } else {
+            creance_vm::pidfile::alive(&tunnel_pid)
+        };
+        let expected = if self.hw_cid != 0 && vsock_active {
+            format!("PORT={}", self.proxy_port)
+        } else {
+            format!("PORT={}\nMIGRATE-v1", self.proxy_port)
+        };
+        let marker = Path::new(&self.record_path)
+            .parent()
+            .map(|p| p.join(".wire-synced"));
+        let material_ready = marker
+            .and_then(|m| std::fs::read_to_string(m).ok())
+            .map(|m| m.trim() == expected)
+            .unwrap_or(false);
+        if !material_ready {
+            WireHealth {
+                state: WireState::Syncing,
+                detail: "wire material has not reached the guest yet".to_owned(),
+            }
+        } else if !transport_ready {
+            WireHealth {
+                state: WireState::Degraded,
+                detail: "wire material is synced but the transport is not alive".to_owned(),
+            }
+        } else {
+            WireHealth {
+                state: WireState::Ready,
+                detail: if self.hw_cid != 0 && vsock_active {
+                    "vsock wire transport is owned by the gate daemon".to_owned()
+                } else {
+                    "ssh reverse tunnel is owned and alive".to_owned()
+                },
+            }
+        }
+    }
     /// Starts a gate: creates the record in `instance_dir` (socket path,
     /// token, run id) and spawns the control server. The returned handle
     /// owns the gate's lifetime — dropping it stops the server and removes
@@ -615,10 +668,10 @@ impl Gate {
 
     /// The current status snapshot.
     pub fn status(&self) -> GateStatus {
-        self.inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .status(&self.run_id)
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let status = inner.status(&self.run_id);
+        drop(inner);
+        self.attach_wire(status)
     }
 
     /// Whether the published record still names THIS gate (F-028). A daemon
@@ -776,12 +829,18 @@ impl Gate {
                 // carry it back, tying the report to this window (Go's
                 // CheckID binding).
                 inner.check_id = creance_vm::token()[..16].to_owned();
-                (200, status_json(&inner.status(&self.run_id)))
+                (
+                    200,
+                    status_json(&self.attach_wire(inner.status(&self.run_id))),
+                )
             }
             "fault" => {
                 // Fault injection only stands during checking; it closes the gate.
                 self.close_with(&mut inner, "注入故障演练，外网保持关闭");
-                (200, status_json(&inner.status(&self.run_id)))
+                (
+                    200,
+                    status_json(&self.attach_wire(inner.status(&self.run_id))),
+                )
             }
             "grant" => {
                 // FINDING-008: Go only grants from the Checking state with
@@ -819,7 +878,10 @@ impl Gate {
                             inner.authorized_at = Some(Instant::now());
                             inner.lease = OPEN_LEASE;
                             inner.report = Some(report);
-                            (200, status_json(&inner.status(&self.run_id)))
+                            (
+                                200,
+                                status_json(&self.attach_wire(inner.status(&self.run_id))),
+                            )
                         }
                         _ => (409, error_json("安全报告缺失必需的通过项，外网保持关闭")),
                     }
@@ -834,7 +896,10 @@ impl Gate {
                         &command.reason
                     },
                 );
-                (200, status_json(&inner.status(&self.run_id)))
+                (
+                    200,
+                    status_json(&self.attach_wire(inner.status(&self.run_id))),
+                )
             }
             "proxy-revision" => match self.sync_proxy_revision_with(&mut inner) {
                 // F-036: only an ADOPTED change (or a rejected sync) closes
@@ -843,9 +908,15 @@ impl Gate {
                 // longer force-retires an open gate.
                 Ok(SyncOutcome::Adopted) => {
                     self.close_with(&mut inner, "代理节点已变更，等待重新检查");
-                    (200, status_json(&inner.status(&self.run_id)))
+                    (
+                        200,
+                        status_json(&self.attach_wire(inner.status(&self.run_id))),
+                    )
                 }
-                Ok(SyncOutcome::Unchanged) => (200, status_json(&inner.status(&self.run_id))),
+                Ok(SyncOutcome::Unchanged) => (
+                    200,
+                    status_json(&self.attach_wire(inner.status(&self.run_id))),
+                ),
                 Err(message) => {
                     self.close_with(&mut inner, &message);
                     (409, error_json(&message))
