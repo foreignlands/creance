@@ -45,7 +45,12 @@ async function refresh() {
       : '';
     const wireLabels = {off:'关闭', syncing:'同步中', ready:'就绪', degraded:'退化', unknown:'未知'};
     const wire = s.gate?.wire?.state ? ` · 通道${wireLabels[s.gate.wire.state] || s.gate.wire.state}` : '';
-    $('st-gate').textContent = `${gateState}${lease}${wire}`;
+    const cap = (gateState === 'open' || gateState === 'checking')
+      && typeof s.gate?.open_for_s === 'number'
+      && typeof s.gate?.max_open_s === 'number'
+      ? ` · 授权 ${Math.ceil(Math.max(0, s.gate.max_open_s - s.gate.open_for_s) / 60)} 分钟`
+      : '';
+    $('st-gate').textContent = `${gateState}${lease}${cap}${wire}`;
     const ownershipLabels = {
       'backend-managed': '后端托管网络',
       'host-held-endpoint': '宿主持有端点',
