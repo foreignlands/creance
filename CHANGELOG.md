@@ -35,6 +35,9 @@
   workspace/app Cargo 版本不一致或形状非法的 tag；macOS/Linux release job 在构建前重新
   验证 committed UI artifacts 新鲜度，draft-release 创建前再次校验版本。`actionlint`
   对 release/ci workflow 校验通过；尚未真实 tag 发版。
+- **Linux 托管 CI 补 Tauri 系统依赖**：app lockfile 检查进入 `scripts/ci.sh` 后，
+  干净的 ubuntu-24.04 runner 还必须显式安装 WebKitGTK/GTK 开发头文件；否则 `cargo check`
+  会在 glib/gio/gdk pkg-config 探测处失败。依赖清单按 Tauri v2 官方 Ubuntu 前置项固定。
 - **桌面壳锁定构建纳入 CI**：刷新 `app/Cargo.lock` 以补上 workspace crate 新增的
   `fs4`/`ts-rs` 依赖，并让 `scripts/ci.sh` 显式执行 `(cd app && cargo check --locked)`；
   否则 app 锁文件失配只会在开发者本机构建桌面壳时暴露。
