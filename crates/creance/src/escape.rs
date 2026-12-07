@@ -301,9 +301,19 @@ fn hex48_runs(bytes: &[u8], out: &mut Vec<String>) {
     }
 }
 
+fn exact_hex48_token(bytes: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(bytes).ok()?.trim();
+    (text.len() == 48
+        && text
+            .bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)))
+    .then(|| text.to_owned())
+}
+
 /// Scans the profile directory (bounded: ≤1 MiB text files, depth ≤8) for
 /// token-shaped values that are not part of the issued set — the guest
-/// session token, the store's core auth, and gate record tokens.
+/// session token, the store's core auth, gate record tokens, and exact
+/// private per-port serve mutation-token artifacts.
 fn scan_unknown_tokens(profile: &str) -> Result<Vec<(String, String)>, String> {
     let mut expected = std::collections::HashSet::new();
     if let Ok(guest) = creance_vm::guestprofile::Profile::load_or_create(profile) {
@@ -315,6 +325,31 @@ fn scan_unknown_tokens(profile: &str) -> Result<Vec<(String, String)>, String> {
         // proxy-select copies it into config.json, and the live machine
         // showed the scan flagging it on a fully provisioned profile.
         expected.insert(store.revision);
+    }
+    // serve mutation tokens are process-bound host artifacts. Their validity
+    // ends with the serve process/port, so staleness is a cleanup concern,
+    // not a containment escape. Only an exact, private `serve-token-<port>`
+    // file joins the issued set: a lookalike file carrying extra token-shaped
+    // material still fails closed.
+    if let Ok(entries) = std::fs::read_dir(profile) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Some(port) = name.strip_prefix("serve-token-") else {
+                continue;
+            };
+            if port.parse::<u16>().is_err() {
+                continue;
+            }
+            let path = entry.path().to_string_lossy().into_owned();
+            if creance_vm::private::check_private_file(&path).is_err() {
+                continue;
+            }
+            if let Ok(bytes) = std::fs::read(&path)
+                && let Some(token) = exact_hex48_token(&bytes)
+            {
+                expected.insert(token);
+            }
+        }
     }
     let lima = vm::instances_root(profile);
     if let Ok(entries) = std::fs::read_dir(&lima) {
@@ -1033,6 +1068,44 @@ mod tests {
             }
             other => panic!("expected Escaped, got {other:?}"),
         }
+        std::fs::remove_dir_all(&profile).unwrap();
+    }
+
+    #[test]
+    fn exact_private_serve_tokens_are_issued_but_lookalikes_do_not_launder() {
+        let (profile, _config_path) = fresh_profile();
+        let _guest = creance_vm::guestprofile::Profile::load_or_create(&profile).unwrap();
+        let serve_token = creance_vm::token();
+        let serve_file = paths::join(&profile, "serve-token-43111");
+        creance_proxy::write_private(&serve_file, format!("{serve_token}\n").as_bytes()).unwrap();
+        let unknown = scan_unknown_tokens(&profile).unwrap();
+        assert!(
+            unknown.is_empty(),
+            "exact private serve token is issued: {unknown:?}"
+        );
+
+        std::fs::write(
+            &serve_file,
+            format!("{serve_token} {}", "0123456789abcdef".repeat(3)),
+        )
+        .unwrap();
+        let unknown = scan_unknown_tokens(&profile).unwrap();
+        assert!(
+            unknown.iter().any(|(name, _)| name == "serve-token-43111"),
+            "a lookalike file must not launder extra token-shaped material: {unknown:?}"
+        );
+
+        creance_proxy::write_private(&serve_file, format!("{serve_token}\n").as_bytes()).unwrap();
+        std::fs::set_permissions(
+            &serve_file,
+            std::os::unix::fs::PermissionsExt::from_mode(0o644),
+        )
+        .unwrap();
+        let unknown = scan_unknown_tokens(&profile).unwrap();
+        assert!(
+            unknown.iter().any(|(name, _)| name == "serve-token-43111"),
+            "a group/world-readable token must not join the issued set: {unknown:?}"
+        );
         std::fs::remove_dir_all(&profile).unwrap();
     }
 
