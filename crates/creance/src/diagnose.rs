@@ -325,6 +325,17 @@ pub fn diagnose(profile: &str, config_path: &str) -> Vec<Check> {
                             detail: "运行中的 boot 没有 live boot contract；用当前版本重启一次后，状态面与 ssh 控制面才能继承真实拓扑".to_owned(),
                         });
                     }
+                    if sealed_relevant
+                        && (creance_vm::qemu::PROVISION_GENERATION_VSOCK
+                            ..creance_vm::qemu::CURRENT_PROVISION_GENERATION)
+                            .contains(&generation)
+                    {
+                        out.push(Check {
+                            status: Status::Warn,
+                            name: "runtime hardening",
+                            detail: "该磁盘支持 sshwire/vsock，但缺少 needrestart override；自动升级可能杀死控制会话。建议备份工作区后 `creance stop && creance setup` 重建".to_owned(),
+                        });
+                    }
                 }
                 Err(e) => out.push(Check {
                     status: Status::Warn,

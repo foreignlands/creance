@@ -175,7 +175,7 @@ fn build_args_inner(
     let no_nic = match network {
         crate::runtime::RuntimeNetworkMode::Nat => false,
         crate::runtime::RuntimeNetworkMode::None => {
-            if super::provision_generation(dir) < 2 {
+            if super::provision_generation(dir) < super::PROVISION_GENERATION_VSOCK {
                 return Err(
                     "runtime_network=none 要求 generation>=2 的 provisioning；请重建环境以安装 boot-time creance-sshwire"
                         .to_owned(),

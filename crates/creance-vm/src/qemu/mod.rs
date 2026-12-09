@@ -416,6 +416,12 @@ pub(crate) fn mark_provisioned(
     write_marker(&instance_dir(profile, instance))
 }
 
+/// Generation 2 added the boot-time sshwire/vsock control plane.
+pub const PROVISION_GENERATION_VSOCK: u32 = 2;
+/// Generation 3 adds the needrestart override that keeps unattended upgrades
+/// from killing that control plane.
+pub const CURRENT_PROVISION_GENERATION: u32 = 3;
+
 /// Separated from instance_dir so the write semantics themselves are
 /// testable (F-087): absent → write + true; present → false.
 fn write_marker(dir: &str) -> bool {
@@ -431,7 +437,10 @@ fn write_marker(dir: &str) -> bool {
     // grow the boot-time sshwire control forwarder or the no-NIC resolver
     // bootstrap. The stamp lets `up` name that drift instead of leaving a
     // dead-control-plane mystery.
-    let _ = std::fs::write(paths::join(dir, "provision-gen"), b"2\n");
+    let _ = std::fs::write(
+        paths::join(dir, "provision-gen"),
+        format!("{CURRENT_PROVISION_GENERATION}\n"),
+    );
     true
 }
 
@@ -804,7 +813,7 @@ mod tests {
             assert_eq!(std::fs::read(&marker).unwrap(), b"ok\n");
             assert_eq!(
                 std::fs::read(paths::join(&dir, "provision-gen")).unwrap(),
-                b"2\n"
+                b"3\n"
             );
             std::fs::write(&marker, b"keep\n").unwrap();
             assert!(!write_marker(&dir), "{dir}");
