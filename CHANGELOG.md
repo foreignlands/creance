@@ -3,6 +3,7 @@
 
 ## 2026-12-07（首次联网可用性修复）
 
+- **sshwire 防止被 needrestart 意外重启**：新 provision 写入 `/etc/needrestart/conf.d/creance-sshwire.conf`，延迟自动升级后的 libc 服务重启到下一次计划内 guest reboot；避免 unattended-upgrade/needrestart 杀死 socat cgroup 并中断 ssh-over-vsock 控制/wire。该判因与 Canonical Noble `sshd-vsock` 公开案例一致；已有磁盘需重建后才获得该硬化。
 - **no-NIC wire 两小时证据**：sealed QEMU 环境完成 2 小时 reauth-aware soak，118/118 次分钟级 HTTPS 探测成功，4 次授权续期全部成功，三轮 4 路并发 ×10MiB sustained/backpressure 全部成功；期间 sshwire 曾重启一次但 wire 在一个探针周期内自愈，证据按“服务级稳定+自愈”而非“单连接永不掉线”记录。
 - **runtime-mode 前置老磁盘迁移警告**：查询或设置 sealed no-NIC 时，若现有已 provisioned 磁盘缺少 generation>=2/cid 条件，会在下一次启动失败前明确提示备份并重建；未 provisioned 的新磁盘不误报。
 - **工作台显示 gate 单次授权倒计时**：状态卡在租约之外同时显示 30 分钟授权硬上限的剩余时间；长时运行接近重新检查授权点时，不再只能事后从关闸原因反推。

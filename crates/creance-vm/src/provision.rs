@@ -283,6 +283,14 @@ NoNewPrivileges=true
 WantedBy=multi-user.target
 SSHWIREUNIT
 systemctl enable creance-sshwire.service >/dev/null
+# Ubuntu needrestart otherwise restarts libc-linked services after unattended
+# upgrades. Restarting this forwarder kills the whole cgroup — including the
+# forked socat carrying the control session — so defer it until the next
+# planned guest reboot. Same failure shape as the Canonical sshd-vsock E2E.
+mkdir -p /etc/needrestart/conf.d
+cat > /etc/needrestart/conf.d/creance-sshwire.conf <<'NEEDRESTART'
+$nrconf{{override_rc}}{{qr(^creance-sshwire)}} = 0;
+NEEDRESTART
 # Toolchain installs are best-effort (F-031) AND time-bounded (F-054):
 # `|| true` guards against failure, but a network BLACKHOLE neither
 # fails nor succeeds — the provisioner's own timeout then killed the
@@ -841,8 +849,8 @@ mod tests {
         let norm: String = s.chars().filter(|c| *c != '\'' && *c != '"').collect();
         assert_eq!(
             norm.matches("cat >").count(),
-            14,
-            "原基础文件 + creance-egress 四件（0.9.4）+ DNS drop-in 两件 + sshwire 一件；浏览器指纹扩展两件已随 JS 注入移除——{s}"
+            15,
+            "原基础文件 + creance-egress 四件（0.9.4）+ DNS drop-in 两件 + sshwire/needrestart 两件；浏览器指纹扩展两件已随 JS 注入移除——{s}"
         );
         // Navigation/side-write verbs are banned outright: a `cd` into
         // the unit dir plus a relative `cat > x` writes a second unit
@@ -1309,6 +1317,11 @@ mod tests {
         assert!(
             s.contains("/etc/systemd/resolved.conf.d/creance-dns.conf") && s.contains("Domains=~."),
             "the no-NIC resolver bootstrap must not depend on a physical link"
+        );
+        assert!(
+            s.contains("/etc/needrestart/conf.d/creance-sshwire.conf")
+                && s.contains("$nrconf{override_rc}{qr(^creance-sshwire)} = 0;"),
+            "needrestart must defer the ssh control forwarder"
         );
     }
 
