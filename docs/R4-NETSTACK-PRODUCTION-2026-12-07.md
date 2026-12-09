@@ -127,6 +127,7 @@ Linux QEMU 则可以直接使用 host AF_VSOCK/UDS 形态，但应走同一 `Con
 - `creance-vm/src/control.rs` 定义 `ControlTransport::{Ip,Vsock}`；默认仍为 `Ip`，`CREANCE_CONTROL_TRANSPORT=vsock` 才启用实验路径，非法值直接失败。
 - QEMU `SshTarget` 现在携带 guest CID 与 provisioning generation；只有 generation≥2 的磁盘才被允许走 ssh-over-vsock，老磁盘给出“重建环境”错误而不是静默超时。
 - provision generation 2 安装 system 级 `creance-sshwire.service`：`VSOCK-LISTEN:2222` → `127.0.0.1:22`。必须是开机即起的 system unit——no-NIC 后不存在“第一次 IP ssh 登录”来启动 user manager。认证仍是 sshd/pinned host key，不新增 trust bypass。
+- provision generation 3 增加 `/etc/needrestart/conf.d/creance-sshwire.conf`：unattended-upgrade 后 needrestart 不得自动重启该 libc-linked forwarder；generation 2 磁盘仍可启动 no-NIC，但 doctor 会建议重建以获得控制面稳定性硬化。
 - host 隐藏命令 `creance control-stdio <cid> <port>` 作为 ssh `ProxyCommand`；所有既有 ssh 调用点仍走同一个 `apply_ssh_options` 入口，因此 terminal、desktop `ssh -W`、exec、wire 材料推送共享同一 transport seam。
 - Tauri 壳也识别同一 helper 模式，避免桌面进程把自身路径写进 `ProxyCommand` 后无法执行。
 
