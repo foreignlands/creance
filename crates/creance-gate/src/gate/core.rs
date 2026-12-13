@@ -5,18 +5,13 @@ fn status_json(s: &GateStatus) -> Vec<u8> {
 }
 
 impl Gate {
-    /// Close the gate and invalidate any in-flight/collected evidence.
-    /// Callers that already hold the evidence lock reset it themselves;
-    /// `try_lock` avoids a lock-order inversion with the sample handler.
+    /// Close the gate. `inner.close` advances the epoch, which retires every
+    /// sample and streak of the closed authorization at once: `EvidenceState`
+    /// is scoped by epoch, so this path must NOT touch the evidence slot.
+    /// Re-stamping or clearing it here is what let a late sample pass as
+    /// current (F-142), and it also raced the tick that holds the slot.
     fn close_with(&self, inner: &mut GateInner, reason: &str) {
         inner.close(reason);
-        if let Ok(mut ev) = self.evidence.try_lock() {
-            ev.result = None;
-            ev.in_flight = false;
-            ev.streak = 0;
-            ev.ticks = 0;
-            ev.epoch = inner.epoch;
-        }
     }
 
     fn close_locked(&self, reason: &str) {
@@ -145,6 +140,7 @@ impl Gate {
                 lease_started_at: None,
                 lease: CHECK_LEASE,
                 authorized_at: None,
+                open_max: OPEN_MAX,
                 report: None,
                 check_id: String::new(),
                 counts: std::collections::BTreeMap::new(),
@@ -190,7 +186,7 @@ impl Gate {
                 }
                 let mut inner = lock_or_recover(&watchdog.inner);
                 if let Some(authorized) = inner.authorized_at
-                    && authorized.elapsed() > OPEN_MAX
+                    && authorized.elapsed() > inner.open_max
                 {
                     watchdog
                         .close_with(&mut inner, "单次授权硬上限（30 分钟）到期，需重新检查授权");
@@ -453,31 +449,35 @@ impl Gate {
                 if open {
                     let mut ev = lock_or_recover(&watchdog.evidence);
                     ev.ticks = ev.ticks.saturating_add(1);
-                    if let Some(result) = ev.result.take() {
-                        ev.in_flight = false;
+                    if let Some(sampled) = ev.result.take() {
+                        if ev.in_flight == Some(sampled.epoch) {
+                            ev.in_flight = None;
+                        }
                         let mut inner = lock_or_recover(&watchdog.inner);
-                        match result {
-                            Ok((cfg, sample, corroborated)) => {
-                                if ev.epoch != inner.epoch {
-                                    // A sample from a previous authorization
-                                    // must never renew (or convict) this one.
-                                    ev.streak = 0;
+                        // The tag is the launch-time authorization. A sample
+                        // launched under an earlier epoch is not evidence
+                        // about this one: it must neither renew (or convict)
+                        // it, and it leaves the streak alone.
+                        match sampled.outcome {
+                            Ok((cfg, sample, corroborated)) if sampled.epoch == inner.epoch => {
                                 // Policy for renewal is the AUTHORIZED snapshot,
                                 // not whatever the config file says now; a
                                 // widened config must not widen an open gate.
-                                } else if let Some(reason) = evidence_verdict(
+                                if let Some(reason) = evidence_verdict(
                                     inner.recorded.as_ref().unwrap_or(&cfg),
                                     inner.report.as_ref(),
                                     &sample,
                                 ) {
                                     inner.close(&reason);
-                                    ev.streak = 0;
-                                    ev.ticks = 0;
-                                    ev.epoch = inner.epoch;
                                 } else {
                                     // 续约是挣来的：连续两个样本通过完整
                                     // verdict 才重置租期。单次采样不足，
                                     // 采样失败也不续约——租期耗尽照样收闸。
+                                    // 连续计数只认本代授权的样本。
+                                    if ev.streak_epoch != inner.epoch {
+                                        ev.streak = 0;
+                                        ev.streak_epoch = inner.epoch;
+                                    }
                                     ev.streak = ev.streak.saturating_add(1);
                                     if ev.streak >= 2 {
                                         inner.lease_started_at = Some(Instant::now());
@@ -515,30 +515,46 @@ impl Gate {
                                     }
                                 }
                             }
-                            Err(_) => {
+                            Err(_) if sampled.epoch == inner.epoch => {
                                 ev.streak = 0;
                                 *inner
                                     .counts
                                     .entry("exit_sample_failed".to_owned())
                                     .or_default() += 1;
                             }
+                            // 迟到的旧代际采样——通过、漂移或失败——只计数，不入判。
+                            _ => {
+                                *inner
+                                    .counts
+                                    .entry("exit_sample_stale".to_owned())
+                                    .or_default() += 1;
+                            }
                         }
                     }
-                    let has_baseline = lock_or_recover(&watchdog.inner)
-                        .report
-                        .as_ref()
-                        .and_then(|r| r.checks.get("exit_country"))
-                        .map(|c| !c.is_empty())
-                        .unwrap_or(false);
-                    if ev.ticks >= EVIDENCE_EVERY_TICKS && !ev.in_flight && has_baseline {
+                    // 同一把锁里取发射代际和基线：两者属于同一份授权快照。
+                    let (epoch, has_baseline) = {
+                        let inner = lock_or_recover(&watchdog.inner);
+                        (
+                            inner.epoch,
+                            inner
+                                .report
+                                .as_ref()
+                                .and_then(|r| r.checks.get("exit_country"))
+                                .map(|c| !c.is_empty())
+                                .unwrap_or(false),
+                        )
+                    };
+                    if ev.ticks >= EVIDENCE_EVERY_TICKS
+                        && ev.in_flight != Some(epoch)
+                        && has_baseline
+                    {
                         ev.ticks = 0;
-                        ev.in_flight = true;
-                        ev.epoch = lock_or_recover(&watchdog.inner).epoch;
+                        ev.in_flight = Some(epoch);
                         drop(ev);
                         let weak = Arc::downgrade(&watchdog);
                         std::thread::spawn(move || {
                             if let Some(g) = weak.upgrade() {
-                                let result = config::load(&g.config_path).and_then(|cfg| {
+                                let outcome = config::load(&g.config_path).and_then(|cfg| {
                                     cfg.resolved_proxy_url()
                                         .and_then(|u| {
                                             creance_net::egress::Egress::new(&u, &cfg.dns_url)
@@ -551,7 +567,16 @@ impl Gate {
                                         })
                                         .map(|(sample, corroborated)| (cfg, sample, corroborated))
                                 });
-                                lock_or_recover(&g.evidence).result = Some(result);
+                                let mut ev = lock_or_recover(&g.evidence);
+                                // 结果带着发射代际落地；上一代遗留的采样线程
+                                // 不得顶掉新一代已落地的结果。
+                                if ev
+                                    .result
+                                    .as_ref()
+                                    .is_none_or(|landed| landed.epoch <= epoch)
+                                {
+                                    ev.result = Some(SampledExit { epoch, outcome });
+                                }
                             }
                         });
                     }

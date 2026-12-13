@@ -819,18 +819,76 @@ fn open_gate_with_report(
     handle
 }
 
-fn inject_sample(
-    handle: &GateHandle,
-    result: Result<
-        (
-            creance_vm::config::Config,
-            creance_net::trace::ExitSample,
-            bool,
-        ),
-        String,
-    >,
-) {
-    lock_or_recover(&handle.gate.evidence).result = Some(result);
+type SampleOutcome = Result<
+    (
+        creance_vm::config::Config,
+        creance_net::trace::ExitSample,
+        bool,
+    ),
+    String,
+>;
+
+/// Lands a sample the way the real sampler does: tagged with the epoch it
+/// was launched under — here the authorization that is open right now.
+fn inject_sample(handle: &GateHandle, outcome: SampleOutcome) {
+    let epoch = lock_or_recover(&handle.gate.inner).epoch;
+    inject_sample_launched_under(handle, epoch, outcome);
+}
+
+/// Lands a sample tagged with an EARLIER authorization, i.e. a sampler that
+/// was in flight when the gate closed and finishes afterwards.
+fn inject_sample_launched_under(handle: &GateHandle, epoch: u64, outcome: SampleOutcome) {
+    lock_or_recover(&handle.gate.evidence).result = Some(SampledExit { epoch, outcome });
+}
+
+/// Waits until a watchdog tick has taken the landed sample. The slot holds
+/// one sample: injecting the next one on a fixed sleep can overwrite the
+/// previous one before the tick gets to it, and the first ticks after an
+/// open are slow (the wire is being raised).
+fn wait_sample_taken(handle: &GateHandle) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while lock_or_recover(&handle.gate.evidence).result.is_some() {
+        assert!(
+            Instant::now() < deadline,
+            "the watchdog never took the landed sample"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Re-authorizes the same gate the way a fresh gate-open flow leaves it: a
+/// check window, then Open with a report bound to the new window. Returns the
+/// new authorization's epoch.
+fn reauthorize(handle: &GateHandle, lease: Duration, country: &str, ip: &str) -> u64 {
+    {
+        let mut inner = lock_or_recover(&handle.gate.inner);
+        inner.state = GateState::Checking;
+        inner.opened_at = Some(Instant::now());
+        inner.lease_started_at = Some(Instant::now());
+        inner.authorized_at = None;
+        inner.lease = CHECK_LEASE;
+        inner.check_id = "reauthorized-window".to_owned();
+    }
+    let mut inner = lock_or_recover(&handle.gate.inner);
+    inner.state = GateState::Open;
+    inner.opened_at = Some(Instant::now());
+    inner.lease_started_at = Some(Instant::now());
+    inner.authorized_at = Some(Instant::now());
+    inner.lease = lease;
+    inner.recorded = Some(test_config());
+    let checks = [
+        ("exit_country".to_owned(), country.to_owned()),
+        ("exit_ip".to_owned(), ip.to_owned()),
+    ]
+    .into_iter()
+    .collect();
+    inner.report = Some(SafetyReport {
+        report_id: "r2".to_owned(),
+        run_id: handle.gate.run_id.clone(),
+        created_at: 1,
+        checks,
+    });
+    inner.epoch
 }
 
 fn test_config() -> creance_vm::config::Config {
@@ -937,18 +995,18 @@ fn open_lease_survives_101_seconds() {
                 inner.lease_started_at.map(|t| t.elapsed()),
             )
         };
-        let (streak, ticks, ev_epoch) = {
+        let (streak, ticks, in_flight) = {
             let ev = lock_or_recover(&handle.gate.evidence);
-            (ev.streak, ev.ticks, ev.epoch)
+            (ev.streak, ev.ticks, ev.in_flight)
         };
         println!(
-            "t={:?} state={:?} reason={:?} streak={} ticks={} ev_epoch={} inner_epoch={} lease_started={:?}",
+            "t={:?} state={:?} reason={:?} streak={} ticks={} in_flight={:?} inner_epoch={} lease_started={:?}",
             start.elapsed(),
             state,
             reason,
             streak,
             ticks,
-            ev_epoch,
+            in_flight,
             inner_epoch,
             opened
         );
@@ -995,14 +1053,29 @@ fn open_lease_soak_five_minutes() {
 #[test]
 fn failed_sample_does_not_renew_lease() {
     let (profile, config_path) = prepare_profile();
-    let handle = open_gate_with_report(
-        &profile,
-        &config_path,
-        "lease-fail",
-        Duration::from_millis(1500),
-    );
+    let handle =
+        open_gate_with_report(&profile, &config_path, "lease-fail", Duration::from_secs(3));
+    let started = lock_or_recover(&handle.gate.inner).lease_started_at;
     std::thread::sleep(Duration::from_millis(600));
     inject_sample(&handle, Err("upstream jitter".to_owned()));
+    // The sample is judged on a tick within ~0.5s. A failure must leave the
+    // lease clock exactly where it was: asserted on the clock itself, since
+    // a one-off renewal used to hide inside the window this test waited out
+    // before the gate expired anyway (F-143 mu1).
+    std::thread::sleep(Duration::from_millis(900));
+    {
+        let inner = lock_or_recover(&handle.gate.inner);
+        assert_eq!(inner.state, GateState::Open);
+        assert_eq!(
+            inner.lease_started_at, started,
+            "a failed sample must not move the lease clock"
+        );
+    }
+    assert_eq!(
+        lock_or_recover(&handle.gate.evidence).streak,
+        0,
+        "a failed sample must reset the passing streak"
+    );
     // Failure neither convicts nor renews: the dead-man switch fires on time.
     let deadline = Instant::now() + Duration::from_secs(3);
     let state = loop {
@@ -1089,6 +1162,249 @@ fn no_baseline_means_no_samples_no_renewal() {
 }
 
 #[test]
+fn no_baseline_never_launches_a_sampler() {
+    // F-143 mu3：没有国别基线就不该发射采样。直接把节拍计数拨到发射
+    // 线上——发射过就会归零，没发射就一直往上数。
+    let (profile, config_path) = prepare_profile();
+    let handle = open_gate_with_report(&profile, &config_path, "lease-nobase-launch", OPEN_LEASE);
+    lock_or_recover(&handle.gate.inner).report = Some(SafetyReport {
+        report_id: "r".to_owned(),
+        run_id: handle.gate.run_id.clone(),
+        created_at: 1,
+        checks: Default::default(),
+    });
+    lock_or_recover(&handle.gate.evidence).ticks = EVIDENCE_EVERY_TICKS;
+    std::thread::sleep(Duration::from_millis(1300));
+    {
+        let ev = lock_or_recover(&handle.gate.evidence);
+        assert!(
+            ev.ticks >= EVIDENCE_EVERY_TICKS,
+            "the tick counter was reset: something launched without a baseline (ticks={})",
+            ev.ticks
+        );
+        assert_eq!(ev.in_flight, None);
+    }
+    let inner = lock_or_recover(&handle.gate.inner);
+    assert_eq!(inner.state, GateState::Open);
+    assert!(
+        !inner.counts.contains_key("exit_sample_failed"),
+        "a sample was taken and failed: {:?}",
+        inner.counts
+    );
+    drop(inner);
+    drop(handle);
+    fs::remove_dir_all(&profile).unwrap();
+}
+
+#[test]
+fn sampler_left_in_flight_by_a_closed_authorization_does_not_block_the_next_one() {
+    // 关闸不再复位证据槽，所以上一代的在途标记会留在槽里。它不能挡住
+    // 新一代的采样：在途判定按代际比对。
+    let (profile, config_path) = prepare_profile();
+    let handle = open_gate_with_report(&profile, &config_path, "lease-stale-inflight", OPEN_LEASE);
+    let current = lock_or_recover(&handle.gate.inner).epoch;
+    {
+        let mut ev = lock_or_recover(&handle.gate.evidence);
+        ev.ticks = EVIDENCE_EVERY_TICKS;
+        ev.in_flight = Some(current.wrapping_sub(1));
+    }
+    std::thread::sleep(Duration::from_millis(1300));
+    let ev = lock_or_recover(&handle.gate.evidence);
+    assert!(
+        ev.ticks < EVIDENCE_EVERY_TICKS,
+        "no sampler launched for the new authorization (ticks={:?}, in_flight={:?})",
+        ev.ticks,
+        ev.in_flight
+    );
+    drop(ev);
+    drop(handle);
+    fs::remove_dir_all(&profile).unwrap();
+}
+
+#[test]
+fn stale_sample_launched_before_close_cannot_convict_the_reopened_gate() {
+    // F-142：关闸那一刻在途的旧采样，在重新授权之后才落地。它属于上一
+    // 代授权（基线 US，实测到漂移出口 DE）；新一代（基线 JP）不能被它
+    // 判死。
+    let (profile, config_path) = prepare_profile();
+    let handle = open_gate_with_report(
+        &profile,
+        &config_path,
+        "lease-stale-convict",
+        Duration::from_secs(600),
+    );
+    let instance_dir = creance_vm::paths::join(&profile, "qemu/lease-vm");
+    let launch_epoch = {
+        let mut ev = lock_or_recover(&handle.gate.evidence);
+        let epoch = lock_or_recover(&handle.gate.inner).epoch;
+        ev.in_flight = Some(epoch);
+        epoch
+    };
+    let drifted = Ok((
+        creance_vm::config::Config::default(),
+        creance_net::trace::ExitSample {
+            ip: "9.9.9.9".to_owned(),
+            country: "DE".to_owned(),
+        },
+        true,
+    ));
+    // 关闸走真实的控制通路；随后像一次新的开闸流程那样重新授权。
+    GateClient::open(&instance_dir)
+        .unwrap()
+        .close("F-142 关闸")
+        .unwrap();
+    let reopened = reauthorize(&handle, Duration::from_secs(600), "JP", "8.8.8.8");
+    assert!(
+        reopened > launch_epoch,
+        "close must advance the epoch: launch={launch_epoch} reopened={reopened}"
+    );
+    // 迟到的落地发生在重新授权之后。
+    inject_sample_launched_under(&handle, launch_epoch, drifted);
+    wait_sample_taken(&handle);
+    let inner = lock_or_recover(&handle.gate.inner);
+    assert_eq!(
+        inner.state,
+        GateState::Open,
+        "a sample of the closed authorization must not convict the new one: {:?}",
+        inner.reason
+    );
+    assert_eq!(
+        inner.counts.get("exit_sample_stale"),
+        Some(&1),
+        "the late sample is counted as stale, not judged: {:?}",
+        inner.counts
+    );
+    drop(inner);
+    drop(handle);
+    fs::remove_dir_all(&profile).unwrap();
+}
+
+#[test]
+fn stale_passing_sample_cannot_renew_or_shorten_the_new_requirement() {
+    // F-142 的另一半：迟到的旧样本恰好通过时，不能给新一代续约，也不
+    // 能替它攒连续计数。上一代先攒下一格；新一代之后拿到「一枚旧样本 +
+    // 一枚本代样本」，租期时钟必须一动不动。
+    let (profile, config_path) = prepare_profile();
+    let handle = open_gate_with_report(
+        &profile,
+        &config_path,
+        "lease-stale-renew",
+        Duration::from_secs(600),
+    );
+    let instance_dir = creance_vm::paths::join(&profile, "qemu/lease-vm");
+    let launch_epoch = lock_or_recover(&handle.gate.inner).epoch;
+    inject_sample(&handle, us_sample());
+    std::thread::sleep(Duration::from_millis(900));
+    assert_eq!(lock_or_recover(&handle.gate.evidence).streak, 1);
+    GateClient::open(&instance_dir)
+        .unwrap()
+        .close("F-142 关闸")
+        .unwrap();
+    reauthorize(&handle, Duration::from_secs(600), "US", "1.2.3.4");
+    let reopened_at = lock_or_recover(&handle.gate.inner).lease_started_at;
+    inject_sample_launched_under(&handle, launch_epoch, us_sample());
+    wait_sample_taken(&handle);
+    inject_sample(&handle, us_sample());
+    wait_sample_taken(&handle);
+    {
+        let inner = lock_or_recover(&handle.gate.inner);
+        assert_eq!(inner.state, GateState::Open, "{:?}", inner.reason);
+        assert_eq!(
+            inner.lease_started_at, reopened_at,
+            "one stale and one fresh passing sample must not renew"
+        );
+    }
+    let ev = lock_or_recover(&handle.gate.evidence);
+    assert_eq!(ev.streak, 1, "only the fresh sample counts");
+    assert_eq!(ev.streak_epoch, lock_or_recover(&handle.gate.inner).epoch);
+    drop(ev);
+    drop(handle);
+    fs::remove_dir_all(&profile).unwrap();
+}
+
+#[test]
+fn hard_cap_closes_the_gate_however_many_samples_renew() {
+    // F-143 mu5：单次授权硬上限。30 分钟等不起，把上限缩到 2 秒；租期
+    // 靠不断注入的通过样本一直续着，所以收闸的只能是硬上限。
+    let (profile, config_path) = prepare_profile();
+    let handle = open_gate_with_report(&profile, &config_path, "lease-hard-cap", OPEN_LEASE);
+    lock_or_recover(&handle.gate.inner).open_max = Duration::from_secs(2);
+    assert_eq!(handle.gate.status().max_open_s, 2);
+    let first_clock = lock_or_recover(&handle.gate.inner).lease_started_at;
+    let started = Instant::now();
+    let mut renewed = false;
+    let (state, reason) = loop {
+        std::thread::sleep(Duration::from_millis(500));
+        inject_sample(&handle, us_sample());
+        let inner = lock_or_recover(&handle.gate.inner);
+        renewed |= inner
+            .lease_started_at
+            .is_some_and(|t| Some(t) != first_clock);
+        if inner.state == GateState::Closed || started.elapsed() > Duration::from_secs(6) {
+            break (inner.state.clone(), inner.reason.clone());
+        }
+    };
+    assert!(
+        renewed,
+        "the lease must have been renewed, or the cap is not what this test measures"
+    );
+    assert_eq!(
+        state,
+        GateState::Closed,
+        "the one-shot cap must close the gate"
+    );
+    assert!(reason.contains("硬上限"), "{reason}");
+    drop(handle);
+    fs::remove_dir_all(&profile).unwrap();
+}
+
+#[test]
+fn stale_failed_sample_is_not_a_failure_of_the_new_authorization() {
+    // F-142：上一代迟到的失败样本同样不入判——既不计成本代的采样失败，
+    // 也不打断本代的连续计数。
+    let (profile, config_path) = prepare_profile();
+    let handle = open_gate_with_report(
+        &profile,
+        &config_path,
+        "lease-stale-fail",
+        Duration::from_secs(600),
+    );
+    let instance_dir = creance_vm::paths::join(&profile, "qemu/lease-vm");
+    let launch_epoch = lock_or_recover(&handle.gate.inner).epoch;
+    GateClient::open(&instance_dir)
+        .unwrap()
+        .close("F-142 关闸")
+        .unwrap();
+    reauthorize(&handle, Duration::from_secs(600), "US", "1.2.3.4");
+    inject_sample_launched_under(
+        &handle,
+        launch_epoch,
+        Err("closed authorization: upstream jitter".to_owned()),
+    );
+    wait_sample_taken(&handle);
+    inject_sample(&handle, us_sample());
+    wait_sample_taken(&handle);
+    {
+        let inner = lock_or_recover(&handle.gate.inner);
+        assert_eq!(inner.state, GateState::Open, "{:?}", inner.reason);
+        assert!(
+            !inner.counts.contains_key("exit_sample_failed"),
+            "a stale failure was booked against the new authorization: {:?}",
+            inner.counts
+        );
+        assert_eq!(
+            inner.counts.get("exit_sample_stale"),
+            Some(&1),
+            "{:?}",
+            inner.counts
+        );
+    }
+    assert_eq!(lock_or_recover(&handle.gate.evidence).streak, 1);
+    drop(handle);
+    fs::remove_dir_all(&profile).unwrap();
+}
+
+#[test]
 fn renewal_source_pins() {
     // 源码钉：续约行必须在 verdict 判定之后、close 之外的 else 分支里——
     // 移到判定之前会让定罪样本也续约（3 号变异的行为测试已覆盖，此钉
@@ -1103,6 +1419,66 @@ fn renewal_source_pins() {
         .find("inner.close(&reason)")
         .expect("close in verdict branch");
     assert!(verdict + close_idx < renew, "close must precede renewal");
+}
+
+#[test]
+fn evidence_epoch_source_pins() {
+    // F-142：证据的代际在发射时随结果一起记下，入判时与当前代际比对；
+    // 关闸路径不再碰证据槽——曾经的重打标就是把旧样本洗成新证据的地方。
+    let prod = include_str!("core.rs");
+    assert_eq!(prod.matches("SampledExit {").count(), 1, "{prod}");
+    assert!(
+        prod.contains("ev.result = Some(SampledExit { epoch, outcome });"),
+        "the landed sample carries its launch epoch"
+    );
+    assert!(
+        prod.contains(".is_none_or(|landed| landed.epoch <= epoch)"),
+        "a late sampler of an older authorization must not displace a newer landed sample"
+    );
+    assert_eq!(
+        prod.matches("if sampled.epoch == inner.epoch =>").count(),
+        2,
+        "the passing arm and the failing arm are both gated on the launch epoch"
+    );
+    assert!(
+        !prod.contains("ev.epoch"),
+        "no shared evidence epoch: the slot must not be able to vouch for itself"
+    );
+    // 发射代际与基线取自同一份授权快照，并且早于在途标记。
+    let snapshot = prod
+        .find("let (epoch, has_baseline) = {")
+        .expect("launch snapshot");
+    let launch = prod
+        .find("ev.in_flight = Some(epoch);")
+        .expect("launch mark");
+    assert!(snapshot < launch, "snapshot then launch");
+    // 关闸只推进代际。
+    let close_with = prod.find("fn close_with(").expect("close_with");
+    let close_locked = prod[close_with..].find("fn close_locked").unwrap() + close_with;
+    assert!(
+        prod[close_with..close_locked].contains("inner.close(reason);")
+            && !prod[close_with..close_locked].contains("evidence"),
+        "closing must not touch the evidence slot"
+    );
+    // F-143 mu5：硬上限的比较行钉死，收闸紧随其后，且排在租期检查之前。
+    assert_eq!(
+        prod.lines()
+            .filter(|l| l.trim() == "&& authorized.elapsed() > inner.open_max")
+            .count(),
+        1
+    );
+    let cap = prod.find("authorized.elapsed() > inner.open_max").unwrap();
+    let cap_close = cap
+        + prod[cap..]
+            .find("单次授权硬上限")
+            .expect("the cap closes the gate");
+    let lease_check = prod
+        .find("inner.lease_started_at.unwrap_or(opened).elapsed() > lease")
+        .unwrap();
+    assert!(
+        cap < cap_close && cap_close < lease_check,
+        "the cap closes the gate before the lease check runs"
+    );
 }
 
 #[test]
@@ -1289,13 +1665,17 @@ fn watchdog_fuse_source_pins() {
     );
     // 30: unchanged from before the lease work — the old evidence_ticks
     // counter was removed from the watchdog region, but `close_locked`
-    // added one `let mut inner`.
-    assert_eq!(prod.matches("let mut").count(), 30, "{prod}");
+    // added one `let mut inner`. 31 since F-142: the sampler thread holds
+    // the slot (`let mut ev`) so a landed result is stored under its launch
+    // epoch, and only when it does not displace a newer one.
+    assert_eq!(prod.matches("let mut").count(), 31, "{prod}");
     // splice 的 dead 旗占两枚 `= true;`（F-R33-1/3 修复）——原 3 + 2。
-    assert_eq!(prod.matches("= true;").count(), 5, "{prod}");
-    // `let mut dead = false;` 占一枚（F-R33-1/3）；第 5 枚是
-    // close_with 里的 `ev.in_flight = false;`（关闸清空采样状态）。
-    assert_eq!(prod.matches("= false;").count(), 5, "{prod}");
+    // 在途标记自 F-142 起是 `Some(epoch)`，不再占一枚：原 5 → 4。
+    assert_eq!(prod.matches("= true;").count(), 4, "{prod}");
+    // `let mut dead = false;` 占一枚（F-R33-1/3）；close_with 不再复位
+    // 证据槽（F-142：证据按代际失效，不靠清空），巡检节拍里的在途标记
+    // 也成了 `Option<u64>`——原 5 枚里属于 core.rs 的两枚随之消失。
+    assert_eq!(prod.matches("= false;").count(), 3, "{prod}");
     for needle in ["mem::take", "u32::from"] {
         assert!(!prod.contains(needle), "fuse softener in prod: {needle}");
     }
@@ -1360,9 +1740,25 @@ fn watchdog_fuse_source_pins() {
         prod.contains("ev.ticks >= EVIDENCE_EVERY_TICKS"),
         "15s sampling interval"
     );
+    // F-142 / F-143：发射条件整行钉死——到点、本代没有在途采样、有基线，
+    // 三者缺一不可（`has_baseline` 曾只靠"文本在场"钉，被局部变量骗过）。
+    assert_eq!(
+        prod.lines()
+            .filter(|l| l.trim() == "&& ev.in_flight != Some(epoch)")
+            .count(),
+        1,
+        "a sampler in flight from ANOTHER epoch must not block this one"
+    );
     assert!(
-        prod.contains("ev.in_flight = true"),
-        "sampler de-dup flag set"
+        prod.contains("\n                        && has_baseline\n                    {\n"),
+        "baseline gate is the last conjunct of the launch condition: {prod}"
+    );
+    assert_eq!(
+        prod.lines()
+            .filter(|l| l.trim() == "ev.in_flight = Some(epoch);")
+            .count(),
+        1,
+        "the in-flight mark records the launch epoch"
     );
     assert!(
         prod.contains("creance_net::trace::sample_pair("),
@@ -1756,6 +2152,7 @@ fn status_exposes_wall_open_time_and_lease_remaining() {
         lease_started_at: Some(Instant::now() - Duration::from_secs(5)),
         lease: Duration::from_secs(60),
         authorized_at: Some(Instant::now()),
+        open_max: OPEN_MAX,
         report: None,
         check_id: String::new(),
         counts: std::collections::BTreeMap::new(),

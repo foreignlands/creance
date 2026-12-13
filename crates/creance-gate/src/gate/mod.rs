@@ -35,7 +35,8 @@ pub const POLICY: &str = "session-safety/3";
 /// every 15s (see the watchdog), so the lease tolerates two missed samples.
 const OPEN_LEASE: Duration = Duration::from_secs(60);
 /// One authorization may never live longer than this, however many samples
-/// pass: the owner must re-run the full gate-open flow.
+/// pass: the owner must re-run the full gate-open flow. Held per gate as
+/// `GateInner::open_max` so a test can shorten the one clock CI cannot wait out.
 const OPEN_MAX: Duration = Duration::from_secs(30 * 60);
 /// Exit-evidence sampling cadence; the watchdog ticks every 500ms.
 const EVIDENCE_EVERY_TICKS: u32 = 30;
@@ -209,6 +210,9 @@ struct GateInner {
     /// renewable lease, so a stream of passing samples cannot keep one
     /// authorization alive forever.
     authorized_at: Option<Instant>,
+    /// How long that one-shot authorization may last; `OPEN_MAX` unless a
+    /// test shortens it.
+    open_max: Duration,
     report: Option<SafetyReport>,
     check_id: String,
     counts: std::collections::BTreeMap<String, u64>,
@@ -237,7 +241,7 @@ impl GateInner {
             let hard_cap_remaining = if self.state == GateState::Open
                 && let Some(authorized) = self.authorized_at
             {
-                OPEN_MAX
+                self.open_max
                     .checked_sub(authorized.elapsed())
                     .map(|d| d.as_secs())
                     .unwrap_or(0)
@@ -262,7 +266,7 @@ impl GateInner {
                 .authorized_at
                 .map(|t| t.elapsed().as_secs())
                 .unwrap_or(0),
-            max_open_s: OPEN_MAX.as_secs(),
+            max_open_s: self.open_max.as_secs(),
             counts: self.counts.clone(),
             wire: WireHealth::default(),
         }
@@ -352,16 +356,33 @@ pub struct Gate {
     cbridge: Mutex<Option<vsock::VsockBridge>>,
 }
 
+/// A landed exit sample together with the authorization epoch the sampler
+/// was LAUNCHED under. The tag travels with the result: nothing that happens
+/// after launch (a close, a re-open) can re-label it.
+struct SampledExit {
+    epoch: u64,
+    outcome: Result<(Config, creance_net::trace::ExitSample, bool), String>,
+}
+
+/// Every field is scoped to the authorization epoch it belongs to. The gate's
+/// epoch advances on every close, so evidence of a closed authorization is
+/// stale by construction and nothing here has to be cleared when the gate
+/// closes. The slot used to carry one shared `epoch` that the close path
+/// re-stamped to the NEW epoch, which let a sampler launched before the
+/// close land afterwards as evidence of the next authorization (F-142).
 #[derive(Default)]
 struct EvidenceState {
-    in_flight: bool,
-    result: Option<Result<(Config, creance_net::trace::ExitSample, bool), String>>,
-    /// Consecutive passing samples in the current authorization epoch.
-    /// Renewal needs two, so one lucky relay hop cannot buy a lease.
+    /// Epoch of the sampler thread in flight, if any. A sampler left over
+    /// from a closed authorization does not block a fresh one.
+    in_flight: Option<u64>,
+    /// Landed sample the watchdog tick has not judged yet.
+    result: Option<SampledExit>,
+    /// Consecutive passing samples of authorization `streak_epoch`. Renewal
+    /// needs two, so one lucky relay hop cannot buy a lease.
     streak: u32,
-    /// Epoch the in-flight sample was started under; a sample that lands
-    /// after a close/re-open must never renew the new authorization.
-    epoch: u64,
+    /// The authorization `streak` counts for; a sample of another epoch
+    /// neither adds to it nor resets it.
+    streak_epoch: u64,
     /// 500ms ticks since the last sample start.
     ticks: u32,
 }
