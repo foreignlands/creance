@@ -134,6 +134,8 @@ fn invalidate_setup_state(profile: &str) -> Result<(), String> {
         "environment-ready",
         "fingerprint.txt",
         "security-check.json",
+        // A rebuilt environment is asked about its toolchain afresh.
+        "toolchain-missing",
     ] {
         let path = creance_vm::paths::join(&state, stale);
         match std::fs::remove_file(&path) {
@@ -630,6 +632,21 @@ pub fn cmd_up() -> i32 {
         }
         let _ = running::record_running(&instance_dir, &cfg);
         sync_guest_gate(&profile, &instance, &instance_dir);
+        // S1: the guest is asked what its toolchain is missing. The
+        // environment is up either way — what is there works — but it is
+        // not reported whole on no evidence: a question without an answer
+        // withdraws the previous one.
+        match crate::toolchain::refresh(&profile, &instance) {
+            Ok(missing) => {
+                for line in crate::toolchain::warnings(&missing) {
+                    eprintln!("{line}");
+                }
+            }
+            Err(e) => {
+                crate::toolchain::forget(&profile);
+                eprintln!("警告：无法确认环境里的工具链是否完整：{e}");
+            }
+        }
         // First-run routing needs one durable fact: this environment has
         // completed the full up pipeline at least once. The marker is not a
         // liveness signal (stop must not remove it); it only ends onboarding.

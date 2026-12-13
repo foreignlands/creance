@@ -24,6 +24,24 @@ pub struct AgentEntry {
     pub note: &'static str,
 }
 
+/// An installer is fetched before it runs, and has to be a script before
+/// bash sees it: on an intercepting network an installer URL answered with
+/// a web page, which the old `curl … | bash` ran word for word (S1). What
+/// an earlier download left behind is removed first, so a download that
+/// fails can never hand bash yesterday's file.
+macro_rules! installer {
+    ($url:literal) => {
+        concat!(
+            "f=\"$HOME/.cache/creance/install.sh\"; rm -f \"$f\"; ",
+            "mkdir -p \"$HOME/.cache/creance\" && ",
+            "curl -fsSL --connect-timeout 30 -m 120 -o \"$f\" ", $url, " && ",
+            "{ head -n 1 \"$f\" | grep -q \"^#!\" || ",
+            "{ echo \"creance: 安装地址返回的不是脚本，已拒绝执行\" >&2; false; }; } && ",
+            "bash \"$f\""
+        )
+    };
+}
+
 /// 首期内置注册表。核实口径（2026-11-27 联网核实）：
 /// 全部开源或有官方 Linux 渠道；star 数为那时值。
 pub const REGISTRY: &[AgentEntry] = &[
@@ -32,7 +50,7 @@ pub const REGISTRY: &[AgentEntry] = &[
         name: "Claude Code",
         kind: "cli",
         detect: "which claude",
-        install: "curl -fsSL https://claude.ai/install.sh | bash",
+        install: installer!("https://claude.ai/install.sh"),
         launch: "claude",
         note: "官方 CLI；OAuth 授权走内置浏览器通道",
     },
@@ -50,7 +68,7 @@ pub const REGISTRY: &[AgentEntry] = &[
         name: "opencode",
         kind: "cli",
         detect: "which opencode",
-        install: "curl -fsSL https://opencode.ai/install | bash",
+        install: installer!("https://opencode.ai/install"),
         launch: "opencode",
         note: "开源（sst/opencode）",
     },
@@ -77,7 +95,7 @@ pub const REGISTRY: &[AgentEntry] = &[
         name: "goose",
         kind: "cli",
         detect: "which goose",
-        install: "curl -fsSL https://github.com/block/goose/releases/latest/download/install.sh | bash",
+        install: installer!("https://github.com/block/goose/releases/latest/download/install.sh"),
         launch: "goose",
         note: "开源（block/goose）",
     },
@@ -117,7 +135,7 @@ pub const REGISTRY: &[AgentEntry] = &[
         name: "Kiro CLI",
         kind: "cli",
         detect: "which kiro-cli",
-        install: "curl -fsSL https://cli.kiro.dev/install | bash",
+        install: installer!("https://cli.kiro.dev/install"),
         launch: "kiro-cli",
         note: "亚马逊官方 CLI；Linux glibc 2.34+ / musl 有官方安装器（2026-12 核实）",
     },
@@ -169,5 +187,100 @@ mod tests {
                 a.id
             );
         }
+    }
+
+    #[test]
+    fn installers_refuse_what_is_not_a_script() {
+        // S1, executed: each fetched installer runs under the workbench's
+        // own prefix, with a `curl` that hands out whatever the network
+        // hands out.
+        let dir = std::env::temp_dir().join(format!("creance-install-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        let curl = dir.join("bin/curl");
+        std::fs::write(
+            &curl,
+            "#!/bin/sh\nwhile [ \"$1\" != -o ]; do shift; done\nshift\n\
+             [ \"$CREANCE_TEST_PAYLOAD\" != FAIL ] || exit 22\n\
+             printf '%s\\n' \"$CREANCE_TEST_PAYLOAD\" > \"$1\"\n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let marker = dir.join("ran");
+        let fetched = dir.join(".cache/creance/install.sh");
+        let run = |payload: &str, command: &str| {
+            std::process::Command::new("bash")
+                .arg("-s")
+                .env(
+                    "PATH",
+                    format!(
+                        "{}:{}",
+                        dir.join("bin").display(),
+                        std::env::var("PATH").unwrap()
+                    ),
+                )
+                .env("HOME", &dir)
+                .env("CREANCE_TEST_PAYLOAD", payload)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .and_then(|mut child| {
+                    use std::io::Write as _;
+                    child.stdin.take().unwrap().write_all(command.as_bytes())?;
+                    child.wait_with_output()
+                })
+                .unwrap()
+        };
+        let fetched_installers: Vec<&AgentEntry> = REGISTRY
+            .iter()
+            .filter(|a| a.install.contains("curl"))
+            .collect();
+        assert_eq!(fetched_installers.len(), 4, "one per fetched installer");
+        for agent in fetched_installers {
+            let command = format!("set -eo pipefail; {}", agent.install);
+            let run = |payload: &str| run(payload, &command);
+            let _ = std::fs::remove_file(&marker);
+            // The walkthrough's network: the URL answers with a web page.
+            // It is shaped so that bash would run it — the refusal has to
+            // be the shebang check's, not a parse error's.
+            let page = run(&format!(
+                "touch '{}' # no shebang: an intercept page, not a script\n",
+                marker.display()
+            ));
+            assert!(
+                !page.status.success(),
+                "{} ran what it was handed",
+                agent.id
+            );
+            assert!(
+                String::from_utf8_lossy(&page.stderr).contains("已拒绝执行"),
+                "{}: {:?}",
+                agent.id,
+                page.stderr
+            );
+            assert!(!marker.exists(), "{} ran what it was handed", agent.id);
+            // A script runs.
+            let script = run(&format!("#!/bin/sh\ntouch '{}'\n", marker.display()));
+            assert!(
+                script.status.success(),
+                "{} refused a script: {:?} / {:?}",
+                agent.id,
+                script.stdout,
+                script.stderr
+            );
+            assert!(marker.exists(), "{}: the script did not run", agent.id);
+            assert!(fetched.exists());
+            // A download that fails leaves nothing behind for the next
+            // attempt to run.
+            let failed = run("FAIL");
+            assert!(!failed.status.success(), "{}", agent.id);
+            assert!(!fetched.exists(), "{} kept yesterday's download", agent.id);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

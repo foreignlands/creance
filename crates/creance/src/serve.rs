@@ -909,7 +909,14 @@ fn route(
                 );
             }
             match guest_exec(ctx, &format!("set -eo pipefail; {}", agent.install)) {
-                Ok(out) if out.status.success() => (200, api::json(&api::OkResponse { ok: true })),
+                Ok(out) if out.status.success() => {
+                    // The toolchain record says which agents are installed:
+                    // ask the guest again rather than leave it stale (S1).
+                    if let Ok(instance) = running_instance(&ctx.profile) {
+                        let _ = crate::toolchain::refresh(&ctx.profile, &instance);
+                    }
+                    (200, api::json(&api::OkResponse { ok: true }))
+                }
                 Ok(out) => {
                     let err_tail = String::from_utf8_lossy(&out.stderr);
                     let out_tail = String::from_utf8_lossy(&out.stdout);

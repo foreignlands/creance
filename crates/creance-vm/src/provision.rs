@@ -62,6 +62,9 @@ pub fn guest_bootstrap(
     let device = crate::deviceprofile::DeviceProfile::derive(username);
     let screen_width = device.screen_width;
     let screen_height = device.screen_height;
+    // S1: the stamp under the toolchain leg and the host's status read one
+    // audit — two lists of what a complete toolchain is would drift.
+    let toolchain_audit = crate::toolchain::AUDIT;
     format!(
         r#"#!/bin/sh
 set -e
@@ -319,13 +322,20 @@ NEEDRESTART
 # `up`. Every network step carries its own deadline, and the whole
 # toolchain leg is wrapped in one hard budget so the contract section
 # is always reached.
+# The budget also has to leave room inside the wait of the provisioner:
+# limactl gives a start ten minutes, and a leg allowed to run as long
+# leaves nothing for the boot and the lockdown — tried on a real machine
+# with 600s, `limactl start` gave up while the guest was still installing
+# and `up` failed over a guest that went on provisioning. A host that
+# never answers is made cheap instead of the leg long: each download
+# below also carries a connect timeout, so it costs half a minute rather
+# than the two the kernel takes to give up on it.
 TOOLCHAIN_BUDGET=300
 APT_OPTS="-o Acquire::http::Timeout=20 -o Acquire::Retries=1"
 # The toolchain leg is best-effort, but never invisible: every step's
 # outcome lands in /var/log/creance-toolchain.log so a missing binary is
 # diagnosable after the lockdown makes the guest unreachable.
 TLLOG=/var/log/creance-toolchain.log
-: >"$TLLOG" 2>/dev/null || true
 # Replay guard (Mac M-A3 + 0.7.24 review): Lima re-runs this WHOLE
 # script on every `limactl start`, and post-lockdown every network step
 # below can only stall its own deadline against the dead wire — burning
@@ -340,9 +350,16 @@ TLLOG=/var/log/creance-toolchain.log
 # An interrupted first boot (power loss mid-leg) writes no stamp and
 # legitimately retries — the wire is still open until the lockdown leg
 # below replays. cloud-init runs once either way.
-if [ -f /var/lib/creance-toolchain-done ]; then
-  echo "toolchain skipped: first-boot leg completed (provision replay)" >> "$TLLOG" 2>/dev/null || true
+# A leg CUT by its budget is a third case: the lockdown still follows, so a
+# retry could never download either — it is skipped like a complete one,
+# but under its own stamp, which lists what is missing.
+if [ -f /var/lib/creance-toolchain-done ] || [ -f /var/lib/creance-toolchain-incomplete ]; then
+  echo "toolchain skipped: the first-boot leg already ran (provision replay) $(date -u +%FT%TZ)" >> "$TLLOG" 2>/dev/null || true
 else
+  # The log belongs to the only run that can install anything: a replay
+  # appends its one line above and never erases that account.
+  : >"$TLLOG" 2>/dev/null || true
+  leg=ok
 timeout "$TOOLCHAIN_BUDGET" sh -c '
   echo "toolchain start $(date -u +%FT%TZ)" >> /var/log/creance-toolchain.log
   ARCH=$(case "$(uname -m)" in aarch64) echo arm64;; *) echo x64;; esac)
@@ -357,7 +374,7 @@ timeout "$TOOLCHAIN_BUDGET" sh -c '
   # curl ships in the base cloud image and its TLS stack survives
   # networks that fingerprint-filter python (live lesson: urllib died
   # with UNEXPECTED_EOF where curl sailed through).
-  curl -fsSL -m 240 -o /tmp/creance-node.tar.gz https://nodejs.org/dist/v22.14.0/node-v22.14.0-linux-$ARCH.tar.gz >> /var/log/creance-toolchain.log 2>&1
+  curl -fsSL --connect-timeout 30 -m 240 -o /tmp/creance-node.tar.gz https://nodejs.org/dist/v22.14.0/node-v22.14.0-linux-$ARCH.tar.gz >> /var/log/creance-toolchain.log 2>&1
   echo "node download rc=$?" >> /var/log/creance-toolchain.log
   # Supply chain: the pinned tarball must match the recorded sha256
   # (nodejs.org/dist/v22.14.0/SHASUMS256.txt). A substituted tarball is
@@ -384,7 +401,7 @@ timeout "$TOOLCHAIN_BUDGET" sh -c '
     *)     CREANCE_MH_SHA256=; CREANCE_MH_ARCH= ;;
   esac
   if [ -n "$CREANCE_MH_SHA256" ]; then
-    curl -fsSL -m 180 -o /tmp/creance-mihomo.gz "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.34/mihomo-linux-$CREANCE_MH_ARCH-v1.19.34.gz" >> /var/log/creance-toolchain.log 2>&1
+    curl -fsSL --connect-timeout 30 -m 180 -o /tmp/creance-mihomo.gz "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.34/mihomo-linux-$CREANCE_MH_ARCH-v1.19.34.gz" >> /var/log/creance-toolchain.log 2>&1
     echo "mihomo download rc=$?" >> /var/log/creance-toolchain.log
     echo "$CREANCE_MH_SHA256  /tmp/creance-mihomo.gz" | sha256sum -c - >> /var/log/creance-toolchain.log 2>&1 || rm -f /tmp/creance-mihomo.gz
     [ -f /tmp/creance-mihomo.gz ] && gunzip -c /tmp/creance-mihomo.gz > /usr/local/bin/creance-egress.new 2>> /var/log/creance-toolchain.log \
@@ -398,7 +415,10 @@ timeout "$TOOLCHAIN_BUDGET" sh -c '
   # apt fallback must therefore run EARLY — the base extras (git, xz —
   # curl and ca-certificates already ship in the image) sink to the end
   # so they can never eat the budget the node fallback needs.
-  apt-get update -qq >> /var/log/creance-toolchain.log 2>&1 || true
+  # The refresh is read-only, so it is the one apt step that is simply cut
+  # when it stalls: seen on a real machine with the resolver not answering,
+  # it sat on the whole budget and nothing after it ran.
+  timeout 90 apt-get update -qq >> /var/log/creance-toolchain.log 2>&1 || true
   echo "apt update rc=$?" >> /var/log/creance-toolchain.log
   # socat is not optional tooling: the own-wire/gatewire forwarders exec
   # it. It goes EARLY — the extras line at the tail can die to a spent
@@ -407,7 +427,6 @@ timeout "$TOOLCHAIN_BUDGET" sh -c '
   apt-get install '"$APT_OPTS"' -y -qq socat xz-utils fonts-liberation >> /var/log/creance-toolchain.log 2>&1 || true
   [ -x /usr/local/bin/node ] || apt-get install '"$APT_OPTS"' -y -qq nodejs npm >> /var/log/creance-toolchain.log 2>&1 || true
   echo "node fallback rc=$? node=$(command -v node || echo missing)" >> /var/log/creance-toolchain.log
-  curl -fsSL -m 120 https://claude.ai/install.sh | bash >> /var/log/creance-toolchain.log 2>&1 || true
   # Browser in guest (0.7.0): Chrome for Testing — the official Google
   # build with versioned URLs, so the supply chain is pinnable like the
   # node tarball above. A substituted zip is refused, not unpacked. The
@@ -418,7 +437,7 @@ timeout "$TOOLCHAIN_BUDGET" sh -c '
     *)     CREANCE_CFT_SHA256=; CREANCE_CFT_DIR= ;;
   esac
   if [ -n "$CREANCE_CFT_SHA256" ]; then
-    curl -fsSL -m 240 -o /tmp/creance-chrome.zip "https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.88/$CREANCE_CFT_DIR/chrome-$CREANCE_CFT_DIR.zip" >> /var/log/creance-toolchain.log 2>&1
+    curl -fsSL --connect-timeout 30 -m 240 -o /tmp/creance-chrome.zip "https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.88/$CREANCE_CFT_DIR/chrome-$CREANCE_CFT_DIR.zip" >> /var/log/creance-toolchain.log 2>&1
     echo "chrome download rc=$?" >> /var/log/creance-toolchain.log
     echo "$CREANCE_CFT_SHA256  /tmp/creance-chrome.zip" | sha256sum -c - >> /var/log/creance-toolchain.log 2>&1 || rm -f /tmp/creance-chrome.zip
     [ -f /tmp/creance-chrome.zip ] && apt-get install '"$APT_OPTS"' -y -qq unzip >> /var/log/creance-toolchain.log 2>&1 \
@@ -432,13 +451,63 @@ timeout "$TOOLCHAIN_BUDGET" sh -c '
     apt-get install '"$APT_OPTS"' -y -qq tigervnc-standalone-server openbox >> /var/log/creance-toolchain.log 2>&1 || true
     echo "chrome install rc=$? browser=$(command -v creance-browser || echo missing) vnc=$(command -v Xvnc || echo missing)" >> /var/log/creance-toolchain.log
   fi
+  # Last, because the desktop does not wait for it and it is the one
+  # download without a checksum: a leg cut by its budget loses this and
+  # nothing the product itself needs. The installer is fetched before it
+  # runs. What that URL hands out is not always a script — on an
+  # intercepting network it answered with a web page, which was then piped
+  # to bash word for word.
+  curl -fsSL --connect-timeout 30 -m 120 -o /tmp/creance-claude-install.sh https://claude.ai/install.sh >> /var/log/creance-toolchain.log 2>&1
+  echo "claude installer download rc=$?" >> /var/log/creance-toolchain.log
+  if [ -s /tmp/creance-claude-install.sh ] && head -n 1 /tmp/creance-claude-install.sh | grep -q "^#!"; then
+    bash /tmp/creance-claude-install.sh >> /var/log/creance-toolchain.log 2>&1 || echo "claude installer failed rc=$?" >> /var/log/creance-toolchain.log
+  else
+    echo "claude installer refused: the download is not a script" >> /var/log/creance-toolchain.log
+    rm -f /tmp/creance-claude-install.sh
+  fi
   apt-get install '"$APT_OPTS"' -y -qq git socat xz-utils >> /var/log/creance-toolchain.log 2>&1 || true
-  echo "toolchain end node=$(/usr/local/bin/node -v 2>/dev/null || command -v node || echo missing) claude=$(command -v claude || echo missing)" >> /var/log/creance-toolchain.log
-' || true
-  # The leg ran to completion exactly once — even a partial outcome is
-  # final, because no later boot can download anything post-lockdown.
-  touch /var/lib/creance-toolchain-done 2>/dev/null || true
+  echo "toolchain end $(date -u +%FT%TZ) node=$(/usr/local/bin/node -v 2>/dev/null || command -v node || echo missing) claude=$(command -v claude || echo missing)" >> /var/log/creance-toolchain.log
+' || leg=cut
+  # The outcome is read off the disk, the same way whether the leg ran to
+  # its end or was cut: a leg that ended with a download failed is no more
+  # complete than a cut one. Cut by its budget it used to be stamped done
+  # all the same, and the half-finished guest was reported as a ready
+  # environment. The leg ran exactly once either way — behind the lockdown
+  # no later boot can download — so both stamps skip later replays; the
+  # second one lists what is missing.
+  if [ "$leg" = ok ]; then
+    TL_OUTCOME="the first-boot leg ended with tools missing"
+  else
+    TL_OUTCOME="the first-boot budget of ${{TOOLCHAIN_BUDGET}}s ran out"
+  fi
+  TL_MISSING=$({toolchain_audit})
+  if [ -z "$TL_MISSING" ]; then
+    touch /var/lib/creance-toolchain-done 2>/dev/null || true
+  else
+    {{
+      echo "incomplete $(date -u +%FT%TZ): $TL_OUTCOME"
+      echo "$TL_MISSING"
+      echo "dpkg audit lines: $(dpkg --audit 2>/dev/null | wc -l | tr -d " ")"
+    }} > /var/lib/creance-toolchain-incomplete 2>/dev/null || true
+  fi
 fi
+# Browser sandbox: Ubuntu 24.04 confines unprivileged user namespaces
+# through AppArmor, and for Chrome for Testing the setuid helper of the leg
+# above is not enough — it dies with "No usable sandbox!". This profile
+# grants the user-namespace capability to that one executable and nothing
+# else: every other program stays under the stock restriction. It is written
+# on every replay, so an existing disk picks it up on its next boot, whether
+# or not the browser leg got far enough.
+mkdir -p /etc/apparmor.d
+cat > /etc/apparmor.d/creance-browser <<'AAPROFILE'
+abi <abi/4.0>,
+include <tunables/global>
+
+profile creance-browser /usr/local/lib/creance-chrome/chrome flags=(unconfined) {{
+  userns,
+}}
+AAPROFILE
+apparmor_parser -r /etc/apparmor.d/creance-browser >/dev/null 2>&1 || true
 # 0.3b TOPOLOGY LOCKDOWN — runtime apply, LAST and unskippable: the
 # guest's only wire out is the ssh -R tunnel to the host-side core on
 # this machine's own loopback (managed from the host after boot).
@@ -811,6 +880,398 @@ mod tests {
     }
 
     #[test]
+    fn toolchain_leg_cut_by_its_budget_is_not_stamped_done() {
+        // S1: the leg sits under one hard budget so the contract section is
+        // always reached. Cut by that budget it used to be stamped done all
+        // the same, and the half-finished guest was reported ready.
+        let s = script();
+        let marked = s.rfind("leg=ok\n").expect("the leg's outcome starts as ok");
+        let leg = s.find("timeout \"$TOOLCHAIN_BUDGET\" sh -c '").unwrap();
+        assert!(marked < leg, "{s}");
+        assert!(
+            s.contains("\n' || leg=cut\n"),
+            "a cut leg must be told apart from one that ran to its end: {s}"
+        );
+        // The done stamp is gated on the audit coming back empty — not on
+        // how the leg ended — and the other branch writes the other stamp.
+        let audit = s
+            .find(&format!("TL_MISSING=$({})", crate::toolchain::AUDIT))
+            .expect("the stamp is read off the disk through the shared audit");
+        let done = s.find("touch /var/lib/creance-toolchain-done").unwrap();
+        let gate = s[..done]
+            .rfind("if [ -z \"$TL_MISSING\" ]; then\n")
+            .expect("the done stamp is gated on the audit");
+        let otherwise = s[gate..].find("\n  else\n").unwrap() + gate;
+        let incomplete = s.find("> /var/lib/creance-toolchain-incomplete").unwrap();
+        assert!(
+            leg < audit
+                && audit < gate
+                && gate < done
+                && done < otherwise
+                && otherwise < incomplete,
+            "{s}"
+        );
+        // Nothing else stamps an outcome: the leg's own exit only words the
+        // header of the incomplete stamp.
+        let outcome = s.find("if [ \"$leg\" = ok ]; then\n").unwrap();
+        assert!(
+            outcome < audit && !s[outcome..audit].contains("creance-toolchain-"),
+            "{s}"
+        );
+        // Both stamps skip later replays: behind the lockdown a retry can
+        // only burn the budget.
+        let guard = s
+            .find("if [ -f /var/lib/creance-toolchain-done ] || [ -f /var/lib/creance-toolchain-incomplete ]; then\n")
+            .unwrap();
+        assert!(guard < marked, "{s}");
+        assert_eq!(
+            s.matches("creance-toolchain-incomplete").count(),
+            2,
+            "guard read + stamp write, no third spelling: {s}"
+        );
+        assert_eq!(
+            s.matches("creance-toolchain-done").count(),
+            2,
+            "guard read + stamp write, no third spelling: {s}"
+        );
+    }
+
+    #[test]
+    fn the_stamp_follows_the_disk_whatever_became_of_the_leg() {
+        // S1, executed: the block that stamps the leg's outcome, run for
+        // real under `sh -e` on its own — for a cut leg, for a leg that ran
+        // to its end with tools missing, and for a cut leg that had already
+        // put everything in place. Only the last one is done.
+        let s = script();
+        let opener = "' || leg=cut\n";
+        let start = s.find(opener).unwrap() + opener.len();
+        let end = s[start..].find("\nfi\n# Browser sandbox:").unwrap() + start;
+        let budget = s
+            .lines()
+            .find(|l| l.starts_with("TOOLCHAIN_BUDGET="))
+            .unwrap();
+        let dir = std::env::temp_dir().join(format!("creance-stamp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("var/lib")).unwrap();
+        // A PATH of the test's own making, so that what the host has
+        // installed decides nothing: `date` answers a fixed moment, the
+        // real `grep` counts for `ldd` and `touch` writes the stamp, and
+        // the audit's second lookup is pointed at an empty directory.
+        std::fs::create_dir_all(dir.join("toolbox")).unwrap();
+        std::fs::create_dir_all(dir.join("empty")).unwrap();
+        std::fs::create_dir_all(dir.join("full")).unwrap();
+        std::fs::create_dir_all(dir.join("nowhere")).unwrap();
+        #[cfg(unix)]
+        for real in ["grep", "touch"] {
+            std::os::unix::fs::symlink(format!("/usr/bin/{real}"), dir.join("toolbox").join(real))
+                .unwrap();
+        }
+        let executable = |path: &std::path::Path, body: &str| {
+            std::fs::write(path, body).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        };
+        executable(
+            &dir.join("toolbox/date"),
+            "#!/bin/sh\necho 2026-12-13T08:16:14Z\n",
+        );
+        for tool in [
+            "node",
+            "creance-egress",
+            "claude",
+            "creance-browser",
+            "Xvnc",
+            "openbox",
+        ] {
+            executable(&dir.join("full").join(tool), "#!/bin/sh\nexit 0\n");
+        }
+        // The walkthrough's guest: the browser in place, none of its
+        // libraries.
+        std::fs::create_dir_all(dir.join("no-libs")).unwrap();
+        executable(
+            &dir.join("no-libs/ldd"),
+            "#!/bin/sh\necho 'libnss3.so => not found'\n",
+        );
+        let block = s[start..end]
+            .replace("/var/lib/", &format!("{}/var/lib/", dir.display()))
+            .replace("/usr/local/bin/", &format!("{}/nowhere/", dir.display()));
+        // The lookup path is the toolbox plus whichever of the test's own
+        // directories the case names, colon-separated.
+        let run = |leg: &str, dirs: &str| {
+            let path = std::iter::once(format!("{}/toolbox", dir.display()))
+                .chain(
+                    dirs.split(':')
+                        .map(|d| format!("{dir}/{d}", dir = dir.display())),
+                )
+                .collect::<Vec<_>>()
+                .join(":");
+            let out = std::process::Command::new("/bin/sh")
+                .arg("-e")
+                .arg("-c")
+                .arg(format!("{budget}\nleg={leg}\n{block}"))
+                .env("PATH", path)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "stamp block aborted (rc={:?}): {}",
+                out.status.code(),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let done = dir.join("var/lib/creance-toolchain-done");
+            let incomplete = dir.join("var/lib/creance-toolchain-incomplete");
+            let stamped = done.exists();
+            let text = std::fs::read_to_string(&incomplete).ok();
+            let _ = std::fs::remove_file(&done);
+            let _ = std::fs::remove_file(&incomplete);
+            (stamped, text)
+        };
+        let cut = format!(
+            "the first-boot budget of {}s ran out",
+            budget.trim_start_matches("TOOLCHAIN_BUDGET=")
+        );
+        let ended = "the first-boot leg ended with tools missing";
+        let nothing = "missing node\nmissing creance-egress\nmissing claude\nmissing creance-browser\nmissing Xvnc\nmissing openbox\n";
+        for (leg, path, listed, header) in [
+            ("cut", "empty", nothing, cut.as_str()),
+            ("ok", "empty", nothing, ended),
+            (
+                "cut",
+                "no-libs:full",
+                "missing creance-browser runtime libraries\n",
+                cut.as_str(),
+            ),
+        ] {
+            let (done, incomplete) = run(leg, path);
+            assert!(
+                !done,
+                "a leg with tools missing is not done (leg={leg}, {path})"
+            );
+            assert_eq!(
+                incomplete.expect("the incomplete stamp is written"),
+                format!("incomplete 2026-12-13T08:16:14Z: {header}\n{listed}dpkg audit lines: \n"),
+                "leg={leg}, path={path}"
+            );
+        }
+        let (done, incomplete) = run("cut", "full");
+        assert!(done, "a cut leg that had put everything in place is done");
+        assert!(incomplete.is_none(), "{incomplete:?}");
+        assert!(incomplete.is_none(), "{incomplete:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn every_download_fails_fast_on_a_dead_host() {
+        // F-054 keeps its hard budget; S1 gives a slow network room to
+        // finish by making a host that never answers cost a connect
+        // timeout instead of the kernel's two minutes.
+        let s = script();
+        let leg = s.find("timeout \"$TOOLCHAIN_BUDGET\" sh -c '").unwrap();
+        let end = s[leg..].find("\n' || leg=cut\n").unwrap() + leg;
+        let downloads: Vec<&str> = s[leg..end]
+            .lines()
+            .filter(|l| l.contains("curl -fsSL"))
+            .collect();
+        assert_eq!(downloads.len(), 4, "{downloads:?}");
+        for l in downloads {
+            assert!(l.contains("--connect-timeout 30 "), "{l}");
+            assert!(l.contains(" -m "), "{l}");
+        }
+    }
+
+    /// The leg's budget, as the script spells the line.
+    fn budget_line() -> String {
+        script()
+            .lines()
+            .find(|l| l.starts_with("TOOLCHAIN_BUDGET="))
+            .unwrap()
+            .to_owned()
+    }
+
+    #[test]
+    fn the_apt_refresh_cannot_sit_on_the_budget() {
+        // Seen on a real machine: with the resolver not answering,
+        // `apt-get update` ran for the whole leg and nothing after it got
+        // a turn. The refresh is read-only, so it is simply cut. Installs
+        // are not: cutting dpkg mid-install would leave packages
+        // half-configured, which no later boot can repair.
+        let s = script();
+        assert!(
+            s.contains(
+                "\n  timeout 90 apt-get update -qq >> /var/log/creance-toolchain.log 2>&1 || true\n"
+            ),
+            "{s}"
+        );
+        for l in s.lines().filter(|l| l.contains("apt-get install")) {
+            assert!(!l.trim_start().starts_with("timeout "), "{l}");
+        }
+    }
+
+    #[test]
+    fn the_budget_leaves_room_inside_the_wait_of_the_provisioner() {
+        // limactl gives a start ten minutes, and the boot and the lockdown
+        // have to fit around the leg. A leg of 600s was tried on a real
+        // machine: `limactl start` gave up while the guest was still
+        // installing, and `up` failed over a guest that went on provisioning.
+        let budget: u64 = budget_line().split('=').nth(1).unwrap().parse().unwrap();
+        assert!(
+            budget + 180 <= 600,
+            "a leg of {budget}s leaves the boot and the lockdown less than three of the ten minutes"
+        );
+    }
+
+    #[test]
+    fn a_replay_adds_its_line_and_keeps_the_first_boot_s_log() {
+        // S1: the log is the account of the only run that could install
+        // anything. It used to be emptied on every boot, before the guard
+        // ran, so one reboot erased the diagnosis of a half-finished guest.
+        let s = script();
+        let guard = "if [ -f /var/lib/creance-toolchain-done ] || [ -f /var/lib/creance-toolchain-incomplete ]; then\n";
+        let start = s.find(guard).unwrap();
+        let skip = s[start..].find("echo \"toolchain skipped").unwrap() + start;
+        let skip_end = s[skip..].find('\n').unwrap() + skip + 1;
+        let truncate = "  : >\"$TLLOG\" 2>/dev/null || true\n";
+        let truncate_at = s
+            .find(truncate)
+            .expect("the log is started where the leg starts");
+        let leg = s.find("leg=ok\n").unwrap();
+        assert!(skip_end <= truncate_at && truncate_at < leg, "{s}");
+        assert_eq!(
+            s.matches(truncate).count(),
+            1,
+            "one place empties the log: {s}"
+        );
+        // Executed: the guard's own lines, against a log that is there.
+        let dir = std::env::temp_dir().join(format!("creance-replay-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let lib = dir.join("var/lib");
+        std::fs::create_dir_all(&lib).unwrap();
+        let log = lib.join("log");
+        let block = format!(
+            "TLLOG={}/var/lib/log\n{}\n{}else\n{truncate}fi\n",
+            dir.display(),
+            budget_line(),
+            &s[start..skip_end],
+        )
+        .replace(
+            "/var/lib/creance-toolchain",
+            &format!("{}/var/lib/creance-toolchain", dir.display()),
+        );
+        let run = |stamp: Option<&str>, before: &str| -> String {
+            let _ = std::fs::remove_file(lib.join("creance-toolchain-done"));
+            let _ = std::fs::remove_file(lib.join("creance-toolchain-incomplete"));
+            if let Some(stamp) = stamp {
+                std::fs::write(lib.join(stamp), "").unwrap();
+            }
+            std::fs::write(&log, before).unwrap();
+            let out = std::process::Command::new("/bin/sh")
+                .arg("-e")
+                .arg("-c")
+                .arg(&block)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{:?}", out.stderr);
+            std::fs::read_to_string(&log).unwrap()
+        };
+        // A first boot starts the log over.
+        assert_eq!(run(None, "an interrupted earlier attempt\n"), "");
+        // A replay appends its one line and touches nothing else.
+        let replayed = run(
+            Some("creance-toolchain-done"),
+            "first boot: the account of the only run that could install\n",
+        );
+        let mut lines = replayed.lines();
+        assert_eq!(
+            lines.next(),
+            Some("first boot: the account of the only run that could install")
+        );
+        assert!(
+            lines.next().is_some_and(|l| l.starts_with(
+                "toolchain skipped: the first-boot leg already ran (provision replay) 20"
+            )),
+            "{replayed}"
+        );
+        assert_eq!(lines.next(), None, "{replayed}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn claude_installer_is_checked_before_it_runs() {
+        // S1: on an intercepting network the installer URL answered with a
+        // web page, which was piped to bash word for word.
+        let s = script();
+        assert!(!s.contains("https://claude.ai/install.sh | bash"), "{s}");
+        let download = s
+            .find(
+                "curl -fsSL --connect-timeout 30 -m 120 -o /tmp/creance-claude-install.sh https://claude.ai/install.sh",
+            )
+            .unwrap();
+        let check = s
+            .find("head -n 1 /tmp/creance-claude-install.sh | grep -q \"^#!\"")
+            .unwrap();
+        let run = s.find("bash /tmp/creance-claude-install.sh").unwrap();
+        assert!(download < check && check < run, "download, check, run: {s}");
+        assert!(
+            s[check..run].contains("then"),
+            "the run must sit behind the check: {s}"
+        );
+        // It is the last download: the desktop does not wait for it, so a
+        // leg cut by its budget loses the agent and nothing the product
+        // itself needs.
+        let desktop = s
+            .find("apt-get install '\"$APT_OPTS\"' -y -qq tigervnc-standalone-server openbox")
+            .unwrap();
+        let end = s.find("\n' || leg=cut\n").unwrap();
+        assert!(desktop < download && download < end, "{s}");
+        assert!(
+            s.contains("claude installer refused: the download is not a script"),
+            "{s}"
+        );
+    }
+
+    #[test]
+    fn browser_sandbox_profile_names_one_executable_and_one_capability() {
+        // S3: Ubuntu 24.04 confines unprivileged user namespaces, and for
+        // Chrome for Testing the setuid helper alone leaves it dying with
+        // "No usable sandbox!". The profile grants that capability to that
+        // one executable, and is written on every replay — so an existing
+        // disk picks it up on its next boot, whether or not the browser leg
+        // above got far enough.
+        let s = script();
+        let profile = s
+            .split("<<'AAPROFILE'\n")
+            .nth(1)
+            .expect("sandbox profile heredoc");
+        let profile = profile.split("\nAAPROFILE\n").next().unwrap();
+        assert!(
+            profile.contains(
+                "profile creance-browser /usr/local/lib/creance-chrome/chrome flags=(unconfined) {"
+            ),
+            "{profile}"
+        );
+        // Nothing else is granted: the body is the one rule.
+        let body = profile.split('{').nth(1).unwrap();
+        let body = body.split('}').next().unwrap();
+        assert_eq!(body.trim(), "userns,", "{profile}");
+        assert_eq!(profile.matches("profile ").count(), 1, "{profile}");
+        assert!(
+            s.contains(
+                "apparmor_parser -r /etc/apparmor.d/creance-browser >/dev/null 2>&1 || true"
+            ),
+            "{s}"
+        );
+        let leg_end = s.find("' || leg=cut\n").unwrap();
+        let written = s
+            .find("cat > /etc/apparmor.d/creance-browser <<'AAPROFILE'")
+            .unwrap();
+        let lockdown = s.find("systemctl restart egress-lock.service").unwrap();
+        assert!(leg_end < written && written < lockdown, "{s}");
+    }
+
+    #[test]
     fn lockdown_leg_is_last_and_unskippable() {
         let s = script();
         let toolchain = s.find("TOOLCHAIN_BUDGET").expect("toolchain leg");
@@ -957,6 +1418,8 @@ mod tests {
             "cat > /usr/local/bin/creance-call <<'PLGCALL'",
             "cat > /etc/systemd/user/creance-wire.service <<'WIREUNIT'",
             "cat > /etc/systemd/user/creance-gatewire.service <<'GATEWIREUNIT'",
+            "cat > /etc/apparmor.d/creance-browser <<'AAPROFILE'",
+            "apparmor_parser -r /etc/apparmor.d/creance-browser >/dev/null 2>&1 || true",
             "systemctl enable egress-lock.service >/dev/null",
             "systemctl daemon-reload",
             "systemctl restart egress-lock.service",
@@ -979,8 +1442,8 @@ mod tests {
         let norm: String = s.chars().filter(|c| *c != '\'' && *c != '"').collect();
         assert_eq!(
             norm.matches("cat >").count(),
-            15,
-            "原基础文件 + creance-egress 四件（0.9.4）+ DNS drop-in 两件 + sshwire/needrestart 两件；浏览器指纹扩展两件已随 JS 注入移除——{s}"
+            16,
+            "原基础文件 + creance-egress 四件（0.9.4）+ DNS drop-in 两件 + sshwire/needrestart 两件 + 浏览器沙箱 AppArmor 一件；浏览器指纹扩展两件已随 JS 注入移除——{s}"
         );
         // Navigation/side-write verbs are banned outright: a `cd` into
         // the unit dir plus a relative `cat > x` writes a second unit

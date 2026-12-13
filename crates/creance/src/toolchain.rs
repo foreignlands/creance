@@ -1,0 +1,227 @@
+//! What the guest's toolchain is missing, read from the guest itself (S1).
+//!
+//! The first-boot leg installs under one hard budget, and behind the
+//! lockdown nothing can be added with administrator rights afterwards. A
+//! cut or failed leg used to leave a half-finished guest behind an
+//! environment reported as ready. The guest is now asked directly what is
+//! there — once per `up`, in the guest user's own shell, through the audit
+//! that also stamps the first boot — and the answer is kept on the host for
+//! the status to show. It is asked again rather than remembered from the
+//! first boot: an agent CLI can still be installed from the workbench.
+
+use std::time::Duration;
+
+use creance_vm::{paths, toolchain as guest, vm};
+
+/// How long the guest has to answer. The audit runs a handful of lookups.
+const AUDIT_BUDGET: Duration = Duration::from_secs(20);
+
+/// Last line of an answer that ran to its end. Without it there is no
+/// answer: a guest that said nothing is not a complete toolchain.
+const AUDIT_END: &str = "creance-toolchain-audit v1";
+
+pub use guest::Missing;
+
+/// The question, as handed to the guest's `sh -s`.
+fn probe() -> String {
+    format!("{}\necho \"{AUDIT_END}\"\n", guest::AUDIT)
+}
+
+/// The last answer, in the audit's own words. Present until the next
+/// answer; nothing else writes it.
+fn record_path(profile: &str) -> String {
+    paths::join(&vm::state_dir(profile), "toolchain-missing")
+}
+
+/// Asks the guest what is missing, right now.
+pub fn audit(profile: &str, instance: &str) -> Result<Missing, String> {
+    read(&vm::guest_script_within(
+        profile,
+        instance,
+        &probe(),
+        AUDIT_BUDGET,
+    )?)
+}
+
+/// Asks the guest and keeps the answer for the status.
+pub fn refresh(profile: &str, instance: &str) -> Result<Missing, String> {
+    let missing = audit(profile, instance)?;
+    creance_vm::write_private_atomic(&record_path(profile), record_text(&missing).as_bytes())
+        .map_err(|e| format!("工具链状态记录失败：{e}"))?;
+    Ok(missing)
+}
+
+/// The last answer. `None` when no environment of this profile has been
+/// asked yet, or when the last question got no answer.
+pub fn recorded(profile: &str) -> Option<Missing> {
+    Some(guest::classify(
+        &std::fs::read_to_string(record_path(profile)).ok()?,
+    ))
+}
+
+/// Forgets the last answer — a question that got no answer must not leave
+/// the previous one standing.
+pub fn forget(profile: &str) {
+    let _ = std::fs::remove_file(record_path(profile));
+}
+
+/// An answer: the audit's lines, closed by the last line.
+fn read(out: &str) -> Result<Missing, String> {
+    match out.trim().strip_suffix(AUDIT_END) {
+        Some(list) => Ok(guest::classify(list)),
+        None => Err("客体没有给出完整的答复".to_owned()),
+    }
+}
+
+fn record_text(missing: &Missing) -> String {
+    missing
+        .required
+        .iter()
+        .chain(&missing.agents)
+        .map(|what| format!("missing {what}\n"))
+        .collect()
+}
+
+/// What `up` tells the user, one line each. Nothing when nothing is missing.
+pub fn warnings(missing: &Missing) -> Vec<String> {
+    let mut lines = Vec::new();
+    if !missing.required.is_empty() {
+        lines.push(format!(
+            "警告：环境已启动，但工具链不完整——首次创建时没有装完。缺少：{}。",
+            missing.required.join("、")
+        ));
+        lines.push(
+            "这几样要有管理员权限才能补装，而环境里已经没有；重建环境（creance setup）会重新尝试。"
+                .to_owned(),
+        );
+    }
+    if !missing.agents.is_empty() {
+        lines.push(format!(
+            "未安装的 Agent：{}——可以在工作台的 Agent 面板里联网安装。",
+            missing.agents.join("、")
+        ));
+    }
+    lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What the guest answers for a given list of missing parts.
+    fn answer(list: &str) -> String {
+        format!("{list}{AUDIT_END}\n")
+    }
+
+    #[test]
+    fn an_answer_is_read_only_when_it_ran_to_its_end() {
+        assert!(read(&answer("")).unwrap().is_complete());
+        let missing = read(&answer("missing creance-egress\nmissing claude\n")).unwrap();
+        assert_eq!(missing.required, ["creance-egress"]);
+        assert_eq!(missing.agents, ["claude"]);
+        // Whatever else came back is no answer — the audit did not run to
+        // its end, so nothing may be concluded from it.
+        for silent in ["", "missing Xvnc\n", "creance-toolchain-audit v"] {
+            assert_eq!(
+                read(silent),
+                Err("客体没有给出完整的答复".to_owned()),
+                "{silent:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_question_is_the_first_boot_audit_closed_by_the_last_line() {
+        let question = probe();
+        assert!(question.starts_with(guest::AUDIT), "{question}");
+        assert!(
+            question.ends_with(&format!("echo \"{AUDIT_END}\"\n")),
+            "{question}"
+        );
+    }
+
+    #[test]
+    fn the_user_is_told_what_is_missing_and_what_can_still_be_done() {
+        let broken = read(&answer("missing creance-egress\nmissing claude\n")).unwrap();
+        let lines = warnings(&broken);
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert!(
+            lines[0].starts_with("警告：环境已启动，但工具链不完整"),
+            "{lines:?}"
+        );
+        assert!(lines[0].contains("缺少：creance-egress。"), "{lines:?}");
+        assert!(lines[1].contains("重建环境（creance setup）"), "{lines:?}");
+        // An agent that is not installed is not a broken environment: it
+        // can still be installed.
+        let lines = warnings(&read(&answer("missing claude\n")).unwrap());
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].starts_with("未安装的 Agent：claude"), "{lines:?}");
+        assert!(lines[0].contains("Agent 面板"), "{lines:?}");
+        assert!(warnings(&read(&answer("")).unwrap()).is_empty());
+    }
+
+    #[test]
+    fn the_record_holds_the_answer_in_the_audit_s_words() {
+        let missing = read(&answer("missing claude\nmissing Xvnc\n")).unwrap();
+        assert_eq!(record_text(&missing), "missing Xvnc\nmissing claude\n");
+        assert_eq!(
+            guest::classify(&record_text(&missing)),
+            missing,
+            "what was written reads back as the same answer"
+        );
+        assert_eq!(
+            record_path("/tmp/creance-x"),
+            "/tmp/creance-x/state/toolchain-missing"
+        );
+    }
+
+    #[test]
+    fn up_asks_the_guest_and_the_record_follows_the_answer() {
+        // S1: where the question is asked and where the answer is kept.
+        // `up` needs a machine, so its wiring is pinned on the source.
+        let vm = include_str!("cmds/vm.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
+        let asked = vm
+            .find("crate::toolchain::refresh(&profile, &instance)")
+            .expect("up asks the guest what is missing");
+        let told = vm
+            .find("crate::toolchain::warnings(&missing)")
+            .expect("up tells the user what the guest answered");
+        let withdrawn = vm
+            .find("crate::toolchain::forget(&profile);")
+            .expect("a question without an answer withdraws the previous one");
+        let up = vm.find("\"Environment is up.").unwrap();
+        assert!(asked < told && told < up, "asked, told, then reported up");
+        assert!(
+            asked < withdrawn && withdrawn < up,
+            "{withdrawn} must follow the question"
+        );
+        // A rebuilt environment is asked afresh.
+        let setup = vm.find("fn invalidate_setup_state").unwrap();
+        let setup_end = vm[setup..].find("fn cmd_escape_test").unwrap() + setup;
+        let stale = vm[setup..setup_end]
+            .find("\"toolchain-missing\"")
+            .expect("setup forgets the last answer")
+            + setup;
+        assert!(setup < stale && stale < setup_end);
+        // An agent installed from the workbench changes the answer, so the
+        // handler asks again instead of leaving it stale.
+        let serve = include_str!("serve.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
+        let install = serve.find("(\"POST\", \"/api/agents/install\")").unwrap();
+        // The route that follows the install handler in the table.
+        let end = serve[install..]
+            .find("(\"POST\", \"/api/proxy/import-paste\")")
+            .unwrap()
+            + install;
+        let again = serve[install..end]
+            .find("crate::toolchain::refresh(&ctx.profile, &instance)")
+            .expect("the install handler asks the guest again")
+            + install;
+        assert!(install < again && again < end);
+    }
+}
