@@ -1144,6 +1144,16 @@ mod tests {
             1,
             "one place empties the log: {s}"
         );
+        // And nothing else touches it: a line that names the log defines
+        // it, appends to it, or is that one place.
+        for l in s.lines().filter(|l| l.contains("\"$TLLOG\"")) {
+            assert!(
+                l.contains("TLLOG=/var/log/creance-toolchain.log")
+                    || l.contains(">> \"$TLLOG\" 2>/dev/null || true")
+                    || l == truncate.trim_end_matches('\n'),
+                "another line writes the log: {l}"
+            );
+        }
         // Executed: the guard's own lines, against a log that is there.
         let dir = std::env::temp_dir().join(format!("creance-replay-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

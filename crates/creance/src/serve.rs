@@ -2334,27 +2334,38 @@ mod tests {
                 "non-loopback Host {host} must be refused: {r}"
             );
         }
-        // A request carries one Host and one Origin. A second of either — a
-        // loopback name in front, another one behind — is refused: the first
-        // used to stand for all of them.
-        for head in [
-            "Host: 127.0.0.1:9999\r\nHost: rebind.evil:9999\r\nx-creance-token: test-mutation-token\r\n",
-            "Host: 127.0.0.1:9999\r\nx-creance-token: test-mutation-token\r\nOrigin: http://127.0.0.1:9999\r\nOrigin: http://rebind.evil:9999\r\n",
+        // A request carries one Host and one Origin. A second of either is
+        // refused whichever way round they come: the first Host used to
+        // stand for all of them, and the last Origin for all of them.
+        for names in [
+            "Host: 127.0.0.1:9999\r\nHost: rebind.evil:9999\r\n",
+            "Host: rebind.evil:9999\r\nHost: 127.0.0.1:9999\r\n",
         ] {
             let r = roundtrip(&format!(
-                "POST /api/proxy/select HTTP/1.1\r\n{head}Content-Length: 2\r\n\r\n{{}}"
+                "POST /api/proxy/select HTTP/1.1\r\n{names}x-creance-token: test-mutation-token\r\nOrigin: http://127.0.0.1:9999\r\nContent-Length: 2\r\n\r\n{{}}"
             ));
             assert!(
                 r.starts_with("HTTP/1.1 403"),
-                "repeated name must be refused: {r}"
+                "a second Host must be refused: {r}"
+            );
+            let page = roundtrip(&format!("GET / HTTP/1.1\r\n{names}\r\n"));
+            assert!(
+                page.starts_with("HTTP/1.1 403") && !page.contains("creance-token"),
+                "a second Host must not be served the token-bearing page: {page}"
             );
         }
-        let page =
-            roundtrip("GET / HTTP/1.1\r\nHost: 127.0.0.1:9999\r\nHost: rebind.evil:9999\r\n\r\n");
-        assert!(
-            page.starts_with("HTTP/1.1 403") && !page.contains("creance-token"),
-            "a second Host must not be served the token-bearing page: {page}"
-        );
+        for origins in [
+            "Origin: http://127.0.0.1:9999\r\nOrigin: http://rebind.evil:9999\r\n",
+            "Origin: http://rebind.evil:9999\r\nOrigin: http://127.0.0.1:9999\r\n",
+        ] {
+            let r = roundtrip(&format!(
+                "POST /api/proxy/select HTTP/1.1\r\nHost: 127.0.0.1:9999\r\nx-creance-token: test-mutation-token\r\n{origins}Content-Length: 2\r\n\r\n{{}}"
+            ));
+            assert!(
+                r.starts_with("HTTP/1.1 403"),
+                "a second Origin must be refused: {r}"
+            );
+        }
         // Remote or opaque Origin with a loopback Host.
         for origin in [
             "http://evil.example",

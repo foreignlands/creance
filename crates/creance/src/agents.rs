@@ -198,9 +198,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("bin")).unwrap();
         let curl = dir.join("bin/curl");
+        // The stand-in for curl is bounded: an installer that does not
+        // download to a file (`curl … | bash`) gets a refusal from it, never
+        // a standstill.
         std::fs::write(
             &curl,
-            "#!/bin/sh\nwhile [ \"$1\" != -o ]; do shift; done\nshift\n\
+            "#!/bin/sh\nwhile [ $# -gt 0 ] && [ \"$1\" != -o ]; do shift; done\n\
+             [ $# -gt 0 ] || exit 2\nshift\n\
              [ \"$CREANCE_TEST_PAYLOAD\" != FAIL ] || exit 22\n\
              printf '%s\\n' \"$CREANCE_TEST_PAYLOAD\" > \"$1\"\n",
         )
@@ -213,8 +217,10 @@ mod tests {
         let marker = dir.join("ran");
         let fetched = dir.join(".cache/creance/install.sh");
         let run = |payload: &str, command: &str| {
-            std::process::Command::new("bash")
-                .arg("-s")
+            // The command runs under an alarm: one that never returns must
+            // not pin the suite (a first stand-in for curl did exactly that).
+            std::process::Command::new("perl")
+                .args(["-e", "alarm shift; exec @ARGV", "30", "bash", "-s"])
                 .env(
                     "PATH",
                     format!(
