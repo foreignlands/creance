@@ -26,7 +26,13 @@
 
 - 与第 4 轮相同：macOS 27.2.1 arm64，**只有 macOS 实机**；Linux 运行时（QEMU、无网卡、
   vsock）只做静态审查，结论里标「未实机验证」。
-- cargo 与 node 的注意事项同第 4 轮任务书。
+- Homebrew cargo 1.100.1，没有 rustup，没有 cargo-semver-checks（`scripts/ci.sh` 的这两步
+  会跳过）。node 已修好（Homebrew 26.15.0），第 4 轮任务书里的 `/tmp/creance-node-shim`
+  不再需要。`ui/node_modules` 若落后于锁文件，先 `npm ci`。
+- 网络：直连 GitHub / crates.io 常断，先走代理
+  `https_proxy=http://127.0.0.1:7897 http_proxy=http://127.0.0.1:7897`（端口以
+  `scutil --proxy` 为准）。
+- 基线：`sh scripts/ci.sh` 在 `2f0da71` 上 macOS 绿（Rust 339 项、界面 77 项）。
 - **这一晚的网络**：晚高峰宿主裸网络对 GitHub、Google 基本不可用——客体里 GitHub 的
   20.7 MB 下载 180 秒只到 10.3 MB，21:08 宿主上三个固定下载地址全部 0 字节。经托管
   出口 apt 快 17 倍，但 GitHub 和 Google 的下载同样失败。所以：
@@ -115,6 +121,23 @@ DNS 未就绪），哪些只是可用性。
 
 - 桌面页最小样式（分支 `fix/desktop-page-layout`，没有合入 main）。
 - 第 4 轮已经给过结论、这一轮没有再动的条目。
+
+## 产出
+
+- `harness/findings/NNN-<slug>.md`，从 146 起编号，同步 `INDEX.md`。
+- `harness/state/STATE-r5.md`，以及给业主看的
+  `harness/state/SUMMARY-2026-12-13-r5.md`：对「内部自用 / 同事试用 / 外部
+  agent」三档分别给出放行、有条件放行或不放行，条件逐条列出；第 4 轮的
+  F-135、F-136、F-142、F-144、F-145 与走查的 S1、S3，逐条标明复核结论
+  （已修复且变异确认 / 已修复但证据不足 / 未修复 / 新发现），并回答主会话
+  交来的证据够不够支撑它的结论。
+- 证据放 `harness/tools/r22-delta-2f0da71/evidence/`。
+
+## 诚实要求
+
+- 不相信提交信息和主会话的「已验证」，逐条复现。
+- 测试全绿不是没有漏洞；找不到也要留下检索记录。
+- 没验证的写「未验证」，不写成「通过」；因为网络做不成的，写明是哪一步做不成。
 
 ## 隔离红线（同第 4 轮）
 
