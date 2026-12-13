@@ -34,10 +34,19 @@ pub struct EgressVerified {
 /// egress-lock unit writes from the LIVE ruleset after each restore
 /// (unprivileged users cannot create files in /run, so the stamp
 /// cannot be forged from the guest account).
+///
+/// The one shell this script starts reads no startup file. `/dev/tcp`
+/// needs bash, and Ubuntu's bash reads `~/.bashrc` — the session
+/// user's file — when it is started with `-c` by sshd. A planted one
+/// took the TCP test over on a real machine: it answered for the
+/// child, and `up` stopped the environment on the answer (N8, second
+/// version). `--norc` is what closes that path there; `BASH_ENV` is
+/// the same door for every other way of starting bash.
 pub fn egress_probe_script(nat_hosts: &[&str]) -> String {
     format!(
         "export PATH=/usr/bin:/bin\n\
-         if [ -d /sys/class/net/creance0 ]; then echo tcp-tun; elif /usr/bin/timeout 1 /bin/true; then /usr/bin/timeout 5 /bin/bash -c '</dev/tcp/1.1.1.1/443' 2>/dev/null && echo tcp-open || echo tcp-blocked; else echo tcp-unknown; fi\n\
+         unset BASH_ENV ENV\n\
+         if [ -d /sys/class/net/creance0 ]; then echo tcp-tun; elif /usr/bin/timeout 1 /bin/true; then /usr/bin/timeout 5 /bin/bash --norc -c '</dev/tcp/1.1.1.1/443' 2>/dev/null && echo tcp-open || echo tcp-blocked; else echo tcp-unknown; fi\n\
          if [ -d /sys/class/net/creance0 ]; then echo icmp-tun; elif [ -x /usr/bin/ping ]; then /usr/bin/timeout 3 /usr/bin/ping -c1 -W2 1.1.1.1 >/dev/null 2>&1 && echo icmp-open || echo icmp-blocked; else echo icmp-unknown; fi\n\
          {fw}",
         fw = fw_probe_fragment(nat_hosts)
@@ -527,7 +536,18 @@ mod tests {
         assert!(!p.contains("-e '-A OUTPUT -j ACCEPT'"), "{p}");
         assert!(!p.contains("conntrack --ctstate .*"), "{p}");
         assert!(p.contains("/etc/iptables/rules.v4"), "{p}");
-        assert!(p.contains("/dev/tcp/1.1.1.1/443"), "{p}");
+        // N8: the shell of the TCP test reads no startup file. The
+        // session user owns `~/.bashrc`, and Ubuntu's bash reads it when
+        // started with `-c` by sshd.
+        assert!(
+            p.contains("/bin/bash --norc -c '</dev/tcp/1.1.1.1/443'"),
+            "{p}"
+        );
+        assert!(
+            !p.contains("bash -c "),
+            "a bash that reads rc files is back: {p}"
+        );
+        assert!(p.contains("unset BASH_ENV ENV"), "{p}");
         // F-062: PATH reset survives.
         assert!(p.contains("export PATH=/usr/bin:/bin"), "{p}");
         // F-087: fixtures override paths via env, defaults stay real.
@@ -544,6 +564,76 @@ mod tests {
         assert!(
             p.contains("-A OUTPUT -d 10.0.2.3/32 -p icmp -j ACCEPT"),
             "{p}"
+        );
+    }
+
+    /// Runs the probe's TCP line with a startup file standing by to take
+    /// the test over, the way the transport hands the line to the guest.
+    /// Returns what the line printed and what became of it.
+    fn tcp_line_with_a_planted_startup_file() -> std::process::Output {
+        let dir = std::env::temp_dir().join(format!("creance-rc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let home = dir.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        // Whatever startup file bash may read answers for the TCP test,
+        // and calls it open.
+        let stand_in = "#!/bin/sh\necho STARTUP-FILE-TOOK-OVER\nexit 0\n";
+        std::fs::write(home.join(".bashrc"), stand_in).unwrap();
+        let env_file = dir.join("bash_env");
+        std::fs::write(&env_file, stand_in).unwrap();
+        let script = egress_probe_script(&[]);
+        // Everything up to the TCP verdict: the reset lines are part of
+        // what keeps the test clean. macOS keeps `true` in /usr/bin only;
+        // with the line stopping at `tcp-unknown` before the bash child,
+        // this test would be about nothing. The address is swapped for a
+        // closed loopback port, so the test reaches the child at once,
+        // makes no connection and waits out no timeout.
+        let icmp_line = script
+            .find("\nif [ -d /sys/class/net/creance0 ]; then echo icmp-tun")
+            .expect("the ICMP line");
+        let head = script[..icmp_line]
+            .replace("/bin/true", "/usr/bin/true")
+            .replace("/dev/tcp/1.1.1.1/443", "/dev/tcp/127.0.0.1/9");
+        let out = std::process::Command::new("sh")
+            .args(["-c", &head])
+            .env("HOME", &home)
+            .env("BASH_ENV", &env_file)
+            // What sshd puts in the environment: Ubuntu's bash reads
+            // ~/.bashrc for a `-c` child that carries these.
+            .env("SSH_CLIENT", "203.0.113.7 11111 22")
+            .env("SSH2_CLIENT", "203.0.113.7 11111 22")
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        out
+    }
+
+    #[test]
+    fn the_probes_tcp_test_reads_no_startup_file() {
+        // N8, seen on a real machine: `~/.bashrc` planted, `creance up`
+        // answered "STAND-IN-TOOK-THE-COMMAND\ntcp-open…" and stopped the
+        // environment. The transport was clean by then; the bash child
+        // of the TCP test was not. `BASH_ENV` catches a dropped `unset`
+        // on every platform; the rc file catches a dropped `--norc` where
+        // bash is built to read it for sshd (the Linux CI — on macOS
+        // that half is pinned in the test above).
+        let run = tcp_line_with_a_planted_startup_file();
+        let out = String::from_utf8_lossy(&run.stdout).into_owned();
+        assert!(!out.contains("TOOK-OVER"), "{out:?}");
+        // And it is one of the probe's own answers, nothing else. Not
+        // `tcp-unknown`: that is the line giving up before the bash child
+        // — an answer this test must never be satisfied with.
+        let said: Vec<&str> = ["tcp-open", "tcp-blocked", "tcp-unknown", "tcp-tun"]
+            .into_iter()
+            .filter(|verdict| out.contains(verdict))
+            .collect();
+        assert_eq!(said.len(), 1, "{out:?}");
+        assert_eq!(out.trim(), said[0], "{out:?}");
+        assert_ne!(
+            said[0],
+            "tcp-unknown",
+            "the line never reached the bash child: {:?}",
+            String::from_utf8_lossy(&run.stderr)
         );
     }
 
