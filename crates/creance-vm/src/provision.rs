@@ -387,11 +387,14 @@ timeout "$TOOLCHAIN_BUDGET" sh -c '
   if [ -n "$CREANCE_NODE_SHA256" ]; then
     echo "$CREANCE_NODE_SHA256  /tmp/creance-node.tar.gz" | sha256sum -c - >> /var/log/creance-toolchain.log 2>&1 || rm -f /tmp/creance-node.tar.gz
   fi
+  # F-148: `$?` after `A && B || rm -f …` is the status of the rm — 0, every
+  # time. The outcome is named before the cleanup arm gets its turn.
+  node_install=ok
   [ -f /tmp/creance-node.tar.gz ] && tar -xzf /tmp/creance-node.tar.gz -C /tmp >> /var/log/creance-toolchain.log 2>&1 \
     && mv /tmp/node-v22.14.0-linux-$ARCH/bin/node /usr/local/bin/node.new 2>> /var/log/creance-toolchain.log \
     && mv /usr/local/bin/node.new /usr/local/bin/node 2>> /var/log/creance-toolchain.log \
-    || rm -f /usr/local/bin/node.new /tmp/creance-node.tar.gz
-  echo "node install rc=$? path=$(command -v /usr/local/bin/node 2>/dev/null || echo none)" >> /var/log/creance-toolchain.log
+    || {{ node_install=failed; rm -f /usr/local/bin/node.new /tmp/creance-node.tar.gz; }}
+  echo "node install $node_install path=$(command -v /usr/local/bin/node 2>/dev/null || echo none)" >> /var/log/creance-toolchain.log
   # creance-egress（0.9.4）：guest 侧 mihomo——TUN 透明出口。与宿主核心
   # 同版本同钉板纪律；篡改的压缩包拒绝解压，install 失败不致命
   # （best-effort 腿）但会在日志里留 missing。
@@ -404,11 +407,12 @@ timeout "$TOOLCHAIN_BUDGET" sh -c '
     curl -fsSL --connect-timeout 30 -m 180 -o /tmp/creance-mihomo.gz "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.34/mihomo-linux-$CREANCE_MH_ARCH-v1.19.34.gz" >> /var/log/creance-toolchain.log 2>&1
     echo "mihomo download rc=$?" >> /var/log/creance-toolchain.log
     echo "$CREANCE_MH_SHA256  /tmp/creance-mihomo.gz" | sha256sum -c - >> /var/log/creance-toolchain.log 2>&1 || rm -f /tmp/creance-mihomo.gz
+    mihomo_install=ok
     [ -f /tmp/creance-mihomo.gz ] && gunzip -c /tmp/creance-mihomo.gz > /usr/local/bin/creance-egress.new 2>> /var/log/creance-toolchain.log \
       && chmod +x /usr/local/bin/creance-egress.new \
       && mv /usr/local/bin/creance-egress.new /usr/local/bin/creance-egress 2>> /var/log/creance-toolchain.log \
-      || rm -f /usr/local/bin/creance-egress.new /tmp/creance-mihomo.gz
-    echo "mihomo install rc=$? bin=$(command -v creance-egress || echo missing)" >> /var/log/creance-toolchain.log
+      || {{ mihomo_install=failed; rm -f /usr/local/bin/creance-egress.new /tmp/creance-mihomo.gz; }}
+    echo "mihomo install $mihomo_install bin=$(command -v creance-egress || echo missing)" >> /var/log/creance-toolchain.log
   fi
   chmod +x /usr/local/bin/node /usr/local/bin/creance-call /usr/local/bin/creance-oauth /usr/local/bin/creance-browser 2>/dev/null || true
   # The pinned download dies fast on MITM-intercepting networks; the
@@ -418,15 +422,17 @@ timeout "$TOOLCHAIN_BUDGET" sh -c '
   # The refresh is read-only, so it is the one apt step that is simply cut
   # when it stalls: seen on a real machine with the resolver not answering,
   # it sat on the whole budget and nothing after it ran.
-  timeout 90 apt-get update -qq >> /var/log/creance-toolchain.log 2>&1 || true
-  echo "apt update rc=$?" >> /var/log/creance-toolchain.log
+  apt_update=ok
+  timeout 90 apt-get update -qq >> /var/log/creance-toolchain.log 2>&1 || apt_update=failed
+  echo "apt update $apt_update" >> /var/log/creance-toolchain.log
   # socat is not optional tooling: the own-wire/gatewire forwarders exec
   # it. It goes EARLY — the extras line at the tail can die to a spent
   # budget, and a missing socat is a silent wire outage, not a cosmetic
   # gap (live lesson: the extras line never ran, gatewire crash-looped).
   apt-get install '"$APT_OPTS"' -y -qq socat xz-utils fonts-liberation >> /var/log/creance-toolchain.log 2>&1 || true
-  [ -x /usr/local/bin/node ] || apt-get install '"$APT_OPTS"' -y -qq nodejs npm >> /var/log/creance-toolchain.log 2>&1 || true
-  echo "node fallback rc=$? node=$(command -v node || echo missing)" >> /var/log/creance-toolchain.log
+  node_fallback=skipped
+  [ -x /usr/local/bin/node ] || {{ node_fallback=ok; apt-get install '"$APT_OPTS"' -y -qq nodejs npm >> /var/log/creance-toolchain.log 2>&1 || node_fallback=failed; }}
+  echo "node fallback $node_fallback node=$(command -v node || echo missing)" >> /var/log/creance-toolchain.log
   # Browser in guest (0.7.0): Chrome for Testing — the official Google
   # build with versioned URLs, so the supply chain is pinnable like the
   # node tarball above. A substituted zip is refused, not unpacked. The
@@ -440,16 +446,17 @@ timeout "$TOOLCHAIN_BUDGET" sh -c '
     curl -fsSL --connect-timeout 30 -m 240 -o /tmp/creance-chrome.zip "https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.88/$CREANCE_CFT_DIR/chrome-$CREANCE_CFT_DIR.zip" >> /var/log/creance-toolchain.log 2>&1
     echo "chrome download rc=$?" >> /var/log/creance-toolchain.log
     echo "$CREANCE_CFT_SHA256  /tmp/creance-chrome.zip" | sha256sum -c - >> /var/log/creance-toolchain.log 2>&1 || rm -f /tmp/creance-chrome.zip
+    chrome_install=ok
     [ -f /tmp/creance-chrome.zip ] && apt-get install '"$APT_OPTS"' -y -qq unzip >> /var/log/creance-toolchain.log 2>&1 \
       && unzip -q -o /tmp/creance-chrome.zip -d /tmp >> /var/log/creance-toolchain.log 2>&1 \
       && mv "/tmp/chrome-$CREANCE_CFT_DIR" /usr/local/lib/creance-chrome 2>> /var/log/creance-toolchain.log \
       && ln -sf /usr/local/lib/creance-chrome/chrome /usr/local/bin/creance-browser 2>> /var/log/creance-toolchain.log \
       && chown root:root /usr/local/lib/creance-chrome/chrome_sandbox 2>> /var/log/creance-toolchain.log \
       && chmod 4755 /usr/local/lib/creance-chrome/chrome_sandbox 2>> /var/log/creance-toolchain.log \
-      || rm -rf "/tmp/chrome-$CREANCE_CFT_DIR" /tmp/creance-chrome.zip
+      || {{ chrome_install=failed; rm -rf "/tmp/chrome-$CREANCE_CFT_DIR" /tmp/creance-chrome.zip; }}
     apt-get install '"$APT_OPTS"' -y -qq libnss3 libnspr4 libasound2t64 libatk-bridge2.0-0 libatk1.0-0 libcups2 libdrm2 libgbm1 libgtk-3-0 libxcomposite1 libxdamage1 libxkbcommon0 libxrandr2 libxfixes3 libpango-1.0-0 libcairo2 xdg-utils fonts-liberation >> /var/log/creance-toolchain.log 2>&1 || true
     apt-get install '"$APT_OPTS"' -y -qq tigervnc-standalone-server openbox >> /var/log/creance-toolchain.log 2>&1 || true
-    echo "chrome install rc=$? browser=$(command -v creance-browser || echo missing) vnc=$(command -v Xvnc || echo missing)" >> /var/log/creance-toolchain.log
+    echo "chrome install $chrome_install browser=$(command -v creance-browser || echo missing) vnc=$(command -v Xvnc || echo missing)" >> /var/log/creance-toolchain.log
   fi
   # Last, because the desktop does not wait for it and it is the one
   # download without a checksum: a leg cut by its budget loses this and
@@ -1082,6 +1089,102 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_install_log_line_says_whether_the_install_happened() {
+        // F-148, executed: the node install as the script spells it, its
+        // paths moved into a scratch directory, for a tarball that is there
+        // and for one that is not.
+        let s = script();
+        let start = s.find("\n  node_install=ok\n").unwrap() + 1;
+        let end = s[start..].find("\n  # creance-egress").unwrap() + start;
+        let dir = std::env::temp_dir().join(format!("creance-f148-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let block = s[start..end]
+            .replace("/usr/local/bin/", &format!("{}/bin/", dir.display()))
+            .replace("/tmp/", &format!("{}/tmp/", dir.display()))
+            .replace(
+                "/var/log/creance-toolchain.log",
+                &format!("{}/log", dir.display()),
+            );
+        let run = |tarball: bool| {
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(dir.join("bin")).unwrap();
+            std::fs::create_dir_all(dir.join("tmp")).unwrap();
+            if tarball {
+                let unpacked = dir.join("tmp/node-v22.14.0-linux-x64/bin");
+                std::fs::create_dir_all(&unpacked).unwrap();
+                std::fs::write(unpacked.join("node"), "#!/bin/sh\n").unwrap();
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::set_permissions(
+                        unpacked.join("node"),
+                        std::fs::Permissions::from_mode(0o755),
+                    )
+                    .unwrap();
+                }
+                let packed = std::process::Command::new("tar")
+                    .arg("-czf")
+                    .arg(dir.join("tmp/creance-node.tar.gz"))
+                    .arg("-C")
+                    .arg(dir.join("tmp"))
+                    .arg("node-v22.14.0-linux-x64")
+                    .status()
+                    .unwrap();
+                assert!(packed.success());
+            }
+            let out = std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(format!("ARCH=x64\n{block}"))
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            std::fs::read_to_string(dir.join("log")).unwrap_or_default()
+        };
+        // No tarball — the download failed: the log says so.
+        let log = run(false);
+        assert!(log.contains("node install failed path=none"), "{log}");
+        // A tarball: installed, and the binary is where the log says.
+        let log = run(true);
+        assert!(
+            log.contains(&format!("node install ok path={}/bin/node", dir.display())),
+            "{log}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_rc_line_never_reads_the_status_of_a_cleanup_arm() {
+        // F-148: `$?` after `A && B || rm -f …`, or after `… || true`, is 0
+        // by construction — the line says nothing about the command it
+        // names. An rc line must follow a command that stands on its own.
+        let s = script();
+        let lines: Vec<&str> = s.lines().collect();
+        let mut checked = 0;
+        for (i, line) in lines.iter().enumerate() {
+            // `cmd || echo "… rc=$?"` reads the failed command: that is the
+            // idiom. A bare `echo` on a line of its own is what goes wrong.
+            if !line.contains("rc=$?") || !line.trim_start().starts_with("echo ") {
+                continue;
+            }
+            let mut first = i - 1;
+            while first > 0 && lines[first - 1].ends_with('\\') {
+                first -= 1;
+            }
+            let command = lines[first..i].join(" ");
+            assert!(
+                !command.contains("|| ") && !command.contains(" && "),
+                "an rc line after a list reads its last arm: {command}"
+            );
+            checked += 1;
+        }
+        assert!(checked >= 4, "the downloads still log their rc: {checked}");
+    }
+
     /// The leg's budget, as the script spells the line.
     fn budget_line() -> String {
         script()
@@ -1101,7 +1204,7 @@ mod tests {
         let s = script();
         assert!(
             s.contains(
-                "\n  timeout 90 apt-get update -qq >> /var/log/creance-toolchain.log 2>&1 || true\n"
+                "\n  timeout 90 apt-get update -qq >> /var/log/creance-toolchain.log 2>&1 || apt_update=failed\n"
             ),
             "{s}"
         );
@@ -2022,7 +2125,9 @@ mod tests {
             s.contains("[ -x /usr/local/bin/node ] ||"),
             "apt node install is a fallback, not the primary"
         );
-        let fallback = s.find("node fallback rc=").expect("fallback marker");
+        let fallback = s
+            .find("node fallback $node_fallback")
+            .expect("fallback marker");
         let extras = s.find("git socat xz-utils").expect("base extras");
         assert!(
             fallback < extras,

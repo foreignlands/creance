@@ -364,6 +364,10 @@ pub struct Gate {
     /// How the probe reaches the guest. `SessionGuest` in production;
     /// tests install a scripted stand-in, since they have no guest.
     guest: Mutex<Arc<dyn GuestExec>>,
+    /// Whether a material push of each kind (control, wire) is in flight.
+    /// The pushes run off the watchdog thread (F-146), so this — not the
+    /// thread itself — keeps two pushes of one kind from overlapping.
+    push_inflight: [AtomicBool; 2],
     /// vsock guest CID from the instance record: >0 switches the
     /// dataplane from `ssh -R` to the AF_VSOCK bridge below. 0 = legacy
     /// instance (or macOS/Lima, which has no vsock device).

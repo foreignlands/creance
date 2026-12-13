@@ -391,12 +391,40 @@ pub fn list(profile: &str) -> i32 {
 pub fn stop_vm(profile: &str, instance: &str) -> i32 {
     #[cfg(target_os = "macos")]
     {
+        // `limactl stop` refuses an instance that is already stopped, and a
+        // caller that trusts that exit code returns before the rest of its
+        // own cleanup (the proxy core stayed up after a failed start). A
+        // stopped VM is the goal here.
+        if instance_stopped(profile, instance) {
+            return 0;
+        }
         run_attached(profile, &["stop", instance])
     }
     #[cfg(not(target_os = "macos"))]
     {
         crate::qemu::stop_vm(profile, instance)
     }
+}
+
+/// Whether the backend definitely reports this instance as stopped. Only
+/// that answer counts: running, broken, an unknown name or a backend that
+/// could not be asked all read as false, and the stop is then attempted.
+#[cfg(target_os = "macos")]
+pub fn instance_stopped(profile: &str, instance: &str) -> bool {
+    let Ok((asked_ok, text)) = run_captured(profile, &["list", "--json"]) else {
+        return false;
+    };
+    reports_stopped(asked_ok, &text, instance)
+}
+
+/// Reads a `limactl list --json` answer for one instance: true only when
+/// the backend answered and that instance's line says `Stopped`.
+pub fn reports_stopped(asked_ok: bool, list_output: &str, instance: &str) -> bool {
+    asked_ok
+        && list_output
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .any(|v| v["name"] == instance && v["status"] == "Stopped")
 }
 
 /// The egress NAT peers each backend owns — the single source rendered
@@ -911,6 +939,61 @@ pub fn count_declared_mounts(lima_yaml: &str) -> Result<usize, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn listed(instance: &str, status: &str) -> String {
+        format!(r#"{{"name":"{instance}","status":"{status}"}}"#)
+    }
+
+    #[test]
+    fn only_a_definite_stopped_answer_counts() {
+        let (it, other) = ("env-downloads-1", "env-downloads-2");
+        let says = |asked_ok: bool, who: &str, status: &str| {
+            reports_stopped(asked_ok, &listed(who, status), it)
+        };
+        assert!(says(true, it, "Stopped"));
+        // Up, or in a state limactl refuses to stop: not "already stopped".
+        assert!(!says(true, it, "Running"));
+        assert!(!says(true, it, "Broken"));
+        // Another instance being stopped says nothing about this one.
+        assert!(!says(true, other, "Stopped"));
+        // A backend that could not be asked, or that does not know the name.
+        assert!(!says(false, it, "Stopped"));
+        assert!(!reports_stopped(true, "[]", it));
+        assert!(!reports_stopped(true, "", it));
+    }
+
+    #[test]
+    fn the_answer_is_read_past_log_lines_and_other_instances() {
+        let (it, other) = ("env-downloads-1", "env-downloads-2");
+        let before = format!(
+            "WARN[0000] experimental format\n{}\n{}\n",
+            listed(other, "Running"),
+            listed(it, "Stopped")
+        );
+        assert!(reports_stopped(true, &before, it));
+        let after = format!("{}\nWARN[0000] trailing warning", listed(it, "Stopped"));
+        assert!(reports_stopped(true, &after, it));
+    }
+
+    #[test]
+    fn stop_asks_the_backend_before_it_tells_limactl_to_stop() {
+        let src = include_str!("vm.rs");
+        let start = src.find("pub fn stop_vm(").unwrap();
+        let end = src[start..].find("\n}\n").unwrap() + start;
+        let stop = &src[start..end];
+        let ask = stop
+            .find("if instance_stopped(profile, instance) {\n            return 0;\n        }")
+            .expect("an instance the backend reports stopped is already stopped");
+        let tell = stop
+            .find("run_attached(profile, &[\"stop\", instance])")
+            .expect("everything else is stopped for real");
+        assert!(ask < tell, "the question comes before limactl stop");
+        // The question goes through the one helper that sets LIMA_HOME.
+        let gate = src.find("pub fn instance_stopped(").unwrap();
+        let gate_end = src[gate..].find("\n}\n").unwrap() + gate;
+        assert!(src[gate..gate_end].contains("run_captured(profile, &[\"list\", \"--json\"])"));
+        assert!(src[gate..gate_end].contains("reports_stopped(asked_ok, &text, instance)"));
+    }
 
     #[test]
     fn env_strips_proxies_and_credentials() {

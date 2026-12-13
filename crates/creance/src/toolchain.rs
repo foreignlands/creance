@@ -22,9 +22,16 @@ const AUDIT_END: &str = "creance-toolchain-audit v1";
 
 pub use guest::Missing;
 
-/// The question, as handed to the guest's `sh -s`.
+/// The question, as handed to the guest's `sh -s`: the audit on the
+/// administrator's PATH — the channel's own PATH is whatever the session
+/// user's environment made of it, and a program planted there is not an
+/// installed part (F-149) — closed by a last line.
 fn probe() -> String {
-    format!("{}\necho \"{AUDIT_END}\"\n", guest::AUDIT)
+    format!(
+        "{}{}\necho \"{AUDIT_END}\"\n",
+        guest::TRUSTED_PATH_PREAMBLE,
+        guest::AUDIT
+    )
 }
 
 /// The last answer, in the audit's own words. Present until the next
@@ -133,11 +140,62 @@ mod tests {
     #[test]
     fn the_question_is_the_first_boot_audit_closed_by_the_last_line() {
         let question = probe();
-        assert!(question.starts_with(guest::AUDIT), "{question}");
+        assert!(
+            question.starts_with(guest::TRUSTED_PATH_PREAMBLE),
+            "{question}"
+        );
+        assert!(
+            question[guest::TRUSTED_PATH_PREAMBLE.len()..].starts_with(guest::AUDIT),
+            "{question}"
+        );
         assert!(
             question.ends_with(&format!("echo \"{AUDIT_END}\"\n")),
             "{question}"
         );
+    }
+
+    #[test]
+    fn a_program_planted_by_the_session_user_is_not_an_installed_part() {
+        // F-149, executed with the real question: the channel's PATH holds
+        // two of the product's own parts, planted in a directory of the
+        // session user's making. The answer still says they are missing.
+        let dir = std::env::temp_dir().join(format!("creance-planted-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for part in ["creance-egress", "creance-browser"] {
+            let planted = dir.join(part);
+            std::fs::write(&planted, "#!/bin/sh\nexit 0\n").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&planted, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+        use std::io::Write as _;
+        let mut child = std::process::Command::new("/bin/sh")
+            .arg("-s")
+            .env("PATH", &dir)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(probe().as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let _ = std::fs::remove_dir_all(&dir);
+        let missing = read(&text).expect("the audit ran to its end");
+        for part in ["creance-egress", "creance-browser"] {
+            assert!(
+                missing.required.iter().any(|m| m == part),
+                "a planted {part} counted as installed: {missing:?}"
+            );
+        }
     }
 
     #[test]

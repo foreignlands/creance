@@ -8,10 +8,20 @@
 //! actually there does — so the provision script's stamp and the host's
 //! status read this one audit.
 
+/// The PATH every guest script of the product runs on, whatever the
+/// channel's shell handed over. Each directory belongs to the
+/// administrator, so nothing the session user can write is looked up
+/// (F-149). Scripts that are `const` literals spell these two lines out and
+/// are pinned to this constant by tests.
+pub const TRUSTED_PATH_PREAMBLE: &str =
+    "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\nexport PATH\n";
+
 /// The audit, as `sh` source for `sh -s`: one `missing <what>` line per
 /// thing that is not there, nothing when the toolchain is complete. It
 /// needs no administrator rights — after provisioning there are none. The
-/// second lookup keeps it true whatever PATH the caller's shell hands over.
+/// second lookup keeps it true whatever PATH the caller's shell hands over;
+/// a caller speaking for the session user puts it on
+/// [`TRUSTED_PATH_PREAMBLE`] first.
 pub const AUDIT: &str = "for tool in node creance-egress claude creance-browser Xvnc openbox; do type \"$tool\" >/dev/null 2>&1 || [ -x \"/usr/local/bin/$tool\" ] || echo \"missing $tool\"; done\n    \
 [ \"$(ldd /usr/local/lib/creance-chrome/chrome 2>/dev/null | grep -c \"not found\")\" = 0 ] || echo \"missing creance-browser runtime libraries\"";
 
@@ -62,6 +72,22 @@ pub fn classify(output: &str) -> Missing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_trusted_path_holds_only_the_administrators_directories() {
+        // F-149: nothing the session user can write may be looked up.
+        let path = TRUSTED_PATH_PREAMBLE
+            .strip_prefix("PATH=")
+            .and_then(|p| p.strip_suffix("\nexport PATH\n"))
+            .unwrap();
+        for dir in path.split(':') {
+            assert!(
+                dir.starts_with('/') && !dir.contains("//") && !dir.contains(".."),
+                "{dir}"
+            );
+        }
+        assert!(!path.contains("/home"), "{path}");
+    }
 
     #[test]
     fn every_part_the_product_needs_is_audited() {
