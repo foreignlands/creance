@@ -88,7 +88,7 @@ https_proxy=http://127.0.0.1:7897 http_proxy=http://127.0.0.1:7897 cargo test --
 | 原生界面 spike 数据 | spike 工作树 `docs/SPIKE-2026-11-30-native-ui.md` |
 | 待执行的任务书 | `docs/BRIEF-*.md` |
 | 真实首启走查与卡点清单 | `docs/WALKTHROUGH-2026-12-13.md`（哪些能走通、哪些会卡住人，均在 macOS 实测） |
-| 当前一轮夜审的范围与环境 | `docs/NIGHT-AUDIT-BRIEF-2026-12-13-R5.md`（第 5 轮；第 4 轮在 `docs/NIGHT-AUDIT-BRIEF-2026-12-13.md`。协议本身在 `harness/OPERATOR-PROMPT.md`） |
+| 当前一轮夜审的范围与环境 | `docs/NIGHT-AUDIT-BRIEF-2026-12-13-R6.md`（第 6 轮；第 5 轮在 `docs/NIGHT-AUDIT-BRIEF-2026-12-13-R5.md`，第 4 轮在 `docs/NIGHT-AUDIT-BRIEF-2026-12-13.md`。协议本身在 `harness/OPERATOR-PROMPT.md`） |
 | 全量待完成清单（按代码核实） | `docs/OPEN-ITEMS-2026-12-13.md`（接手后核实；`docs/OPEN-ITEMS-2026-12-06.md` 是接手前的历史） |
 
 ## 6. 代码地图
