@@ -1,6 +1,5 @@
 // DESIGN-SPEC-0.10 §3.3.1 — 对比度单测。解析 tokens.css，按 WCAG 2.x 公式
-// 对指定组合断言门槛，两套主题各跑一遍；每套视觉皮肤（data-skin）再把同一套
-// 门槛对深浅两主题各跑一遍。数值不达标就调 token，不许放宽门槛。
+// 对指定组合断言门槛，两套主题各跑一遍。数值不达标就调 token，不许放宽门槛。
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -23,30 +22,6 @@ function scopeVars(scopeSelector: string): Map<string, string> {
     }
   }
   return vars;
-}
-
-/** 皮肤的覆盖块：:root[data-skin="x"] 与带主题限定的 :root[data-skin="x"][data-theme="y"]。
- *  深色的覆盖写成逗号合并的多选择器块，按其中带限定的那一段匹配。 */
-function skinVars(skin: string, theme: string): Map<string, string> {
-  const vars = new Map<string, string>();
-  const re = /:root\[data-skin=['"]([\w-]+)['"]\](\[data-theme=['"](dark|light)['"]\])?\s*\{([^}]*)\}/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(css)) !== null) {
-    if (m[1] !== skin) continue;
-    // 不带主题限定的块对两套主题都生效；带限定的只对那一套生效。
-    if (m[2] && m[3] !== theme) continue;
-    for (const line of m[4].split(';')) {
-      const kv = line.match(/(--[\w-]+)\s*:\s*(.+)/);
-      if (kv) vars.set(kv[1].trim(), kv[2].trim());
-    }
-  }
-  return vars;
-}
-
-/** 皮肤没覆盖的 token 沿用基础主题。 */
-function effectiveVars(skin: string, theme: 'dark' | 'light'): Map<string, string> {
-  const base = scopeVars(theme === 'dark' ? ':root, :root[data-theme="dark"]' : ':root[data-theme="light"]');
-  return new Map([...base, ...skinVars(skin, theme)]);
 }
 
 /** 解析 #rgb/#rrggbb 为 0-1 通道。 */
@@ -104,17 +79,9 @@ const themes: Array<[string, string]> = [
   ['light', ':root[data-theme="light"]'],
 ];
 
-// tokens.css 里声明过的皮肤；新增皮肤要登记在这里才会被检查。
-const SKINS = ['mac', 'soft'] as const;
-
-const cases: Array<[string, Map<string, string>]> = [
-  ...themes.map(([name, selector]) => [`theme ${name}`, scopeVars(selector)] as [string, Map<string, string>]),
-  ...SKINS.flatMap((skin) =>
-    (['dark', 'light'] as const).map(
-      (theme) => [`skin ${skin} / theme ${theme}`, effectiveVars(skin, theme)] as [string, Map<string, string>],
-    ),
-  ),
-];
+const cases: Array<[string, Map<string, string>]> = themes.map(
+  ([name, selector]) => [`theme ${name}`, scopeVars(selector)] as [string, Map<string, string>],
+);
 
 describe.each(cases)('contrast %s', (_name, vars) => {
   // 多选择器作用域（深色定义在 `:root, :root[data-theme="dark"]` 合并块）：

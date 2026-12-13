@@ -87,11 +87,18 @@ ADR 没有 UI 库，意味着按钮、页签、输入框、滚动条、弹窗全
 --sp-1: 4px;  --sp-2: 8px;   --sp-3: 12px;  --sp-4: 16px;
 --sp-5: 20px; --sp-6: 24px;  --sp-8: 32px;  --sp-10: 40px;
 
---radius-sm: 6px;     /* 按钮、输入框、标签 */
+--radius-sm: 5px;     /* 按钮、输入框、标签 */
 --radius-md: 10px;    /* 卡片、弹出层 */
 --radius-lg: 14px;    /* 对话框 */
 --radius-full: 999px; /* 胶囊、状态点 */
+
+/* 圆角分层：控件 6 → 面板 10 → 浮层 12 */
+--radius-control: 6px;
+--radius-panel: 10px;
+--radius-xl: 12px;
 ```
+
+圆角收紧是方向 B 的一部分（§11）：控件 6、面板 10、浮层 12，原来依次是 8、12、16。
 
 | 控件 | 高度 |
 |---|---|
@@ -110,21 +117,21 @@ ADR 没有 UI 库，意味着按钮、页签、输入框、滚动条、弹窗全
 深色：
 
 ```css
---bg-window:   #131316;   /* 窗口底 */
---bg-bar:      #18181b;   /* 活动栏、页签条、状态栏 */
---bg-sidebar:  #1b1b1f;
---bg-panel:    #1e1e22;   /* 工作区主表面 */
---bg-elevated: #26262b;   /* 输入框、弹出层、toast */
---bg-hover:    rgba(255,255,255,.06);
---bg-active:   rgba(255,255,255,.10);
---bg-selected: rgba(76,141,255,.16);
---border:        rgba(255,255,255,.08);
---border-strong: rgba(255,255,255,.16);
---text:   #f2f2f4;
---text-2: #a9a9b2;
---text-3: #85858f;
---accent:      #1a6fe0;  /* 实心填充，配白字 */
---accent-text: #7bb2ff;  /* 链接、表面上的强调文字 */
+--bg-window:   #1b1b1d;   /* 窗口底 */
+--bg-bar:      #262629;   /* 页签条、状态栏 */
+--bg-sidebar:  #2b2b2f;   /* 活动栏与侧栏：同一块 source list，比内容区亮一层 */
+--bg-panel:    #1e1e20;   /* 工作区主表面 */
+--bg-elevated: #39393c;   /* 输入框、弹出层、toast、激活页签 */
+--bg-hover:    rgba(255,255,255,.07);
+--bg-active:   rgba(255,255,255,.12);
+--bg-selected: rgba(10,132,255,.22);
+--border:        rgba(255,255,255,.10);
+--border-strong: rgba(255,255,255,.20);
+--text:   #f5f5f7;
+--text-2: #b3b3ba;
+--text-3: #8e8e96;
+--accent:      #0a6fdc;  /* 系统蓝；实心填充，配白字 */
+--accent-text: #66acff;  /* 链接、表面上的强调文字、选中行的环境名 */
 --on-accent:   #ffffff;
 --ok:   #32d583;  --warn: #ffb224;  --bad: #ff5d5d;
 --ok-dot:   #32d583;  --warn-dot: #ffb224;  --bad-dot: #ff5d5d;
@@ -138,23 +145,23 @@ ADR 没有 UI 库，意味着按钮、页签、输入框、滚动条、弹窗全
 浅色：
 
 ```css
---bg-window:   #ececf0;
---bg-bar:      #f4f4f7;
---bg-sidebar:  #f0f0f4;
+--bg-window:   #e9e9ec;
+--bg-bar:      #f5f5f7;
+--bg-sidebar:  #ececef;
 --bg-panel:    #ffffff;
 --bg-elevated: #ffffff;
 --bg-hover:    rgba(0,0,0,.05);
 --bg-active:   rgba(0,0,0,.08);
---bg-selected: rgba(0,113,227,.10);
---border:        rgba(0,0,0,.09);
+--bg-selected: rgba(0,113,227,.12);
+--border:        rgba(0,0,0,.10);
 --border-strong: rgba(0,0,0,.18);
 --text:   #1d1d1f;
---text-2: #55555c;
---text-3: #82828a;
+--text-2: #515157;
+--text-3: #7c7c83;
 --accent:      #0071e3;
 --accent-text: #0064ca;
 --on-accent:   #ffffff;
---ok:   #1a7f35;  --warn: #b25000;  --bad: #d70015;
+--ok:   #176f2f;  --warn: #b25000;  --bad: #d70015;
 --ok-dot:   #34c759;  --warn-dot: #ff9500;  --bad-dot: #ff3b30;
 --danger-fill: #d70015;   /* 同上 */
 --focus-ring: 0 0 0 3px rgba(0,113,227,.28);
@@ -162,6 +169,12 @@ ADR 没有 UI 库，意味着按钮、页签、输入框、滚动条、弹窗全
 --shadow-modal: 0 24px 64px rgba(0,0,0,.22);
 --scrim: rgba(0,0,0,.35);
 ```
+
+上表之外还有一层 2026-12-02 并进来的表面 token（`--bg-input`、`--bg-glass`、
+`--ring-accent`、`--hl`、`--sheen`、`--shadow-control/panel/float/inset`、
+`--scrim-soft`），以 `tokens.css` 为准。其中浅色主题的 `--shadow-panel`、
+`--shadow-float`、`--ring-accent` 现在取的是深色的值——方向 B 出图时就是这样画的，
+业主看的是那组图（§11）；浅色下要不要另定，留给带设计稿的打磨。
 
 每个语义色再配底色和边框色：`--ok-bg`、`--ok-border`，warn 和 bad 同理，
 底色用对应色的 12–14% 透明度，边框 35–50%。
@@ -230,7 +243,7 @@ ADR 没有 UI 库，意味着按钮、页签、输入框、滚动条、弹窗全
 |---|---|
 | 活动栏 | 宽 48；图标按钮 36×36 居中 |
 | 侧栏 | 宽 240，可折叠到 0 |
-| 页签条 | 高 40；页签高 32 |
+| 页签条 | 高 40；页签高 26 |
 | 状态栏 | 高 30 |
 | 底部抽屉 | 展开高 280，折叠只留 36 的标题行 |
 | 窗口 | 默认 1280×800，最小 1024×680 |
@@ -257,8 +270,9 @@ ADR 没有 UI 库，意味着按钮、页签、输入框、滚动条、弹窗全
 └────────────────────────────────────────────────────────────────┘
 ```
 
-- 面板之间没有空隙，用 1px `--border` 分隔。活动栏、页签条、状态栏用
-  `--bg-bar`，侧栏用 `--bg-sidebar`，工作区用 `--bg-panel`。
+- 面板之间没有空隙。活动栏与侧栏是同一块 source list，用 `--bg-sidebar`，比内容区
+  亮一层；页签条和状态栏用 `--bg-bar`；工作区用 `--bg-panel`，平铺而不是浮起的卡片，
+  与侧栏之间一条 1px `--border`。
 - 原生窗口（Tauri，macOS）：`titleBarStyle: "Overlay"` 加 `hiddenTitle: true`。
   顶部留 38 作为拖拽区，左上留 78 给红绿灯。根节点标 `data-shell="native"`。
 - 浏览器模式（`creance serve`）：不留拖拽区，根节点标 `data-shell="browser"`。
@@ -291,14 +305,14 @@ ADR 没有 UI 库，意味着按钮、页签、输入框、滚动条、弹窗全
 | `AppShell` | 活动栏、侧栏、工作区、抽屉、状态栏的网格 | 两主题、两种窗口壳、侧栏折叠 | 见第 4 节 |
 | `Shield` 盾牌 | 一眼看出环境能不能用 | 就绪、提醒、故障 | 图标加文字，永远可点，打开「安全与连接」面板 |
 | `StatusBar` | 盾牌、身份条、次要指示 | 两主题 | 高 30，12px，各项之间用 1px 竖线分隔；从左到右：盾牌、环境与占用、出口与验证时间、身份、安全检查 |
-| `TabBar` / `Tab` | 工作区页签 | 激活、非激活、悬停、有新输出、关闭中 | 激活页签底色同工作区，顶部 2px 强调线；溢出横向滚动 |
+| `TabBar` / `Tab` | 工作区页签 | 激活、非激活、悬停、有新输出、关闭中 | 激活页签是一块更亮的表面（`--bg-elevated`），没有强调线；溢出横向滚动 |
 | `Button` | 所有按钮 | default、hover、active、focus-visible、disabled、busy | 变体 primary、secondary、ghost、danger；每屏只有一个 primary |
 | `IconButton` | 工具条、页签、行尾 | 同上 | 28×28，点击区不小于 28 |
 | `Field` | 输入框、下拉、开关 | default、focus、filled、error、disabled | 标签在上，帮助在下，错误在下；不拿占位符当标签 |
 | `SegmentedControl` | 导入方式切换、视图切换 | 选中、悬停 | 高 32；宽度贴合内容，最大 360，不随容器拉伸 |
 | `NodeTable` | 节点列表 | loading、empty、error、行悬停、选中 | 列：名称、地区、协议、来源、状态；行高 36；顶部搜索 |
 | `AgentTile` | Agent 入口 | 未安装、安装中、已安装、运行中、不可用 | 图标 24 加名称加状态文字；整块可点。安装完成后自动打开，不要让用户再点一次。状态文字的配色见下 |
-| `EnvListItem` | 侧栏环境行 | 运行、停止、创建中、故障；选中 | 名称 14/500，第二行盾牌点加地区；右侧资源写「3.2 / 24 GB」，不写孤零零的「3.2 GB」；悬停或选中时显示启动、停止、「…」 |
+| `EnvListItem` | 侧栏环境行 | 运行、停止、创建中、故障；选中 | 名称 14/500，第二行盾牌点加地区；右侧资源写「3.2 / 24 GB」，不写孤零零的「3.2 GB」；悬停或选中时显示启动、停止、「…」；选中行是强调色的浅底，名字用强调色 |
 | `EmptyState` | 空工作区、空列表 | — | 居中：图标 24、标题 16/500、一句说明、一个主按钮 |
 | `Banner` | 提醒和故障 | warn、bad | 工作区顶部，高 40：图标、原因、一个动作按钮、「详情」。warn 是琥珀，bad 是红色，什么时候用哪个见下面的判色规则 |
 | `TaskRow` | 抽屉里的长操作 | 进行中、成功、失败、已取消 | 名称、阶段步进器、已用时、最近一行日志、取消 |
@@ -585,18 +599,34 @@ D3 必须覆盖的内容，缺一项不算交齐：
 
 ## 11. 修订记录
 
+- 2026-12-13 深夜：**方向 B 并入默认**（P1 的第一步）。
+  - `tokens.css` 的默认取值改为 B，深浅两主题都是；结构差异并进各组件自己的样式
+    （`app-shell`、`tabs`、`env-list-item`、`sidebar`）。`data-skin` 皮肤、
+    `components/skins.css` 和截图脚本的 `SKINS=1` 开关移除；另外两套方向稿留在 git
+    历史里（`git log -- ui/src/ui/components/skins.css`）。
+  - 验收：并入前后，D4 那组十二个画面（主屏、原生窗口、空态、故障、设置、命令面板
+    × 深浅主题）逐像素一致。
+  - 并入时发现并原样保留的一处：B 的皮肤块在浅色主题下有三个 token 实际取的是深色
+    的值（`--shadow-panel`、`--shadow-float`、`--ring-accent`）。业主看的那组图就是
+    这样画的，所以按图并入（见 3.3）；浅色下要不要另定，留给带设计稿的打磨。
+  - 并入顺带去掉的一处层叠副作用：皮肤写法下，激活页签、选中的环境行和侧栏搜索框的
+    `box-shadow: none` 比 `:focus-visible` 的规则更靠后或更具体，按层叠规则会压掉
+    焦点环。并入后这三条规则不存在了。（按层叠规则推断，没有做键盘实机验证。）
+  - 视觉回归基线重拍，并补上故障屏（`s4b` 已不存在，原先回落到就绪屏，故障屏
+    没有被基线覆盖）和三个浅色画面（原生窗口、空态、故障）。
+  - §3.2、§3.3、§4、§5 按并入后的实际取值更新；浅色 `--ok` 一处规格与 token 不一致
+    （规格写 `#1a7f35`，token 为了在侧栏底色上过对比度是 `#176f2f`），以 token 为准。
 - 2026-12-13：**D4 判定——业主选定方向 B「原生 Mac」**。
   - 三套方向稿以 `?skin=mac|soft` 出图（不带即现状）：主屏、空态、故障、
     设置、命令面板、原生窗口，各分深浅主题。业主书面回复「B 原生 Mac」。
-  - B 的数值在 `ui/src/ui/tokens.css` 的 `:root[data-skin='mac']` 作用域，
-    结构差异在 `ui/src/ui/components/skins.css`；每套皮肤的深浅主题都过
-    3.3.1 的对比度单测。
+  - B 的数值当时放在 `ui/src/ui/tokens.css` 的 `:root[data-skin='mac']` 作用域，
+    结构差异在 `ui/src/ui/components/skins.css`（两者已在当夜并入默认，见上一条）。
   - B 相对本规格 §3 的主要变化：侧栏比内容区亮一层（系统 App 的 source
     list 层次）；内容区平铺，以 1px 分隔线和侧栏为界，不再是浮起的卡片；
     圆角收紧到控件 6 / 面板 10 / 浮层 12；强调色改系统蓝；选中行的环境名用
     强调色。
-  - 阶段 1 的第一步是把 B 并入默认 token 和组件样式、§3 的数值表按 B 更新、
-    重拍 `docs/design/baseline/`。并入完成之前，§3 的表格仍是方向 A 的数值。
+  - 阶段 1 的第一步——把 B 并入默认 token 和组件样式、§3 的数值表按 B 更新、重拍
+    `docs/design/baseline/`——当夜完成，见上一条。
 - 2026-11-29 深夜：依据 `docs/STRICT-REVIEW-2026-11-29-D3.md` 修订。
   - 纠正本规格自己的错：S1 的三步摘要与 §4.4 的五屏对不上，漏了「检查与
     准备」；S4 把网络断开画成了琥珀色提醒；§4 线框图的状态栏漏了身份；

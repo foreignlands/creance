@@ -26,7 +26,6 @@ import '../ui/components/log-viewer.css';
 import '../ui/components/sidebar.css';
 import '../ui/components/drawer.css';
 import '../ui/components/command-palette.css';
-import '../ui/components/skins.css';
 import './mock.css';
 import { Shell, TabBar } from './shell';
 import { S1a, S1b, W, W3, W4, W5 } from './wizard';
@@ -368,9 +367,6 @@ function Boot() {
   const params = new URLSearchParams(location.search);
   const theme = params.get('theme') ?? 'dark';
   document.documentElement.dataset.theme = theme;
-  // 视觉方向皮肤：?skin=mac|soft；不带就是方向 A（默认 token）。
-  const skin = params.get('skin');
-  if (skin) document.documentElement.dataset.skin = skin;
   // 截图脚本带 motion=0：离屏 WKWebView 不推进过渡，入场动效会停在起点。
   if (params.get('motion') === '0') document.documentElement.dataset.motion = 'off';
   const s = params.get('s') ?? 's2';

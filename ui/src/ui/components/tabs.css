@@ -1,9 +1,10 @@
-/* TabBar/Tab — 现代化提案：面板内的药丸页签。激活页签是一块受光的浮起表面，
-   不再用顶部 2px 强调线；溢出横向滚动。 */
+/* TabBar/Tab — 页签条是内容区顶上的工具条，与状态栏同底；页签更扁，
+   激活页签是一块更亮的表面，不用顶部强调线；溢出横向滚动。 */
 .c-tabbar {
   flex: none; display: flex; align-items: center; height: var(--h-tabs);
   border-bottom: 1px solid var(--border);
-  padding: 0 6px; gap: 2px; overflow-x: auto; overflow-y: hidden;
+  padding: 0 var(--sp-2); gap: 2px; overflow-x: auto; overflow-y: hidden;
+  background: var(--bg-bar);
 }
 .c-tabbar__tabs { display: flex; align-items: center; gap: 2px; flex: none; }
 .c-tabbar__tabs:empty { display: none; }
@@ -11,15 +12,15 @@
 .c-tabbar__spacer { flex: 1; }
 .c-tab {
   position: relative; display: flex; align-items: center; gap: var(--sp-2);
-  height: 28px; padding: 0 4px 0 10px; max-width: 200px; min-width: 0;
+  height: 26px; padding: 0 2px 0 var(--sp-2); max-width: 200px; min-width: 0;
   font-size: var(--text-sm); line-height: var(--text-sm-lh); color: var(--text-3);
-  background: transparent; border: none; border-radius: var(--radius-control); cursor: pointer;
+  background: transparent; border: none; border-radius: var(--radius-sm); cursor: pointer;
   transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
   white-space: nowrap; flex: none;
 }
 .c-tab:hover { background: var(--bg-hover); color: var(--text-2); }
 .c-tab--active, .c-tab--active:hover {
-  background: var(--bg-active); color: var(--text); font-weight: 500; box-shadow: var(--hl);
+  background: var(--bg-elevated); color: var(--text); font-weight: 500;
 }
 .c-tab__main {
   display: flex; align-items: center; gap: var(--sp-2); min-width: 0; height: 100%;

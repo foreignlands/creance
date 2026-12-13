@@ -26,7 +26,6 @@ import '../ui/components/log-viewer.css';
 import '../ui/components/sidebar.css';
 import '../ui/components/drawer.css';
 import '../ui/components/command-palette.css';
-import '../ui/components/skins.css';
 import './dev-kit.css';
 import {
   Button, IconButton, Field, Input, Switch, SegmentedControl, Badge,
@@ -290,12 +289,9 @@ function AppSingle() {
   const params = new URLSearchParams(location.search);
   const theme = params.get('theme') ?? 'dark';
   document.documentElement.dataset.theme = theme;
-  // 视觉方向皮肤：?skin=mac|soft；不带就是方向 A（默认 token）。
-  const skin = params.get('skin');
-  if (skin) document.documentElement.dataset.skin = skin;
   return (
     <div className="kit-page">
-      <div className="kit-theme-label">组件总览 · {theme === 'dark' ? '深色' : '浅色'}主题{skin ? ` · 皮肤 ${skin}` : ''} · DESIGN-SPEC §5 全组件全状态</div>
+      <div className="kit-theme-label">组件总览 · {theme === 'dark' ? '深色' : '浅色'}主题 · DESIGN-SPEC §5 全组件全状态</div>
       <Kit />
     </div>
   );
