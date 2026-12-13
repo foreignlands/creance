@@ -1,0 +1,2 @@
+# F-136 runtime recheck @7cd94f5 — 64 half-open pre-auth connections then one legitimate request
+65th (legitimate, no Host) -> HTTP/1.1 503 Busy

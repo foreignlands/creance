@@ -3,6 +3,8 @@
 | # | 严重度 | 标题 | 攻击面 | 状态 |
 |---|---|---|---|---|
 <!-- NNN | S? | 一句话 | A? | 待修复/已修复(commit)/误报 -->
+| 143 | S5 | 租期重做变异矩阵四漏网：失败续约/删基线门/关闸半清证据/硬顶永不触发全部绿过（mu2 定罪续约与 mu4 整删被抓住；mu4 仅靠 `= false;` 形状计数） | C3/22101b3 修复面 | 新发现 |
+| 142 | S4 | 证据槽 epoch 防线被 close_with 重打标击穿：关闸在途的旧代际采样迟到后以新代际身份入判——探针实测旧 DE 样本判死新 JP 授权（出口证据漂移：JP → DE） | C3/G3 | 新发现 |
 | 139 | S5 | 流程门禁仍未修：`tsc --noEmit` 红且不在 build/test/CI；干净 checkout 的 ci.sh 继续跳过 UI 测试打印 OK；check-ui-dist 未接线 | A10/测试管线 | 待修复 |
 | 138 | S4 | layer-3「收紧」的 Tauri CSP 对 external 窗口零生效；serve 头真实生效但 next/query/HEAD/cache/unsafe-inline 残余 | A11/A10 | 待修复 |
 | 137 | S4 | layer-2 真实 Xvnc 端到端未验证：provision apt `|| true` + toolchain-done 可致永久缺失；RFB greeting 从未读过 | A13/H1 | 待修复（未验证） |

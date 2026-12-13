@@ -1,0 +1,40 @@
+   Compiling displaydoc v0.2.7
+   Compiling serde_derive v1.0.229
+   Compiling zerofrom-derive v0.1.8
+   Compiling yoke-derive v0.8.4
+   Compiling ppv-lite86 v0.2.21
+   Compiling rand_chacha v0.9.0
+   Compiling zerofrom v0.1.8
+   Compiling rand v0.9.5
+   Compiling yoke v0.8.4
+   Compiling rustls-webpki v0.103.17
+   Compiling zerovec v0.11.9
+   Compiling zerotrie v0.2.5
+   Compiling serde_yaml v0.9.34+deprecated
+   Compiling tinystr v0.8.5
+   Compiling potential_utf v0.1.6
+   Compiling icu_collections v2.4.0
+   Compiling icu_locale_core v2.4.0
+   Compiling icu_provider v2.4.0
+   Compiling icu_normalizer v2.4.0
+   Compiling icu_properties v2.4.0
+   Compiling idna_adapter v1.2.2
+   Compiling idna v1.1.0
+   Compiling url v2.5.8
+   Compiling creance-net v0.10.0 (/private/tmp/creance-audit-r4/mut/ws/crates/creance-net)
+   Compiling creance-vm v0.10.0 (/private/tmp/creance-audit-r4/mut/ws/crates/creance-vm)
+   Compiling creance-proxy v0.10.0 (/private/tmp/creance-audit-r4/mut/ws/crates/creance-proxy)
+   Compiling creance-gate v0.10.0 (/private/tmp/creance-audit-r4/mut/ws/crates/creance-gate)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 7.16s
+     Running unittests src/lib.rs (/tmp/creance-audit-r4/mut/target/debug/build/creance-gate/4d5406eb96c8d0e1/out/creance_gate-4d5406eb96c8d0e1)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 28 filtered out; finished in 0.00s
+
+   Doc-tests creance_gate
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

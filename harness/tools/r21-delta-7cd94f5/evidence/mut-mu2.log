@@ -1,0 +1,4 @@
+warning: unused variable: `reason`
+test gate::tests::convicting_sample_closes_instead_of_renewing ... FAILED
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 27 filtered out; finished in 2.44s
+error: test failed, to rerun pass `-p creance-gate --lib`

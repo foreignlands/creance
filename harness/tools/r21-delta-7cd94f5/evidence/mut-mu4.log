@@ -1,0 +1,27 @@
+test gate::tests::open_lease_soak_five_minutes ... ignored, 5-minute real-time soak; run explicitly
+test gate::tests::status_exposes_wall_open_time_and_lease_remaining ... ok
+test gate::tests::renewal_source_pins ... ok
+test gate::tests::watchdog_fuse_source_pins ... FAILED
+test gate::tests::failed_sample_does_not_renew_lease ... ok
+test gate::tests::passing_sample_renews_open_lease ... ok
+test gate::tests::open_lease_survives_101_seconds has been running for over 60 seconds
+test gate::tests::open_lease_survives_101_seconds ... ok
+fn error_json(message: &str) -> Vec<u8> {
+    serde_json::json!({ "error": message })
+    serde_json::to_vec(s).unwrap_or_else(|_| error_json("status serialize failed"))
+                // shutdown() drops the fd and unblocks us with an error.
+                        // Transient accept errors (EMFILE, ECONNABORTED):
+            _ => (404, error_json("not found")),
+            Err(e) => return (400, error_json(&format!("invalid command: {e}"))),
+                return (409, error_json("配置读取失败，外网保持关闭"));
+                Err(e) => (403, error_json(&e)),
+            return (409, error_json(&format!("代理节点未应用：{e}")));
+                    (409, error_json("仅在检测进行中可以授权开放，外网保持关闭"))
+                    (409, error_json("授权与当前检测窗口不匹配，外网保持关闭"))
+                        _ => (409, error_json("安全报告缺失必需的通过项，外网保持关闭")),
+                    (409, error_json(&message))
+            _ => (400, error_json("unknown action")),
+                // merely slow) one gets its close command and errors count.
+    std::io::Error::last_os_error().to_string()
+test result: FAILED. 5 passed; 1 failed; 1 ignored; 0 measured; 21 filtered out; finished in 108.08s
+error: test failed, to rerun pass `-p creance-gate --lib`

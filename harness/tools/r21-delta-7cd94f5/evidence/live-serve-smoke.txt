@@ -1,0 +1,18 @@
+[setup] fresh profile /tmp/creance-audit-r4/srv port 27431 binary 20518872 bytes
+[PASS] cli init rc=0
+[PASS] GET / attacker Host -> 403
+[PASS] loopback GET / serves meta token (48 hex)
+[PASS] POST init attacker Origin + stolen token -> 403
+[PASS] POST init loopback Host, no token -> 403
+[PASS] POST init with token -> 200 idempotent (200)
+{"phase":"idle"}[PASS] GET /api/setup-progress: {"phase":"idle"}
+[PASS] events ring free of serve token
+[PASS] events ring: {"events":[{"at":1797150337,"action":"serve","ok":true,"error":null},{"at":1797150337,"action":"init","ok":true,"error":null}]}
+"config_error":"invalid cage JSON configuration"
+[PASS] POST config-reset -> 200
+[PASS] config backup /tmp/creance-audit-r4/srv/config.json.corrupt-1797150337-93963 mode 600
+[info] post-reset doctor rc=1 (config readable again)
+[PASS] serve-token-27431 mode 600
+[PASS] stale serve-token-59999 removed by cleanup
+[PASS] POST with foreign token -> 403
+[cleanup] serve stopped; scratch dir left for inspection then removed by run_teardown

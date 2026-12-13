@@ -1,0 +1,3 @@
+test gate::tests::stale_sample_after_close_reenters_the_new_authorization ... FAILED
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 28 filtered out; finished in 0.93s
+error: test failed, to rerun pass `-p creance-gate --lib`
