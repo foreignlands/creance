@@ -1,0 +1,19 @@
+
+running 4 tests
+gate::tests::a_push_of_a_superseded_daemon_leaves_the_marker_alone --- FAILED
+...
+failures:
+
+---- gate::tests::a_push_of_a_superseded_daemon_leaves_the_marker_alone stdout ----
+
+thread 'gate::tests::a_push_of_a_superseded_daemon_leaves_the_marker_alone' (4924589) panicked at crates/creance-gate/src/gate/tests.rs:1851:5:
+a superseded daemon recorded its material as taken
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    gate::tests::a_push_of_a_superseded_daemon_leaves_the_marker_alone
+
+test result: FAILED. 3 passed; 1 failed; 0 ignored; 0 measured; 62 filtered out; finished in 2.51s
+
+error: test failed, to rerun pass `-p creance-gate --lib`

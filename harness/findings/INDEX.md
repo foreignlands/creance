@@ -3,6 +3,9 @@
 | # | 严重度 | 标题 | 攻击面 | 状态 |
 |---|---|---|---|---|
 <!-- NNN | S? | 一句话 | A? | 待修复/已修复(commit)/误报 -->
+| 158 | S5 | sync_guest_gate 仍按「传输及时返回」判定成功：guest_script_within(...).is_ok() 是 F-150 判死的同型（平调用丢退出码，ssh 快败 exit 255 也 Ok）——40 次重试只剩 1 次，~/.creance-gate 没落盘 up 照样成功；macOS fallback 下无害，vsock 形态控制面延迟/缺失，watchdog marker 兜底存在 | C3/F-150 修复面残留 | 新发现（r7；cmds/vm.rs:396-415 源码层，未实机） |
+| 157 | S5 | apply_ssh_options 的 ControlMaster=no/ControlPath=none 无守护：删掉两行整个 creance-vm 库照绿（r7-q1）——多路复用回来即毁掉「每连接重读 root 钥匙文件」的新鲜性与到点杀传输的语义；ssh 也不带 -F /dev/null，宿主 ssh_config 未覆盖关键字仍生效（宿主用户可信，判不立案，钉死可选） | C3/N8 传输层 | 新发现（r7；变异坐实） |
+| 156 | S5 | landing 脚本的 umask 077 无守护：去掉后全绿（r7-p2），~/.creance-gate（bearer）/~/.creance-wire（AUTH）在客体落 0644——单用户客体无新特权，0600 承诺无测试钉 | C3/F-150 修复面 | 新发现（r7；变异坐实） |
 | 155 | S5 | 「到点放弃」的错误呈现无守护：把 guest_exec 的 TimedOut 吞成 Ok(空输出,状态0) 的变异全绿（never-answers 测试只钉 wait_bounded，无人走超时→Err 那一跳）——今天行为对，明天回归无测试可挡 | F 面/422f2db | 新发现（r6；变异 s4 绿坐实） |
 | 150 | S4 | gate 材料同步标记按「传输进程及时返回」落笔：feed_script 丢弃 ExitStatus（vm.rs:563）+ 推送脚本尾部 `systemctl … || true` 盖掉失败——快失败/落笔失败都写 marker，该类材料到守护进程换 token（control）乃至 profile 换 port（wire）前不再重推；commit 的 "written only when the guest took the material" 不成立 | C3/F-146 修复面 | 新发现（r6；机制级实证，端到端未实机） |
 | 151 | S4 | F-149 修复在真实通道可绕过：客体登录 shell 是 bash 且 Ubuntu bash 对 sshd 每个非交互命令先读 ~/.bashrc（实机坐实：加固探测答 route、审计答「完整」）；~/.ssh/rc 借默认 PermitUserRC 抢答第一条标记（find_map）；能伪造一切 ssh 通道答复（含 escape/egress verdict、安装结果），不能伪造 root 态强制；修法（/bin/sh+PermitUserRC no）仍有 authorized_keys 强制命令缺口 | C3/B1/F-149 修复面 | 新发现（r6；主会话实机证据 + 本会话独立扩展判断） |

@@ -1,0 +1,64 @@
+r7 mutation matrix — delta over the main session's mutation-r8 (33 variants)
+=============================================================================
+Runner: runs-r7.sh (this directory). Base = worktree HEAD 44b9bf1
+(== main 03c4490 for crates/app/ui/scripts; `git diff 03c4490 HEAD` empty).
+Shared cargo target: /tmp/creance-mut-r7/target. Each variant re-copies the
+workspace to /tmp/creance-mut-r7/ws, applies ONE textual mutation, asserts
+the copy differs from the repo (MUTATION DID NOT APPLY = aborted), runs the
+intended cargo test filter, and reports only reds that name a test. A
+compile failure or a hang counts for nothing. Full logs: out-r7-*.log.
+
+clean   control (no mutation) ......... 4 filter runs ALL GREEN
+        (the_marker_follows 2, push 4, provision::tests 24, the_shell 1)
+
+RED (the batch's own guards hold):
+
+r7-l1   landing readback comparison `=` -> `!=` in Gate::landing
+        injected: crates/creance-gate/src/gate/core.rs, the landing format
+        string — the script now exits zero when the file does NOT read back
+        as written (marker lands on a failed push).
+        RED: gate::tests::the_marker_follows_a_push_the_guest_really_took
+        (LandingGuest runs the real script; 1 failed of 2)
+
+r7-l3   push_material drops `&& gate.still_owner()`
+        injected: crates/creance-gate/src/gate/core.rs:136 — a push of a
+        superseded daemon now writes the marker too.
+        RED: gate::tests::a_push_of_a_superseded_daemon_leaves_the_marker_alone
+
+r7-p1   provision drops `usermod -s /bin/sh {username}` entirely
+        injected: crates/creance-vm/src/provision.rs (N8 section) — an
+        environment created before N8 would keep its bash login shell.
+        RED: provision::tests::the_channel_into_the_guest_belongs_to_root
+
+r7-s1   workbench `env -u SSH_CLIENT` misnames the variable
+        injected: crates/creance/src/serve.rs guest_exec — bash would see
+        SSH_CLIENT set (by sshd) and read ~/.bashrc even with --norc absent
+        semantics broken on Ubuntu-built bash.
+        RED: serve::tests::the_shell_the_workbench_runs_commands_in_reads_no_startup_file
+
+GREEN — guard gaps (the mutation survives the whole suite):
+
+r7-p2   landing drops `umask 077; `
+        injected: crates/creance-gate/src/gate/core.rs — the material files
+        (~/.creance-gate with the bearer token, ~/.creance-wire with AUTH)
+        would land 0644 instead of 0600 inside the guest.
+        GREEN (filter the_marker_follows 2 passed; whole suite not run —
+        no test pins the mode). Single-user guest, same-uid readback — no
+        privilege boundary crossed; the "0600" promise in cmds/vm.rs's
+        sync_guest_gate comment and the landing's umask are unpinned.
+
+r7-q1   apply_ssh_options drops ControlMaster=no / ControlPath=none
+        injected: crates/creance-vm/src/vm.rs — ssh would fall back to the
+        host user's ~/.ssh/config; a multiplexed connection does not
+        re-read authorized_keys (the freshness N8 relies on) and shared
+        channels change the per-call kill semantics.
+        GREEN (whole creance-vm lib, 117 passed). The "-o first wins"
+        discipline makes these two args load-bearing and unpinned.
+
+Cross-check against the main session's mutation-r8: their 33 each name the
+intended test (SUMMARY-r8.txt); spot-checked runs8.sh injection patterns
+against the tree — all match production text at 03c4490. Their q1 note
+(remove --norc caught only by the source-reading guard on macOS) is
+consistent with macOS bash lacking SSH_SOURCE_BASHRC; the executed half of
+that guard (the_probes_tcp_test_reads_no_startup_file) exercises BASH_ENV +
+HOME-planted .bashrc with SSH_CLIENT set and passes here.

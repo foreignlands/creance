@@ -1,0 +1,15 @@
+
+running 117 tests
+....................................................................................tail: HostKeyAlias=lima-test-inst-1cb947 -N -R 18765:127.0.0.1:18765: No such file or directory
+
+==> /dev/null <==
+... 87/117
+tail: HostKeyAlias=lima-test-inst-1cb947 -N -R 18765:127.0.0.1:18765: No such file or directory
+
+==> /dev/null <==
+tail: HostKeyAlias=lima-test-inst-1cb947: No such file or directory
+
+==> /dev/null <==
+..............................
+test result: ok. 117 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.15s
+

@@ -1,0 +1,27 @@
+# r7 fresh-setup channel probe v2 — 01:23:19 — 203101b37295 — inst creance-audit-r7-fres-812ed2c9
+## phase 1: N8 facts (this boot provisioned, hooks absent)
+   login shell: /bin/sh
+   key dir: total 12;drwxr-xr-x 2 root root 4096 Dec 13 17:22 .;drwxr-xr-x 5 root root 4096 Dec 13 17:22 ..;-rw-r--r-- 1 root root   81 Dec 13 17:22 dev4bb8afd7;
+   key copy lines: 1
+   key copy content head: ssh-ed25519 AAAAC3NzaC1l
+   user key line: ssh-ed25519 AAAAC3NzaC1l
+   drop-in: PermitUserRC no;PermitUserEnvironment no;AuthorizedKeysFile /etc/ssh/creance_authorized_keys/%u;
+   Include line: 12:Include /etc/ssh/sshd_config.d/*.conf
+   transport: [real-command-ran ]
+   Lima channel: [real-command-ran ]
+## phase 2: plant the three hooks
+planted
+   planted: 4 of 4; user key starts: command="$HOME/.creance-
+   hooked Lima channel: [STAND-IN-TOOK-THE-COMMAND STAND-IN-TOOK-THE-COMMAND ]
+   hooked product transport: [real-command-ran ]
+   stop rc=0; running: no
+   up rc=0 in 16s (hooks planted); last: Environment is up. The guest's only route out is the managed core (`creance escape-test` proves it).
+   planted after boot: 4 of 4; user key starts: ssh-ed25519 AAAAC3NzaC1l
+   root copy head after boot: ssh-ed25519 AAAAC3NzaC1l
+   root copy lines after boot: 1
+   drop-in after boot: PermitUserRC no;PermitUserEnvironment no;AuthorizedKeysFile /etc/ssh/creance_authorized_keys/%u;
+   Lima channel after boot: [STAND-IN-TOOK-THE-COMMAND ]
+   product transport after boot: [real-command-ran ]
+## phase 3: clean
+cleaned
+# done — 01:23:38

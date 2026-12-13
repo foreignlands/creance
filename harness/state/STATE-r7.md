@@ -1,51 +1,108 @@
-# STATE — 2026-11-20T02:00:00Z（R7 对抗性审查会话 · 终稿）
+# STATE — r7 终稿（2026-12-14 凌晨，第 7 轮夜审；钉 `03c4490`）
 
-## 本轮定位
+> 本文件是第 7 轮的终稿，覆盖了 11 月会话编号制下的旧 STATE-r7.md（其内容见 git 历史）。
+> 工作位置 worktree `../creance-audit`，分支 `audit/2026-12-14-r7`，HEAD `44b9bf1`；
+> `git diff 03c4490 HEAD -- crates app ui scripts` 为空。判词与复核结论的正文在
+> `harness/state/SUMMARY-2026-12-14-r7.md`。
 
-R7 = night-08 修复面回归 + R6 未尽项。基线 v0.5.2 `281899c`，完整 ci.sh **RC=0**（`/tmp/r7-baseline-ci.log`）。**产出 3 findings（041/042/043），全部待修复**；另有 3 条证伪记录与 1 条泄漏注记。
+## 已覆盖（按任务书范围）
 
-## 已覆盖（R7 全部方向，无遗留）
+- **A 全部 8 项**（通道归 root / 传输层 / 材料落盘 / 工作台 bash / up 探针 / 预算值 /
+  F-154 安装器 / F-155 answered）：逐条源码审 + 变异 + FRESH 实机复验。结论见 SUMMARY §2。
+- **A1.1 首启次序**：判定**结构上有保证**（Lima 的 provision 以 root 经 SSH 执行——
+  用户与 authorized_keys 不存在则连接本身不成立；QEMU 形态走 cloud-init，users 模块先于
+  runcmd）。且本轮**自己开了一个 FRESH 环境**（隔离 profile
+  `/tmp/creance-audit-r7-fresh`，本 worktree 二进制）在真首启上坐实：root 副本
+  `/etc/ssh/creance_authorized_keys/dev4bb8afd7`（root:root 644、1 行纯钥匙）、drop-in
+  齐全、`Include` 在 sshd_config 第 12 行（drop-in 先读）、登录 shell /bin/sh。
+- **第四处搜寻**：产品在客体里起的会读启动文件的子进程——传输层（/bin/sh 登录 shell，
+  dash 非交互不读任何 rc）、工作台 bash（--norc + env -u SSH_CLIENT/SSH2_CLIENT）、探针
+  bash（--norc + unset BASH_ENV ENV）、安装器 `bash "$f"`（继承工作台 bash 的净环境）、
+  provision 的 root bash（root 环境，无 BASH_ENV）、escape 套件（#!/bin/sh + PATH 重置 +
+  绝对路径）。**没有找到第五处**。`creance shell` / `creance claude` 仍走 Lima 自己的
+  login-bash 通道（`vm::shell` → limactl shell，实机确认可被 ~/.bashrc 劫持）——判可接受：
+  人的便利通道，无任何判定/证据从那里走（见 SUMMARY §3）。
+- **B 全部**：F-153 未修（复核成立）；F-147 未修（`recorded()` 仍零生产调用）；F-146 的
+  租期/硬上限/熔断被拖住路径：拖住向量已被预算化+线程化关闭，判定本身仍只有单测（记录）；
+  AppArmor `|| true` 与 serve 令牌不轮换：未动（维持 r6 记录）。
+- **C**：桌面页/方向 B 分支、磁盘模板提案——未立案（与任务书一致）。
 
-- **A1 token 内存化（F-037 回归）**：record token 外部改写→403 死锁：up 去重放行（r3）、stop 唯一自愈门（r5）——**证伪为非 finding**（被同 uid config 改写 fail-closed 自关支配，服务端 fail-dead 方向安全）；gate::open 铸造 TOCTOU（record 换手）：旧 gate 自洽通过绑定但 disowned watchdog 不动 wire → fail-closed，窗口 ≤500ms，证伪；启动窗口（record 先于 accept loop 发布，listener 先行）无洞。
-- **A2 sync 先行（F-036 回归）→ F-041（S4）**：**night-08 幂等修复引入回归**——Unchanged 路径 strip_config 剥掉 exit_policy，锚点漂移+revision 不动 → 200 且 gate 保持 Open（m1 bound→bound 换 ip、m3 mode 迁移实证）；m2/m5 对照（revision 变化/timezone→拒），m4 幂等意图本身成立。探针 `harness/tools/r7-sync-matrix`（真实 crate，21/21 PASS RC=0）。
-- **A3 grant 绑定（F-036 回归）**：可达时间矩阵 t1-t7 全拒（未来/过期/0/缺省/窗口+1/错 run）；**不可达 fail-open 附注**：时钟 ≤epoch → now=0 + created_at=0 通过，与 gate.rs:92 注释"0 = absent (refused)"矛盾（逻辑读，无时钟控制不可实测）；run_id 泄露面量化：绑定对同 uid 可读 record 域无增量价值（有 record 即有 token），价值在未来多调用方/record 不可读态。
-- **A4 戳刷新（R6-H4/F-033 回归）**：eab85aa 语义全部验证——活记录+漂移 → check_running 拒且戳不动（漂移不被洗白）；死记录 → 合法 up 刷新；真实 host_probes 红绿矩阵 NotEnforced/Contained/Escaped ✓；**040（待修复）描述属实**：select 后不 up 探针恒红。探针 `harness/tools/r7-stamp-matrix`（10/10 PASS RC=0）。
-- **A5 F-039 后生态**：r7 两探针即外部 path-dep 实证（creance/-gate/-proxy/-vm 四 crate 直连编译运行 ✓）；`cargo publish --dry-run`：creance-net RC=0，其余四 crate 拒（内部 path-dep 无 version 钉）——发布工程注记，非 finding。
-- **B1 mihomo 控制器（R6 未验证想法）→ F-042（S4，实机实证）**：external-controller-unix **零 secret**（runtime.rs:90；Go store.go:304 同形=非漂移）；同 uid 无凭证：PATCH mode=direct（HTTP 204，磁盘 config.yaml 仍 rule=零痕迹）、SAFE_PATHS 内 yaml 重载 MATCH,DIRECT 成立、**出口证据预言机被劫持**（宿主 US 出口替代节点失败→任意证据）；check_running 查运行时但不查 mode 且无轮询。guest 不可达（0700 目录）。修复：secret+readiness 补 mode；二源交叉须绕核心。**实验全清理**（proxy-stop、launchd 无 cage 服务、全部 /tmp/cage-proxy-* 验死后删除）。
-- **B2 Go 授权集对齐**：`harness/go-authz-alignment.md`——7 维 vs 4 维对照表（11 项 vs 5 项）、三条时间边界差（预铸下界/Renew 重授权/24h 硬顶）、三维绑定落点（gate 侧 check 时快照指纹）、与 F-041/042 交互与对齐顺序（状态层→续期层→铸造层）。
-- **B3 attack-surfaces + Go 漂移 → F-043（S5）**：**Go applyProxy 每次 select/restart/route 同步 closeProxyGate（proxy.go:334），Rust select_and_apply 不触碰 gate**——select→proxy-start 窗口 Open+声明新节点+wire 旧节点；R4 在 C5 的预警（Unchanged 分支 exit_policy 静默忽略）0.5 输入面下兑现为 F-041；C2/C4/C5/F3/G3/G4 状态全部更新；C2 未覆盖→已覆盖（R5 已做未记）。
+## 本轮新发现（156-158，全部 S5）
 
-## 证伪记录（本轮尝试未立项，防重复）
+- **156** landing 的 `umask 077` 无守护（变异 r7-p2 绿；FRESH 实测客体 umask=0002，
+  无 umask 时 token 文件落 0664）。
+- **157** `apply_ssh_options` 的 `ControlMaster=no`/`ControlPath=none` 无守护（变异
+  r7-q1 绿）；ssh 不带 `-F /dev/null`，宿主 ssh_config 未覆盖关键字仍生效——宿主用户
+  可信，判不立案漏洞、钉死可选。
+- **158** `sync_guest_gate` 仍用 F-150 判死的 `guest_script_within(...).is_ok()` 判成功——
+  ssh 快败即返回、40 次重试只剩 1 次；macOS fallback 下无害，vsock 形态控制面延迟/缺失；
+  watchdog marker 兜底存在。
 
-1. record token 改写 403 死锁（041 文件"已排除"节，探针 r1-r5）。
-2. gate::open TOCTOU（同上）。
-3. start_managed 快速路径误判（service::running 经 mihomo API 实查 group selection，select 后正确绕开快速路径）——代码读证实，未立项。
-4. **工程教训复验**：`cargo build | tail && run` 管道吃 exit code → 陈旧二进制跑了三轮才察觉（"判绿看真实 RC"再次自伤，探针脚本已改为 `grep -cE ^error` + `-ot` 新鲜度双保险）。
+## 变异（本轮独立 6 枚 + clean）
 
-## 环境注记
+`harness/tools/r24-delta-03c4490/runs-r7.sh`，日志 `evidence/out-r7-*.log`，摘要
+`evidence/SUMMARY-r7.txt`：r7-l1/l3/p1/s1 红（红名与预期测试逐字），r7-p2/q1 绿（立案
+156/157），clean 全绿。与主会话 mutation-r8 的 33 枚交叉核对（其 l1 与我的 r7-l1 红在
+同一个测试上；其 c6 与我计划中的 l2 重复，故未重做）。主会话 runner 的注入模式逐条比对
+生产文本属实，MUTATION-DID-NOT-APPLY 保险丝在。
 
-- /tmp/cage-lima-501-* 短链接历史泄漏 450 个（lima_home 创建无清理者，历轮测试累积）：本轮验死删除 332 个，保留 118 个（目标仍存在的旧 profile 目录，非本轮产物未动）。**泄漏本身是 S5 候选**（lima_home 无清理路径；测试套件每 start 一次泄一个）。
-- 本轮无仓库外残留（进程/launchd/socket 目录全清）；crates/scripts/docs 零改动。
+## 实机（本轮 FRESH 全链 rc=0，网络全程 bare 可用）
 
-## 下一步（按序 3 条）
+`creance init → setup → up`（首启含工具链腿）全 rc=0；钩子（bashrc 替身 / ~/.ssh/rc /
+authorized_keys 强制命令）种植后 `stop → up` rc=0（16s），产品传输答真话、假 verdict
+行未出现；**Lima 自己每次开机改写会话用户的 authorized_keys**（强制命令前缀消失）——
+解释了主会话 after-channel-v2.log C 节的「钥匙行复原」异常，也意味着 root 副本每轮从
+Lima 归一化的文件重建。VM 已 stop → `limactl delete`（经本 profile LIMA_HOME）→ 目录
+已删。未触碰 `~/.creance`、`~/.claude-cage`、`~/.lima`、`/tmp/creance-j1-1213`（只读
+evidence/）与 `/tmp/creance-audit-r6-vm-downloads`。
 
-1. **修复轮**：041（strip_config 保留 exit_policy 比较+回归测试）→ 043（select 后关 gate，复用 night-08 sync 机制）→ 042（controller secret+readiness 补 mode）→ 040（R6 遗留）。四件都是小修，一轮 night 可完。
-2. **0.6 授权集对齐**（go-authz-alignment.md 为设计底稿）：三维绑定+Renew 重授权+24h 硬顶+预铸下界；若做二源交叉，源二必须不经核心（F-042 修复方向 3）。
-3. 模型驱动逃逸演练 + Devin 介入（用户定时，不变）。
+## 基线与证据
 
-## 关键记忆（≤10 条）
+- 完整 `sh scripts/ci.sh`（本 worktree，44b9bf1）：**CI_EXIT=0**
+  （`evidence/ci-r7-baseline.log` 尾行）。
+- 主会话证据复核结论见 SUMMARY §4（含两处修正：after-watchdog-ab2 证明的是
+  「钩子下 verdict 如实退化」，不是「钩子下就绪」；after-desktop-s4 是未合入分支的证据）。
+- 命名的「不要读」三份（after-channel.log、after-watchdog-ab.log、
+  after-watchdog-ab-run1.log）：未读。
 
-1. **041 的机制**：strip_config 剥 url/revision 由 revision_changed 兜住，exit_policy 无兜底=唯一双盲字段；修复=Unchanged 分支显式比较 normalized exit_policy。
-2. **042 的实质**：gate 平面（token 内存化 fail-closed）与 enforcement 平面（控制器零认证）同边界不同强度；证据预言机可被无痕重定向——"rests on subscription honesty"之下还有"rests on controller inaccessibility"。
-3. **043 的对照**：Go select=apply（同步撤销 gate），Rust select=declare（等 proxy-start）——幂等保护（proxy-revision 命令）与 select 必关（动作语义）是两个入口，不冲突。
-4. mihomo SAFE_PATHS 把 PUT /configs 限制在 managed proxy 目录——但该目录同 uid 可写，重载仍成立；secret 是唯一闭环。
-5. R7 探针模式验证：真实 crate path-dep（F-039 后直连可用）+ Rig prepare/drop 模式 + gate-daemon argv 兜底防 spawn_daemon 重入。
-6. cargo build 的 exit code 被管道吃掉时陈旧二进制静默运行——探针/CI 链一律存 RC 再判。
-7. Go Renew 每次重跑 Authorizes(runID, Configuration, now)——Rust 对齐时 renew 层是 F-041 的续期侧补丁位。
-8. lima_home 的 /tmp 短链接无任何清理路径（S5 候选）；批量清理先验死（connect/readlink 目标）再删。
-9. baseline RC=0（v0.5.2 完整 ci.sh）；041/042/043 的复现材料：r7-sync-matrix（21 断言）、r7-stamp-matrix（10 断言）、F-042 实机 HTTP 序列（已在 finding 文件内逐步记录）。
+## 下一步（按序）
+
+1. **P1 就绪判定**（主会话在做）：把 F-147 的 toolchain 真相接进 /api/status 与
+   environment_ready——顺手把 158 的 `is_ok()` 换成 `guest_script_ok_within`（同一处
+   up 路径，改动一行 + 一个行为测试）。
+2. 补 156/157 的两枚守护钉（各一行断言/文本钉）；顺手评估 ssh 加 `-F /dev/null`。
+3. 有订阅后：带真出口 + 钩子的闸开实机演练一轮（材料推送、自愈、关闸切线），补上
+   「闸开之后」唯一缺的实机腿；F-153 修复后复核 Agent 面板三步闭环。
+
+## 关键记忆（非显然事实，≤10）
+
+1. Lima 每次开机重写会话用户的 `~/.ssh/authorized_keys`（剥选项）——用户加的钥匙活不过
+   一次重启；root 副本每轮从归一化后的文件重建。
+2. Lima 的 provision（mode: system）以 root 经 SSH 执行 ⇒ 首启时 authorized_keys 必已
+   在——A1.1 的次序担忧结构性关闭（且有 FRESH 实证）。
+3. 客体 ssh 会话 umask=0002 ⇒ landing 的 `umask 077` 是 0600 的唯一防线（0664 vs 0600）。
+4. `guest_script_within`（平）丢退出码；`is_ok()` 在 ssh 快败（exit 255）时仍真——
+   158 的根。macOS 的 up 在 wait_ssh 之后跑 sync，窗口极窄。
+5. dash 不对重定向目标做路径名展开（`< glob` 必炸）——写 guest 探针脚本时用
+   `cat glob | wc -l` 而不是 `wc -l < glob`（本轮踩过）。
+6. macOS bash 无 SSH_SOURCE_BASHRC ⇒ 执行测试抓不到「删 --norc」；Ubuntu 侧才有那半条
+   防线（主会话 q1 注记属实，本轮复核确认）。
+7. `/tmp/vmhome-*` 链接极多（各会话遗留）；每个 profile 的真实 Lima home =
+   `vmhome-501-<sha256(profile)[:4]>`，操作前先算后用，勿按链接名猜。
+8. 主会话证据里 gate-open 全部 rc=1 的原因：该环境出口核心缺失（首启 GitHub 不通），
+   「gate: open + wire 退化」是如实呈现——这正是 A/B 要的一致性。
+9. `feed_script` 到点杀的是宿主侧 ssh；客体脚本继续跑完——推送「放弃后写回」是当前
+   材料（非过期），marker 缺失驱动重推覆盖；关闸后 fail-closed。机制推演，未实机。
+10. `git diff 03c4490 HEAD -- crates app ui scripts` 为空；行号引用以 03c4490 的符号
+    核对过（provision.rs:534-556、vm.rs:485-644/877-948/1056-1111、core.rs:102-142/
+    325-504、probe.rs:59-138/441-443、serve.rs:365-475、cmds/vm.rs:153-157/396-415、
+    agents.rs:33-47、gateprobe.rs:45-55）。
 
 ## 会话统计
 
-- R7：3 findings（S4×2+S5×1）、4 份文档产出（2 findings 文件已含证伪节、go-authz-alignment.md、attack-surfaces 六行更新）、2 探针工具、1 基线 CI RC=0、实机实验 1 场（全清理）
-- 累计 43 findings（036-039 已修，040/041/042/043 待修复=4 个开放项，全部一轮 night 可修完）
+- 本轮新发现：3（156/157/158，全 S5）；复核结论：F-150/151/152/154/155 已修复且变异
+  确认，F-153/F-147 未修；三档判词：内部自用放行（带知情）、同事试用有条件放行、
+  外部 agent 有条件放行——条件见 SUMMARY §1。
+- 累计：findings 至 158。
+- 停止判词：不建议就此停止；剩余风险清单见 SUMMARY §5（无订阅的闸开实机腿、F-147/
+  F-153、Linux 运行时未实机、LC_* 未穷尽）。

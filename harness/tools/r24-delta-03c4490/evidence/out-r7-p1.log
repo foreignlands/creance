@@ -1,0 +1,223 @@
+
+running 24 tests
+............. 13/24
+provision::tests::the_channel_into_the_guest_belongs_to_root --- FAILED
+..........
+failures:
+
+---- provision::tests::the_channel_into_the_guest_belongs_to_root stdout ----
+
+thread 'provision::tests::the_channel_into_the_guest_belongs_to_root' (4925368) panicked at crates/creance-vm/src/provision.rs:946:9:
+# N8 CHANNEL OWNERSHIP (F-149, the second half) — the host asks the guest
+# questions over ssh and must hear the guest, not the session user. Three
+# things on that path were the session user's to write, and each was shown
+# on a real machine to answer for the guest or to swallow the question:
+# ~/.ssh/rc, which sshd runs before every command; the options on the line
+# of the instance key in ~/.ssh/authorized_keys — a forced command among
+# them — which replace every command once a connection is authenticated
+# afresh; and ~/.bashrc, which Ubuntu's bash reads on the way, because
+# sshd starts commands through the account's login shell. Now sshd runs
+# no user rc files and takes the key from a file root owns, written here
+# on every boot from the plain key lines of the user's own file — a line
+# that carries options is not carried over; and the login shell is
+# /bin/sh, which reads nothing it is not asked to. An environment created
+# before this converges on its next boot. The key file is pointed at only
+# once it holds a key: a guest nobody can reach is worse than one that
+# answers honestly.
+umask 022
+mkdir -p /etc/ssh/creance_authorized_keys 2>/dev/null || true
+GUEST_HOME=$(getent passwd dev0123abcd | cut -d: -f6)
+OWNED_KEYS=/etc/ssh/creance_authorized_keys/dev0123abcd
+if [ -n "$GUEST_HOME" ] && [ -r "$GUEST_HOME/.ssh/authorized_keys" ]; then
+  awk 'NF >= 2 && $1 ~ /^(ssh-ed25519|ecdsa-sha2-nistp256|ecdsa-sha2-nistp384|ecdsa-sha2-nistp521|ssh-rsa|sk-ssh-ed25519@openssh[.]com|sk-ecdsa-sha2-nistp256@openssh[.]com)$/ { print $1, $2 }' "$GUEST_HOME/.ssh/authorized_keys" > "$OWNED_KEYS.new" 2>/dev/null || true
+  [ -s "$OWNED_KEYS.new" ] && cat "$OWNED_KEYS.new" > "$OWNED_KEYS" 2>/dev/null || true
+  rm -f "$OWNED_KEYS.new"
+fi
+mkdir -p /etc/ssh/sshd_config.d 2>/dev/null || true
+cat > /etc/ssh/sshd_config.d/00-creance.conf.creance <<'SSHDCONF'
+PermitUserRC no
+PermitUserEnvironment no
+SSHDCONF
+[ -s "$OWNED_KEYS" ] && echo "AuthorizedKeysFile /etc/ssh/creance_authorized_keys/%u" >> /etc/ssh/sshd_config.d/00-creance.conf.creance
+cat /etc/ssh/sshd_config.d/00-creance.conf.creance > /etc/ssh/sshd_config.d/00-creance.conf 2>/dev/null || true
+rm -f /etc/ssh/sshd_config.d/00-creance.conf.creance
+if sshd -t >/dev/null 2>&1; then
+  systemctl reload ssh.service >/dev/null 2>&1 || true
+else
+  rm -f /etc/ssh/sshd_config.d/00-creance.conf
+fi
+# 0.3b TOPOLOGY LOCKDOWN — runtime apply, LAST and unskippable: the
+# guest's only wire out is the ssh -R tunnel to the host-side core on
+# this machine's own loopback (managed from the host after boot).
+# Everything else, including DNS and IPv6, is dropped. The ruleset comes
+# from the file written above — the same bytes the boot unit replays —
+# so the applied set and the persisted set cannot drift. Lima replays
+# this script on every start and cloud-init runs it once; restore is
+# idempotent either way. (`up` additionally verifies behaviorally; see
+# main.rs.) The unit is started rather than replaying the ruleset by
+# hand so the armed stamp (F-082) is written by the same
+# code path that will run at every later boot — one apply, one stamp.
+# `restart`, not `start`: a RemainAfterExit oneshot already active is a
+# no-op under start, but Lima replays this script and must re-apply
+# + re-stamp.
+# systemd-resolved 的 127.0.0.53 stub 在 loopback，TUN 的 dns-hijack
+# 捕不到它；若上游仍是 slirp 提供的 NAT DNS，查询只会撞防火墙。
+# 受控 VM 里把每条 networkd 链路的 DNS 固定为 1.1.1.1 并忽略 DHCP
+# DNS——systemd-resolved 的上游查询出 loopback 后被 TUN/fake-ip 捕获。
+# 社区同案：mihomo 自己 resolvectl 写入在非 root core 下静默失败。
+for net in /run/systemd/network/*.network; do
+  [ -e "$net" ] || continue
+  base=$(basename "$net")
+  mkdir -p "/etc/systemd/network/$base.d"
+  cat > "/etc/systemd/network/$base.d/creance-dns.conf" <<'DNSDROPIN'
+[Network]
+DNS=1.1.1.1
+DNSSEC=no
+
+[DHCPv4]
+UseDNS=no
+
+[DHCPv6]
+UseDNS=no
+
+[IPv6AcceptRA]
+UseDNS=no
+DNSDROPIN
+done
+# The per-link drop-ins above cannot exist in a no-NIC runtime boot: there
+# is no networkd link to attach them to. A global route-only domain keeps
+# systemd-resolved pointed at a real upstream address shape even with zero
+# physical interfaces; the query itself is still captured by the TUN core
+# fake-ip/dns-hijack path, or dropped fail-closed while the gate is closed.
+mkdir -p /etc/systemd/resolved.conf.d
+cat > /etc/systemd/resolved.conf.d/creance-dns.conf <<'RESOLVEDDROPIN'
+[Resolve]
+DNS=1.1.1.1
+Domains=~.
+RESOLVEDDROPIN
+systemctl restart systemd-networkd
+systemctl restart systemd-resolved
+
+# creance-egress TUN 透明代理（0.9.4）：guest 内 mihomo 让所有工具
+# 零感知正确出网——fake-ip 意味着 DNS 在 guest 从不真实解析，DNS 丢
+# 弃锁不再误杀兼容性，反泄漏牙齿反而更强。上游 = wire 的 socks5
+# （127.0.0.1 字面量，无 DNS 自举问题）；wire 端口/凭证由 daemon 推送
+# 的 ~/.creance-wire 提供——与 creance-wire forwarder 同一份材料。
+mkdir -p /etc/creance-egress
+cat > /etc/creance-egress/config.template.yaml <<'EGRESSTPL'
+log-level: warning
+mode: rule
+# QEMU/cloud 镜像常将 ipv6.conf.all.disable_ipv6=1；mihomo 默认
+# ipv6:true 会尝试配置 v6 地址并以 EPERM 失败（社区同案）。本链
+# 只需要 v4 透明出口，显式关闭。
+ipv6: false
+dns:
+  enable: true
+  listen: 0.0.0.0:1053
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.18.0.1/16
+  nameserver:
+    - 1.1.1.1
+    - 8.8.8.8
+tun:
+  enable: true
+  stack: system
+  device: creance0
+  auto-route: true
+  auto-detect-interface: false
+  dns-hijack:
+    - any:53
+    - tcp://any:53
+  route-exclude-address:
+    - 10.0.2.2/32
+    - 10.0.2.3/32
+    - 127.0.0.0/8
+proxies:
+  - name: egress
+    type: socks5
+    server: 127.0.0.1
+    port: __WIREPORT__
+    username: session
+    password: __WIREAUTH__
+    udp: false
+rules:
+  - MATCH,egress
+EGRESSTPL
+cat > /usr/local/bin/creance-egress-run <<'EGRESSRUN'
+#!/bin/sh
+# 从 daemon 推送的 wire 材料渲染运行配置并 exec 出口核心。材料缺失
+# = 闸从未开 = 按设计无出口；非零退出交给 Restart=always  retry。
+# $HOME 而非 /home/<user> 字面量：Lima 的真实家目录带 .guest 后缀
+# （passwd 权威），字面拼法在 Lima 上指向不存在的路径（M-094 实机
+# 抓到：path 单元盯死径、egress 永远 inactive）。systemd 按 passwd
+# 为 User= 服务正确设置 HOME。
+WIREFILE="$HOME/.creance-wire"
+[ -f "$WIREFILE" ] || exit 1
+. "$WIREFILE"
+[ -n "$PORT" ] && [ -n "$AUTH" ] || exit 1
+RUNDIR="$HOME/.creance-egress"
+mkdir -p "$RUNDIR" || exit 1
+umask 077
+sed -e "s/__WIREPORT__/$PORT/" -e "s/__WIREAUTH__/$AUTH/" /etc/creance-egress/config.template.yaml > "$RUNDIR/config.yaml"
+exec /usr/local/bin/creance-egress -d "$RUNDIR" -f "$RUNDIR/config.yaml"
+EGRESSRUN
+cat > /etc/systemd/system/creance-egress.service <<'EGRESSUNIT'
+[Unit]
+Description=creance transparent egress core
+After=network-online.target
+
+[Service]
+# 顶层禁 chmod（钉纪律）——sh 调起不吃执行位，与既有 discipline 同路。
+ExecStart=/bin/sh /usr/local/bin/creance-egress-run
+Restart=always
+RestartSec=5
+# 以宿主会话用户运行：wire 材料是该用户的 0600 私有文件，root
+# 若无 CAP_DAC_OVERRIDE 反而读不到。只授予 TUN 所需的 NET_ADMIN；
+# 该权能限定在 guest netns 内，不扩大到宿主机。
+User=dev0123abcd
+Group=dev0123abcd
+AmbientCapabilities=CAP_NET_ADMIN
+CapabilityBoundingSet=CAP_NET_ADMIN
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
+EGRESSUNIT
+cat > /etc/systemd/system/creance-egress.path <<'EGRESSPATH'
+[Unit]
+Description=wire material watcher for the egress core
+
+[Path]
+# wire 材料每次开闸被 daemon 重写——内容变化即重启核心，端口/凭证
+# 跟随最新材料，无需宿主反向执行特权命令。
+PathExists=/home/dev0123abcd/.creance-wire
+PathChanged=/home/dev0123abcd/.creance-wire
+Unit=creance-egress.service
+
+[Install]
+WantedBy=multi-user.target
+EGRESSPATH
+# M-094: the watcher unit needs the LITERAL home path, and Lima's real
+# home carries a .guest suffix (/home/<user>.guest — passwd is the
+# authority; a .linux symlink also exists but the bare spelling does
+# not). Resolve once here and rewrite the unit BEFORE daemon-reload so
+# the first activation already watches the right path. QEMU's standard
+# /home/<user> is a no-op replacement. -i.bak is the one in-place form
+# BOTH GNU and BSD sed parse identically (bare -i means backup-suffix
+# to BSD); production guests are GNU, the host-executed stub is not.
+GUEST_HOME=$(getent passwd dev0123abcd | cut -d: -f6)
+EGRESSPATH_UNIT=/etc/systemd/system/creance-egress.path
+[ -n "$GUEST_HOME" ] && sed -i.bak "s|/home/dev0123abcd|$GUEST_HOME|g" "$EGRESSPATH_UNIT" && rm -f "$EGRESSPATH_UNIT.bak" || true
+systemctl daemon-reload
+systemctl enable --now creance-egress.path >/dev/null
+
+
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    provision::tests::the_channel_into_the_guest_belongs_to_root
+
+test result: FAILED. 23 passed; 1 failed; 0 ignored; 0 measured; 93 filtered out; finished in 1.34s
+
+error: test failed, to rerun pass `-p creance-vm --lib`

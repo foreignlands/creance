@@ -1,0 +1,7 @@
+time="2026-12-14T01:19:51+08:00" level=info msg="Terminal is not available, proceeding without opening an editor"
+time="2026-12-14T01:19:52+08:00" level=info msg="Attempting to download the image" arch=aarch64 digest="sha256:50e24e1fb79e89116e939d90aa7738f7af48c442fa1bc2510131e0b39c50348e" location="https://cloud-images.ubuntu.com/releases/24.04/release-20261017/ubuntu-24.04-server-cloudimg-arm64.img"
+time="2026-12-14T01:19:52+08:00" level=info msg="Using cache `/Users/shenyiyu/Library/Caches/lima/download/by-url-sha256/03a757504b11f50993191bbab0f05f8c03dd955b05844d68575d5c4a7c45bbfe/imgconv/raw`"
+time="2026-12-14T01:19:52+08:00" level=info msg="Resize instance creance-audit-r7-fres-812ed2c9's disk from 3.5GiB to 24GiB"
+time="2026-12-14T01:19:52+08:00" level=info msg="Run `limactl start creance-audit-r7-fres-812ed2c9` to start the instance."
+instance creance-audit-r7-fres-812ed2c9 created; run `creance up` to start it
+setup rc=0

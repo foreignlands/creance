@@ -1,0 +1,19 @@
+
+running 1 test
+serve::tests::the_shell_the_workbench_runs_commands_in_reads_no_startup_file --- FAILED
+
+failures:
+
+---- serve::tests::the_shell_the_workbench_runs_commands_in_reads_no_startup_file stdout ----
+
+thread 'serve::tests::the_shell_the_workbench_runs_commands_in_reads_no_startup_file' (4926805) panicked at crates/creance/src/serve.rs:1977:9:
+.args([ "env", "-u", "SSH_CLIENT_WAS_HERE", "-u", "SSH2_CLIENT", "/bin/bash", "--norc", "-s", ]); cmd.stdin(std::process::Stdio::piped()) .stdout(std::process::Stdio::piped()) // stderr 必须保留——DNS/网络错误全在那里，丢弃=错误无痕 .stderr(std::process::Stdio::piped()); let mut child = cmd.spawn().map_err(|e| format!("guest 通道失败：{e}"))?; use std::io::Write as _; child .stdin .take() .expect("piped") .write_all(script.as_bytes()) .map_err(|e| format!("guest 写入失败：{e}"))?; answered(wait_bounded(child, budget)?, budget) } /// What the caller is told of a guest command. A command that ran out of /// its budget did not answer, whatever it printed first: that is an error, /// never an output that looks finished. (F-155: this step had no test of /// its own, so a change that reported a timeout as success stayed green.)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    serve::tests::the_shell_the_workbench_runs_commands_in_reads_no_startup_file
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 80 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p creance --lib`
