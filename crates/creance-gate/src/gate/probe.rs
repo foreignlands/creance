@@ -108,6 +108,10 @@ pub const RESTART_SCRIPT: &str = "pkill -x -u \"$(id -u)\" creance-egress 2>/dev
 pub const PROBE_BUDGET: Duration = Duration::from_secs(20);
 /// How long the repair command may take.
 pub const RESTART_BUDGET: Duration = Duration::from_secs(10);
+/// How long one material push may take. It is a file write and a
+/// `systemctl --user` call: a powered-off guest fails fast, a stalled one
+/// costs the push its turn — not the watchdog its thread (F-146).
+pub const PUSH_BUDGET: Duration = Duration::from_secs(20);
 
 /// Cadences and limits of the guest-side probe. The watchdog ticks every
 /// 500ms. Held in [`ProbeState`] so a test can shrink the two clocks CI
@@ -386,6 +390,9 @@ pub struct Tick {
 pub trait GuestExec: Send + Sync {
     fn probe(&self, budget: Duration) -> Result<String, String>;
     fn restart_egress_core(&self, budget: Duration) -> Result<String, String>;
+    /// Lands control or wire material: runs `script`, answers once the
+    /// guest took it, fails when the budget runs out first.
+    fn push_material(&self, script: &str, budget: Duration) -> Result<String, String>;
 }
 
 /// The production transport: the same `sh -s` channel every other guest
@@ -402,6 +409,10 @@ impl GuestExec for SessionGuest {
 
     fn restart_egress_core(&self, budget: Duration) -> Result<String, String> {
         creance_vm::vm::guest_script_within(&self.profile, &self.instance, RESTART_SCRIPT, budget)
+    }
+
+    fn push_material(&self, script: &str, budget: Duration) -> Result<String, String> {
+        creance_vm::vm::guest_script_within(&self.profile, &self.instance, script, budget)
     }
 }
 

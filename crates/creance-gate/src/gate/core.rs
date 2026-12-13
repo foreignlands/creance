@@ -1,8 +1,16 @@
 use super::probe::{
-    GuestVerdict, Observed, PROBE_BUDGET, RESTART_BUDGET, SessionGuest, WireFacts, parse_verdict,
-    wire_health,
+    GuestVerdict, Observed, PROBE_BUDGET, PUSH_BUDGET, RESTART_BUDGET, SessionGuest, WireFacts,
+    parse_verdict, wire_health,
 };
 use super::*;
+
+/// The two kinds of material the watchdog sends into the guest. Also the
+/// index of the push's in-flight flag.
+#[derive(Clone, Copy)]
+pub(super) enum PushKind {
+    Control = 0,
+    Wire = 1,
+}
 
 fn status_json(s: &GateStatus) -> Vec<u8> {
     serde_json::to_vec(s).unwrap_or_else(|_| error_json("status serialize failed"))
@@ -83,6 +91,43 @@ impl Gate {
         );
         GateStatus { wire, ..status }
     }
+
+    /// Sends control or wire material into the guest — from a thread of
+    /// its own, never from the watchdog's. The watchdog is the one thread
+    /// that enforces the lease, the hard cap, the fuse and the cut after a
+    /// close; waiting there for a guest call suspended all four for as
+    /// long as the guest cared to stall (F-146). The push is bounded by
+    /// [`PUSH_BUDGET`] and one push of a kind is in flight at a time. The
+    /// marker is written only when the guest took the material and this
+    /// gate still owns the record: a push that failed, ran out of time or
+    /// belongs to a superseded daemon leaves the marker alone and the next
+    /// throttle window tries again.
+    pub(super) fn push_material(
+        self: &Arc<Self>,
+        kind: PushKind,
+        script: String,
+        marker: &Path,
+        expected: String,
+    ) {
+        let slot = kind as usize;
+        if self.push_inflight[slot].swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let gate = Arc::downgrade(self);
+        let guest = lock_or_recover(&self.guest).clone();
+        let marker = marker.to_path_buf();
+        std::thread::spawn(move || {
+            let Some(gate) = gate.upgrade() else {
+                return;
+            };
+            let taken = guest.push_material(&script, PUSH_BUDGET).is_ok() && gate.still_owner();
+            if taken {
+                let _ = std::fs::write(&marker, &expected);
+            }
+            gate.push_inflight[slot].store(false, Ordering::Release);
+        });
+    }
+
     /// Starts a gate: creates the record in `instance_dir` (socket path,
     /// token, run id) and spawns the control server. The returned handle
     /// owns the gate's lifetime — dropping it stops the server and removes
@@ -171,6 +216,7 @@ impl Gate {
                 profile: profile_dir.to_owned(),
                 instance: instance.to_owned(),
             })),
+            push_inflight: Default::default(),
             hw_cid,
             vbridge: Mutex::new(None),
             cbridge: Mutex::new(None),
@@ -307,19 +353,15 @@ impl Gate {
                                 // hold its stale port until reboot.
                                 "; rm -f \"$HOME/.creance-vsock\"; systemctl --user stop creance-gatewire 2>/dev/null || true"
                             };
-                            if creance_vm::vm::guest_script(
-                                &watchdog.profile_dir,
-                                &watchdog.instance,
-                                &format!(
+                            watchdog.push_material(
+                                PushKind::Control,
+                                format!(
                                     "umask 077; printf '%s\\n%s\\n' '{}' '{}' > \"$HOME/.creance-gate\"{restart}",
-
                                     watchdog.tcp_port, watchdog.token
                                 ),
-                            )
-                            .is_ok()
-                            {
-                                let _ = std::fs::write(&marker, &expected);
-                            }
+                                &marker,
+                                expected,
+                            );
                         }
                     }
                 }
@@ -385,18 +427,15 @@ impl Gate {
                                 let auth = creance_proxy::load(&watchdog.profile_dir)
                                     .map(|st| st.auth)
                                     .unwrap_or_default();
-                                if creance_vm::vm::guest_script(
-                                    &watchdog.profile_dir,
-                                    &watchdog.instance,
-                                    &format!(
+                                watchdog.push_material(
+                                    PushKind::Wire,
+                                    format!(
                                         "umask 077; printf 'PORT=%s\\nAUTH=%s\\n' '{}' '{}' > \"$HOME/.creance-wire\"; systemctl --user restart creance-wire 2>/dev/null || true",
                                         watchdog.proxy_port, auth
                                     ),
-                                )
-                                .is_ok()
-                                {
-                                    let _ = std::fs::write(&marker, &expected);
-                                }
+                                    &marker,
+                                    expected,
+                                );
                             }
                         }
                     }
@@ -423,18 +462,15 @@ impl Gate {
                             let auth = creance_proxy::load(&watchdog.profile_dir)
                                 .map(|st| st.auth)
                                 .unwrap_or_default();
-                            if creance_vm::vm::guest_script(
-                                &watchdog.profile_dir,
-                                &watchdog.instance,
-                                &format!(
-                                    "rm -f \"$HOME/.creance-vsock\"; systemctl --user stop creance-wire 2>/dev/null || true; umask 077; printf 'PORT=%s\nAUTH=%s\n' '{}' '{}' > \"$HOME/.creance-wire\"",
+                            watchdog.push_material(
+                                PushKind::Wire,
+                                format!(
+                                    "rm -f \"$HOME/.creance-vsock\"; systemctl --user stop creance-wire 2>/dev/null || true; umask 077; printf 'PORT=%s\\nAUTH=%s\\n' '{}' '{}' > \"$HOME/.creance-wire\"",
                                     watchdog.proxy_port, auth
                                 ),
-                            )
-                            .is_ok()
-                            {
-                                let _ = std::fs::write(&marker, &expected);
-                            }
+                                &marker,
+                                expected,
+                            );
                         }
                     }
                 }

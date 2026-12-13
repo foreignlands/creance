@@ -1580,6 +1580,328 @@ fn watchdog_fused_gate_cuts_the_wire() {
     fs::remove_dir_all(&profile).unwrap();
 }
 
+/// A guest that takes material and then holds the answer until told to let
+/// go: the shape of a guest process that stopped the push's `sh -s`, or of
+/// a `systemctl --user` that hangs (F-146).
+struct StallingGuest {
+    pushes: std::sync::atomic::AtomicU32,
+    hold: (std::sync::Mutex<bool>, std::sync::Condvar),
+}
+
+impl StallingGuest {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            pushes: Default::default(),
+            hold: (std::sync::Mutex::new(true), std::sync::Condvar::new()),
+        })
+    }
+
+    fn pushes(&self) -> u32 {
+        self.pushes.load(Ordering::SeqCst)
+    }
+
+    /// Waits until `n` pushes are inside the guest.
+    fn wait_inside(&self, n: u32) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while self.pushes() < n {
+            assert!(
+                Instant::now() < deadline,
+                "the watchdog never sent material: {}",
+                self.pushes()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn release(&self) {
+        *self.hold.0.lock().unwrap() = false;
+        self.hold.1.notify_all();
+    }
+
+    fn hold_again(&self) {
+        *self.hold.0.lock().unwrap() = true;
+    }
+}
+
+impl GuestExec for StallingGuest {
+    fn probe(&self, _: Duration) -> Result<String, String> {
+        Ok(ROUTE_LINE.to_owned())
+    }
+
+    fn restart_egress_core(&self, _: Duration) -> Result<String, String> {
+        Ok(String::new())
+    }
+
+    fn push_material(&self, _: &str, budget: Duration) -> Result<String, String> {
+        self.pushes.fetch_add(1, Ordering::SeqCst);
+        // Bounded by the caller's budget, so a test that dies on an
+        // assertion cannot leave this thread behind forever.
+        let deadline = Instant::now() + budget;
+        let mut held = self.hold.0.lock().unwrap();
+        while *held {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err("budget ran out".to_owned());
+            }
+            let (guard, _) = self.hold.1.wait_timeout(held, left).unwrap();
+            held = guard;
+        }
+        Ok(String::new())
+    }
+}
+
+#[test]
+fn a_held_push_does_not_stop_the_watchdog_from_fusing_and_cutting() {
+    // F-146: the watchdog used to send material from its own thread with no
+    // deadline — before the fuse and before the cut. A guest that held one
+    // push suspended the lease, the hard cap, the fuse and the cut for as
+    // long as it liked. The push now waits in a thread of its own: with a
+    // push held from the first tick on, the fuse still lands inside its
+    // three ticks and the wire is still cut.
+    let (profile, config_path) = prepare_profile();
+    let instance_dir = creance_vm::paths::join(&profile, "qemu/held-vm");
+    fs::create_dir_all(&instance_dir).unwrap();
+    let dead_port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    // Owned, so a failed assertion reaps it.
+    let mut wire = OwnedProcess(
+        std::process::Command::new("sleep")
+            .arg("300")
+            .spawn()
+            .unwrap(),
+    );
+    creance_vm::pidfile::write(
+        &creance_vm::pidfile::proxy_pid_file(&profile, "tunnel.pid"),
+        wire.0.id() as i32,
+    )
+    .unwrap();
+    let handle = Gate::start(
+        &instance_dir,
+        &config_path,
+        &profile,
+        "held-inst",
+        dead_port,
+    )
+    .unwrap();
+    let guest = StallingGuest::new();
+    install_guest(&handle, guest.clone());
+    {
+        let mut inner = lock_or_recover(&handle.gate.inner);
+        inner.state = GateState::Open;
+        inner.opened_at = Some(Instant::now());
+        inner.lease = Duration::from_secs(600);
+    }
+    // The first tick sends the control material; the guest takes it and
+    // keeps it.
+    guest.wait_inside(1);
+    let since = Instant::now();
+    let deadline = Instant::now() + Duration::from_secs(6);
+    let status = loop {
+        std::thread::sleep(Duration::from_millis(50));
+        let inner = lock_or_recover(&handle.gate.inner);
+        if inner.state == GateState::Closed || Instant::now() > deadline {
+            break inner.status(&handle.gate.run_id);
+        }
+    };
+    assert_eq!(
+        status.state,
+        GateState::Closed,
+        "the fuse must land while a push is held: {status:?}"
+    );
+    assert!(status.reason.contains("熔断"), "{status:?}");
+    assert!(
+        since.elapsed() <= Duration::from_secs(3),
+        "the fuse landed late while a push was held: {:?}",
+        since.elapsed()
+    );
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut dead = false;
+    while Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+        if wire.0.try_wait().unwrap().is_some() {
+            dead = true;
+            break;
+        }
+    }
+    assert!(dead, "the wire must be cut while a push is held");
+    guest.release();
+    drop(handle);
+    drop(wire);
+    fs::remove_dir_all(&profile).unwrap();
+}
+
+#[test]
+fn a_push_waits_its_turn_and_the_marker_follows_the_answer() {
+    use super::core::PushKind;
+    let (profile, config_path) = prepare_profile();
+    let instance_dir = creance_vm::paths::join(&profile, "qemu/turn-vm");
+    fs::create_dir_all(&instance_dir).unwrap();
+    let handle = Gate::start(&instance_dir, &config_path, &profile, "turn-inst", 9).unwrap();
+    let guest = StallingGuest::new();
+    install_guest(&handle, guest.clone());
+    let dir = Path::new(&handle.gate.record_path)
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let control = dir.join(".gate-synced");
+    let wire = dir.join(".wire-synced");
+    let send = |kind: PushKind, marker: &Path, expected: &str| {
+        handle
+            .gate
+            .push_material(kind, "true".to_owned(), marker, expected.to_owned());
+    };
+    let settled = |slot: usize| {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while handle.gate.push_inflight[slot].load(Ordering::SeqCst) {
+            assert!(Instant::now() < deadline, "push {slot} never came back");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+
+    // The watchdog's own first-tick push is inside the guest and held. A
+    // second control push asked for now waits its turn; wire is another
+    // kind and goes at once.
+    guest.wait_inside(1);
+    send(PushKind::Control, &control, "too soon");
+    send(PushKind::Wire, &wire, "w1");
+    guest.wait_inside(2);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(
+        guest.pushes(),
+        2,
+        "a second push of a kind must not start while the first is in flight"
+    );
+    // Nothing has answered: no marker claims the guest holds anything.
+    assert!(
+        !control.exists() && !wire.exists(),
+        "a marker was written before the guest answered"
+    );
+
+    guest.release();
+    settled(0);
+    settled(1);
+    let expected = format!("{}:{}", handle.gate.tcp_port, handle.gate.token);
+    assert_eq!(fs::read_to_string(&control).unwrap(), expected);
+    assert_eq!(fs::read_to_string(&wire).unwrap(), "w1");
+
+    // The turn is free again — and taken by exactly one of two.
+    guest.hold_again();
+    send(PushKind::Control, &control, "third");
+    guest.wait_inside(3);
+    send(PushKind::Control, &control, "too soon again");
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(
+        guest.pushes(),
+        3,
+        "the turn was handed to two pushes at once"
+    );
+    guest.release();
+    settled(0);
+    assert_eq!(fs::read_to_string(&control).unwrap(), "third");
+
+    // A push the guest refuses leaves the marker alone.
+    install_guest(&handle, FakeGuest::always(ROUTE_LINE));
+    send(PushKind::Control, &control, "fifth");
+    settled(0);
+    assert_eq!(
+        fs::read_to_string(&control).unwrap(),
+        "third",
+        "a refused push must not be recorded as taken"
+    );
+    drop(handle);
+    fs::remove_dir_all(&profile).unwrap();
+}
+
+#[test]
+fn a_push_of_a_superseded_daemon_leaves_the_marker_alone() {
+    // The marker says "the guest holds THIS daemon's material". A daemon
+    // renamed over while its push was in flight must not write that.
+    use super::core::PushKind;
+    let (profile, config_path) = prepare_profile();
+    let instance_dir = creance_vm::paths::join(&profile, "qemu/old-vm");
+    fs::create_dir_all(&instance_dir).unwrap();
+    let handle = Gate::start(&instance_dir, &config_path, &profile, "old-inst", 9).unwrap();
+    let guest = StallingGuest::new();
+    install_guest(&handle, guest.clone());
+    let control = Path::new(&handle.gate.record_path)
+        .parent()
+        .unwrap()
+        .join(".gate-synced");
+    handle.gate.push_material(
+        PushKind::Control,
+        "true".to_owned(),
+        &control,
+        "old daemon".to_owned(),
+    );
+    guest.wait_inside(1);
+    // A successor publishes its own record while the push is in flight.
+    let record_path = handle.gate.record_path.clone();
+    let mut record: GateRecord = serde_json::from_slice(&fs::read(&record_path).unwrap()).unwrap();
+    record.run_id = "successor".to_owned();
+    fs::write(&record_path, serde_json::to_vec(&record).unwrap()).unwrap();
+    guest.release();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while handle.gate.push_inflight[0].load(Ordering::SeqCst) {
+        assert!(Instant::now() < deadline, "the push never came back");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        !control.exists(),
+        "a superseded daemon recorded its material as taken"
+    );
+    drop(handle);
+    fs::remove_dir_all(&profile).unwrap();
+}
+
+#[test]
+fn the_watchdog_thread_makes_no_guest_call_itself() {
+    // F-146. The region from the watchdog's first tick to the next function
+    // is the watchdog thread; nothing in it may reach the guest directly.
+    let core = include_str!("core.rs");
+    let thread_start = core
+        .find("std::thread::sleep(Duration::from_millis(500));")
+        .unwrap();
+    let thread_end = core[thread_start..]
+        .find("    /// Whether the published record still names THIS gate")
+        .unwrap()
+        + thread_start;
+    let thread = &core[thread_start..thread_end];
+    assert!(
+        !thread.contains("vm::guest_script("),
+        "an unbounded guest call is back on the watchdog thread"
+    );
+    assert_eq!(
+        thread.matches(".push_material(").count(),
+        3,
+        "control material once, wire material on each of its two transports"
+    );
+    assert_eq!(thread.matches("PushKind::Control").count(), 1);
+    assert_eq!(thread.matches("PushKind::Wire").count(), 2);
+    // The push itself: off this thread, bounded, one of a kind at a time,
+    // and the marker only for the owner's taken material.
+    let push = &core[..thread_start];
+    assert!(push.contains("self.push_inflight[slot].swap(true, Ordering::AcqRel)"));
+    assert!(
+        push.contains("guest.push_material(&script, PUSH_BUDGET).is_ok() && gate.still_owner()")
+    );
+    assert!(push.contains("gate.push_inflight[slot].store(false, Ordering::Release);"));
+    let push_start = push.find("pub(super) fn push_material(").unwrap();
+    let push_end = push[push_start..].find("\n    }\n").unwrap() + push_start;
+    let push = &push[push_start..push_end];
+    assert!(
+        push.contains("std::thread::spawn(move ||"),
+        "the push must run in a thread of its own"
+    );
+    assert_eq!(
+        push.matches("std::fs::write(&marker").count(),
+        1,
+        "the marker is written in exactly one place"
+    );
+}
+
 #[test]
 fn watchdog_fuse_source_pins() {
     // F-102: textual pins on the watchdog loop's own region —
@@ -2255,6 +2577,12 @@ impl GuestExec for FakeGuest {
         self.restarts.fetch_add(1, Ordering::SeqCst);
         Ok(String::new())
     }
+
+    // No guest here, so material pushes fail as they did before they could
+    // be scripted: the synced markers stay whatever the test wrote.
+    fn push_material(&self, _: &str, _: Duration) -> Result<String, String> {
+        Err("no guest".to_owned())
+    }
 }
 
 const ROUTE_LINE: &str = "creance-wire-probe v1 route";
@@ -2687,9 +3015,13 @@ fn wire_verdict_source_pins() {
     assert!(prod.contains("self.heals < self.policy.max_heals"));
     assert!(prod.contains("GuestVerdict::NoRoute => Some(true),"));
     assert!(prod.contains("GuestVerdict::NoMaterial => Some(false),"));
-    // Both ways into the guest go through the bounded call, twice and only
-    // twice: nothing reaches the guest on the unbounded one from here.
-    assert_eq!(prod.matches("guest_script_within(").count(), 2);
+    // Every way into the guest from here goes through the bounded call, and
+    // only through it: nothing reaches the guest on the unbounded one.
+    assert_eq!(
+        prod.matches("guest_script_within(").count(),
+        3,
+        "probe, repair and material push"
+    );
     assert!(!prod.contains("vm::guest_script("));
 
     // The watchdog wiring.
