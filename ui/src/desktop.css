@@ -1,0 +1,48 @@
+/* 桌面查看器页（desktop.html）的最小布局。
+   这一页自「宿主内嵌 noVNC」那次提交起没有任何布局规则：容器高度为 0，
+   noVNC 把画布算成 0×0，连上也是一片空黑（走查 S4）。
+   P1 的 DesktopPane 会整体替换这一页；在那之前它只需要站得住：
+   顶上一行状态，其余全部留给画面。 */
+@import './ui/tokens.css';
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  overflow: hidden;
+  background: var(--bg-window);
+  color: var(--text-2);
+  font: var(--text-sm) / var(--text-sm-lh) var(--font-ui);
+}
+
+#desktop-root {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  height: 100dvh;
+}
+
+/* 状态行：与设计稿里桌面页签的工具条同高（--h-row）。 */
+#desktop-status {
+  flex: none;
+  box-sizing: border-box;
+  height: var(--h-row);
+  padding: 0 var(--sp-4);
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-bar);
+  line-height: var(--h-row);
+  white-space: nowrap;
+}
+
+/* 画面：占满余下的高度。min-height: 0 让它在纵向 flex 里真的被压缩，
+   否则画布撑开容器、页面出现滚动条。四周按设计稿用 --bg-window。 */
+#desktop-screen {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg-window);
+}

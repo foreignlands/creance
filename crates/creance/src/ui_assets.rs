@@ -6,9 +6,14 @@ pub static ASSETS: &[(&str, &str, &[u8])] = &[
         include_bytes!("../../../ui/dist/assets/addon-webgl-COf1RnBN.js"),
     ),
     (
-        "assets/desktop-D-4RjDCF.js",
+        "assets/desktop-DG_RNGn4.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../../ui/dist/assets/desktop-D-4RjDCF.js"),
+        include_bytes!("../../../ui/dist/assets/desktop-DG_RNGn4.js"),
+    ),
+    (
+        "assets/desktop-lTNsd2mS.css",
+        "text/css; charset=utf-8",
+        include_bytes!("../../../ui/dist/assets/desktop-lTNsd2mS.css"),
     ),
     (
         "assets/main-Bgi9uvWI.css",
