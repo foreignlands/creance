@@ -147,6 +147,15 @@ fn invalidate_setup_state(profile: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// How long the in-guest probes of the escape test may take. They carry
+/// their own timeouts, which add up to about forty seconds on a network
+/// that does not answer — past what a guest command gets by default.
+const ESCAPE_BUDGET: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// How long one try at landing the gate material in the guest may take.
+/// `up` tries forty times, so each try has to give up quickly.
+const GATE_SYNC_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
+
 pub fn cmd_escape_test() -> i32 {
     let profile = profile();
     let config_path = config::config_path();
@@ -183,13 +192,16 @@ pub fn cmd_escape_test() -> i32 {
             store.as_ref().map(|s| (s.auth.as_str(), s.port)),
             &guest.map(|g| g.username).unwrap_or_default(),
         );
-        match creance_vm::vm::guest_script(&profile, &instance, &script) {
+        match creance_vm::vm::guest_script_within(&profile, &instance, &script, ESCAPE_BUDGET) {
             Ok(stdout) => {
                 // F-062: the transport is under guest control (Ubuntu's
                 // patched bash sources ~/.bashrc for non-interactive ssh
                 // sessions — rc files can swallow or forge output). A
                 // missing probe line is therefore NOT a pass: every probe
                 // the script defines must answer, with a known verdict.
+                // The rc files themselves are closed at the source since
+                // N8 (provision: PermitUserRC no, login shell /bin/sh);
+                // the reading stays fail-closed all the same.
                 let expected: Vec<&str> = script
                     .lines()
                     .filter_map(|l| {
@@ -385,13 +397,14 @@ fn sync_guest_gate(profile: &str, instance: &str, instance_dir: &str) {
     for _ in 0..40 {
         if let Ok(client) = gate::GateClient::open(instance_dir)
             && client.record.tcp_port != 0
-            && creance_vm::vm::guest_script(
+            && creance_vm::vm::guest_script_within(
                 profile,
                 instance,
                 &format!(
                     "umask 077; printf '%s\\n%s\\n' '{}' '{}' > \"$HOME/.creance-gate\"",
                     client.record.tcp_port, client.record.token
                 ),
+                GATE_SYNC_BUDGET,
             )
             .is_ok()
         {
@@ -748,6 +761,27 @@ pub fn cmd_shell(command: Vec<String>) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guest_calls_name_a_budget_when_the_default_does_not_fit() {
+        // F-146, the rest of the family: every guest call waits within a
+        // budget — creance-vm gives the ones that name none a short one.
+        // Two callers here need their own. The escape test's probes carry
+        // timeouts that add up past the default, and `up` tries forty
+        // times to land the gate material, so each try gives up quickly.
+        let prod = include_str!("vm.rs")
+            .split("\n#[cfg(test)]\nmod tests {")
+            .next()
+            .unwrap();
+        assert!(prod.contains("guest_script_within(&profile, &instance, &script, ESCAPE_BUDGET)"));
+        assert!(!prod.contains("vm::guest_script(&profile, &instance, &script)"));
+        let sync = &prod[prod.find("fn sync_guest_gate(").unwrap()..];
+        let sync = &sync[..sync.find("\n}\n").unwrap()];
+        assert!(sync.contains("GATE_SYNC_BUDGET,"), "{sync}");
+        assert!(sync.contains("for _ in 0..40"));
+        assert!(ESCAPE_BUDGET <= std::time::Duration::from_secs(300));
+        assert!(GATE_SYNC_BUDGET <= std::time::Duration::from_secs(10));
+    }
 
     #[test]
     fn setup_invalidation_removes_stale_security_evidence() {

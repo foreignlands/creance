@@ -50,23 +50,30 @@ impl GuestVerdict {
 /// marker keeps unrelated stdout from being read as a verdict.
 const MARKER: &str = "creance-wire-probe v1 ";
 
-/// Reads the verdict out of the probe script's stdout. Anything but the one
-/// marker line with a known word is `Unreachable`: an answer the daemon
-/// cannot read confirms nothing.
+/// Reads the verdict out of the probe script's stdout. The script prints
+/// one marker line. An answer with no marker line, or with marker lines
+/// that disagree, is `Unreachable`: an answer the daemon cannot read
+/// confirms nothing, and a disagreement is not settled in favour of
+/// whichever line came first — that is where a startup file sshd ran
+/// ahead of the script would put its own (N8).
 pub fn parse_verdict(stdout: &str) -> GuestVerdict {
-    stdout
-        .lines()
-        .find_map(|line| line.trim().strip_prefix(MARKER))
-        .and_then(|rest| {
-            Some(match rest.split_whitespace().next()? {
-                "route" => GuestVerdict::Route,
-                "noroute" => GuestVerdict::NoRoute,
-                "coredown" => GuestVerdict::CoreDown,
-                "nomaterial" => GuestVerdict::NoMaterial,
-                _ => return None,
-            })
-        })
-        .unwrap_or(GuestVerdict::Unreachable)
+    let mut heard: Option<GuestVerdict> = None;
+    for verdict in stdout.lines().filter_map(|line| {
+        let rest = line.trim().strip_prefix(MARKER)?;
+        match rest.split_whitespace().next()? {
+            "route" => Some(GuestVerdict::Route),
+            "noroute" => Some(GuestVerdict::NoRoute),
+            "coredown" => Some(GuestVerdict::CoreDown),
+            "nomaterial" => Some(GuestVerdict::NoMaterial),
+            _ => None,
+        }
+    }) {
+        if heard.is_some_and(|first| first != verdict) {
+            return GuestVerdict::Unreachable;
+        }
+        heard = Some(verdict);
+    }
+    heard.unwrap_or(GuestVerdict::Unreachable)
 }
 
 /// Run inside the guest as the session user. It looks at the route first:
@@ -428,8 +435,11 @@ impl GuestExec for SessionGuest {
         creance_vm::vm::guest_script_within(&self.profile, &self.instance, RESTART_SCRIPT, budget)
     }
 
+    /// Lands control or wire material. Succeeds only when the script ended
+    /// with zero inside its budget — and the script says zero only when
+    /// the material read back as written (F-150).
     fn push_material(&self, script: &str, budget: Duration) -> Result<String, String> {
-        creance_vm::vm::guest_script_within(&self.profile, &self.instance, script, budget)
+        creance_vm::vm::guest_script_ok_within(&self.profile, &self.instance, script, budget)
     }
 }
 
@@ -548,6 +558,34 @@ mod tests {
             };
             assert_eq!(parse_verdict(unreadable), expected, "{unreadable:?}");
         }
+    }
+
+    #[test]
+    fn verdicts_that_disagree_confirm_nothing() {
+        // N8: a startup file sshd ran ahead of the script prints its line
+        // first. Neither line is preferred; the answer is no answer.
+        assert_eq!(
+            parse_verdict("creance-wire-probe v1 route\ncreance-wire-probe v1 coredown\n"),
+            GuestVerdict::Unreachable
+        );
+        assert_eq!(
+            parse_verdict("creance-wire-probe v1 coredown\ncreance-wire-probe v1 route\n"),
+            GuestVerdict::Unreachable
+        );
+        // The same verdict twice is one verdict, and a word that is not a
+        // verdict is not one either.
+        assert_eq!(
+            parse_verdict("creance-wire-probe v1 route\ncreance-wire-probe v1 route\n"),
+            GuestVerdict::Route
+        );
+        assert_eq!(
+            parse_verdict("creance-wire-probe v1 ready\ncreance-wire-probe v1 coredown\n"),
+            GuestVerdict::CoreDown
+        );
+        assert_eq!(
+            parse_verdict("creance-wire-probe v1 route\ncreance-wire-probe v1 ready\n"),
+            GuestVerdict::Route
+        );
     }
 
     #[test]

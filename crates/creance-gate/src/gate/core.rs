@@ -92,6 +92,19 @@ impl Gate {
         GateStatus { wire, ..status }
     }
 
+    /// The script that lands material in the guest. It ends with zero only
+    /// when the file reads back as written, so a push the transport
+    /// reports as ended well is a push the guest took — not merely one
+    /// that came back in time (F-150: a script whose write had failed
+    /// still exited zero, because a forwarder restart that tolerates
+    /// failure came after it). `before` runs ahead of the write; `after`
+    /// runs behind it and never decides the exit.
+    pub(super) fn landing(before: &str, file: &str, write: &str, after: &str) -> String {
+        format!(
+            "{before}umask 077; {write} > \"{file}\" && [ \"$(cat \"{file}\")\" = \"$({write})\" ] && {{ {after}; }}"
+        )
+    }
+
     /// Sends control or wire material into the guest — from a thread of
     /// its own, never from the watchdog's. The watchdog is the one thread
     /// that enforces the lease, the hard cap, the fuse and the cut after a
@@ -355,9 +368,14 @@ impl Gate {
                             };
                             watchdog.push_material(
                                 PushKind::Control,
-                                format!(
-                                    "umask 077; printf '%s\\n%s\\n' '{}' '{}' > \"$HOME/.creance-gate\"{restart}",
-                                    watchdog.tcp_port, watchdog.token
+                                Self::landing(
+                                    "",
+                                    "$HOME/.creance-gate",
+                                    &format!(
+                                        "printf '%s\\n%s\\n' '{}' '{}'",
+                                        watchdog.tcp_port, watchdog.token
+                                    ),
+                                    restart.trim_start_matches("; "),
                                 ),
                                 &marker,
                                 expected,
@@ -429,9 +447,14 @@ impl Gate {
                                     .unwrap_or_default();
                                 watchdog.push_material(
                                     PushKind::Wire,
-                                    format!(
-                                        "umask 077; printf 'PORT=%s\\nAUTH=%s\\n' '{}' '{}' > \"$HOME/.creance-wire\"; systemctl --user restart creance-wire 2>/dev/null || true",
-                                        watchdog.proxy_port, auth
+                                    Self::landing(
+                                        "",
+                                        "$HOME/.creance-wire",
+                                        &format!(
+                                            "printf 'PORT=%s\\nAUTH=%s\\n' '{}' '{}'",
+                                            watchdog.proxy_port, auth
+                                        ),
+                                        "systemctl --user restart creance-wire 2>/dev/null || true",
                                     ),
                                     &marker,
                                     expected,
@@ -464,9 +487,14 @@ impl Gate {
                                 .unwrap_or_default();
                             watchdog.push_material(
                                 PushKind::Wire,
-                                format!(
-                                    "rm -f \"$HOME/.creance-vsock\"; systemctl --user stop creance-wire 2>/dev/null || true; umask 077; printf 'PORT=%s\\nAUTH=%s\\n' '{}' '{}' > \"$HOME/.creance-wire\"",
-                                    watchdog.proxy_port, auth
+                                Self::landing(
+                                    "rm -f \"$HOME/.creance-vsock\"; systemctl --user stop creance-wire 2>/dev/null || true; ",
+                                    "$HOME/.creance-wire",
+                                    &format!(
+                                        "printf 'PORT=%s\\nAUTH=%s\\n' '{}' '{}'",
+                                        watchdog.proxy_port, auth
+                                    ),
+                                    ":",
                                 ),
                                 &marker,
                                 expected,

@@ -377,7 +377,20 @@ fn guest_exec(
         // bash 而非 sh：安装命令含管道，pipefail 是 bash 特性——
         // `curl|bash` 中 curl 失败必须使整体失败（dash 无 pipefail，
         // 空输入的 bash 返回 0 造成"假成功"，0.8.5 实测踩中）。
-        .args(["bash", "-s"]);
+        // N8：这个 bash 不读任何启动文件。Ubuntu 的 bash 会为 ssh 起的
+        // 非交互命令读 ~/.bashrc——那是会话用户的文件，安装命令送进去
+        // 之前它就能跑任何东西。--norc 关掉这一条；bash 判断「是不是
+        // ssh 起的」用的两个变量也一并拿掉。
+        .args([
+            "env",
+            "-u",
+            "SSH_CLIENT",
+            "-u",
+            "SSH2_CLIENT",
+            "/bin/bash",
+            "--norc",
+            "-s",
+        ]);
     cmd.stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         // stderr 必须保留——DNS/网络错误全在那里，丢弃=错误无痕
@@ -390,7 +403,15 @@ fn guest_exec(
         .expect("piped")
         .write_all(script.as_bytes())
         .map_err(|e| format!("guest 写入失败：{e}"))?;
-    match wait_bounded(child, budget)? {
+    answered(wait_bounded(child, budget)?, budget)
+}
+
+/// What the caller is told of a guest command. A command that ran out of
+/// its budget did not answer, whatever it printed first: that is an error,
+/// never an output that looks finished. (F-155: this step had no test of
+/// its own, so a change that reported a timeout as success stayed green.)
+fn answered(wait: GuestWait, budget: Duration) -> Result<std::process::Output, String> {
+    match wait {
         GuestWait::Done(output) => Ok(output),
         GuestWait::TimedOut => Err(format!("客体在 {} 秒内没有答复", budget.as_secs())),
     }
@@ -1838,6 +1859,42 @@ mod tests {
     }
 
     #[test]
+    fn a_command_that_ran_out_of_its_budget_is_an_error_not_an_output() {
+        // F-155: giving up is only honest if the caller hears of it. The
+        // step between the wait and the caller used to be untested.
+        use std::os::unix::process::ExitStatusExt;
+        let budget = Duration::from_secs(30);
+        assert_eq!(
+            answered(GuestWait::TimedOut, budget).unwrap_err(),
+            "客体在 30 秒内没有答复"
+        );
+        // `from_raw` takes a wait status: an exit code sits in its high byte.
+        let done = std::process::Output {
+            status: std::process::ExitStatus::from_raw(3 << 8),
+            stdout: b"partial".to_vec(),
+            stderr: Vec::new(),
+        };
+        let back = answered(GuestWait::Done(done), budget).unwrap();
+        assert_eq!(back.status.code(), Some(3));
+        assert_eq!(back.stdout, b"partial");
+        // `guest_exec` reads its wait through that step and nowhere else.
+        let src = include_str!("serve.rs");
+        let prod = src.split("\n#[cfg(test)]\nmod tests {").next().unwrap();
+        let call = &prod[prod.find("fn guest_exec(").unwrap()..];
+        let call = &call[..call.find("\n}\n").unwrap()];
+        assert!(
+            call.trim_end()
+                .ends_with("answered(wait_bounded(child, budget)?, budget)"),
+            "{call}"
+        );
+        assert_eq!(
+            call.matches("GuestWait::").count(),
+            0,
+            "the wait is read somewhere other than `answered`: {call}"
+        );
+    }
+
+    #[test]
     fn a_straggler_holding_the_pipes_does_not_hold_the_caller() {
         // The transport exits at once; something it started still has its
         // stdout and stderr. Waiting for the pipes to close would sit there
@@ -1902,6 +1959,30 @@ mod tests {
         );
         assert!(prod.contains("AGENT_INSTALL_BUDGET,"));
         assert!(prod.contains("let _ = child.kill();"));
+    }
+
+    #[test]
+    fn the_shell_the_workbench_runs_commands_in_reads_no_startup_file() {
+        // N8: the workbench needs bash for its install commands (pipefail),
+        // and Ubuntu's bash reads the session user's ~/.bashrc for a
+        // command ssh started. So that bash is started without rc files and
+        // without the two variables it tells ssh by.
+        let src = include_str!("serve.rs");
+        let prod = src.split("\n#[cfg(test)]\nmod tests {").next().unwrap();
+        let start = prod.find("fn guest_exec(").unwrap();
+        let call = &prod[start..];
+        let call = &call[..call.find("\nfn ").unwrap()];
+        let invocation = &call[call.find(".args([").unwrap()..];
+        let invocation = invocation.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            invocation.contains(
+                "\"env\", \"-u\", \"SSH_CLIENT\", \"-u\", \"SSH2_CLIENT\", \"/bin/bash\", \"--norc\", \"-s\","
+            ),
+            "{invocation}"
+        );
+        // Nothing else in the workbench starts a bare bash in the guest.
+        // (The terminal is the user's own interactive shell.)
+        assert_eq!(prod.matches("\"bash\"").count(), 0, "a bare bash is back");
     }
 
     #[test]

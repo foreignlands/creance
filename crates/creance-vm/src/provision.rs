@@ -515,6 +515,45 @@ profile creance-browser /usr/local/lib/creance-chrome/chrome flags=(unconfined) 
 }}
 AAPROFILE
 apparmor_parser -r /etc/apparmor.d/creance-browser >/dev/null 2>&1 || true
+# N8 CHANNEL OWNERSHIP (F-149, the second half) — the host asks the guest
+# questions over ssh and must hear the guest, not the session user. Three
+# things on that path were the session user's to write, and each was shown
+# on a real machine to answer for the guest or to swallow the question:
+# ~/.ssh/rc, which sshd runs before every command; the options on the line
+# of the instance key in ~/.ssh/authorized_keys — a forced command among
+# them — which replace every command once a connection is authenticated
+# afresh; and ~/.bashrc, which Ubuntu's bash reads on the way, because
+# sshd starts commands through the account's login shell. Now sshd runs
+# no user rc files and takes the key from a file root owns, written here
+# on every boot from the plain key lines of the user's own file — a line
+# that carries options is not carried over; and the login shell is
+# /bin/sh, which reads nothing it is not asked to. An environment created
+# before this converges on its next boot. The key file is pointed at only
+# once it holds a key: a guest nobody can reach is worse than one that
+# answers honestly.
+umask 022
+mkdir -p /etc/ssh/creance_authorized_keys 2>/dev/null || true
+GUEST_HOME=$(getent passwd {username} | cut -d: -f6)
+OWNED_KEYS=/etc/ssh/creance_authorized_keys/{username}
+if [ -n "$GUEST_HOME" ] && [ -r "$GUEST_HOME/.ssh/authorized_keys" ]; then
+  awk 'NF >= 2 && $1 ~ /^(ssh-ed25519|ecdsa-sha2-nistp256|ecdsa-sha2-nistp384|ecdsa-sha2-nistp521|ssh-rsa|sk-ssh-ed25519@openssh[.]com|sk-ecdsa-sha2-nistp256@openssh[.]com)$/ {{ print $1, $2 }}' "$GUEST_HOME/.ssh/authorized_keys" > "$OWNED_KEYS.new" 2>/dev/null || true
+  [ -s "$OWNED_KEYS.new" ] && cat "$OWNED_KEYS.new" > "$OWNED_KEYS" 2>/dev/null || true
+  rm -f "$OWNED_KEYS.new"
+fi
+mkdir -p /etc/ssh/sshd_config.d 2>/dev/null || true
+cat > /etc/ssh/sshd_config.d/00-creance.conf.creance <<'SSHDCONF'
+PermitUserRC no
+PermitUserEnvironment no
+SSHDCONF
+[ -s "$OWNED_KEYS" ] && echo "AuthorizedKeysFile /etc/ssh/creance_authorized_keys/%u" >> /etc/ssh/sshd_config.d/00-creance.conf.creance
+cat /etc/ssh/sshd_config.d/00-creance.conf.creance > /etc/ssh/sshd_config.d/00-creance.conf 2>/dev/null || true
+rm -f /etc/ssh/sshd_config.d/00-creance.conf.creance
+if sshd -t >/dev/null 2>&1; then
+  systemctl reload ssh.service >/dev/null 2>&1 || true
+else
+  rm -f /etc/ssh/sshd_config.d/00-creance.conf
+fi
+usermod -s /bin/sh {username} 2>/dev/null || true
 # 0.3b TOPOLOGY LOCKDOWN — runtime apply, LAST and unskippable: the
 # guest's only wire out is the ssh -R tunnel to the host-side core on
 # this machine's own loopback (managed from the host after boot).
@@ -884,6 +923,90 @@ mod tests {
             .find("systemctl enable creance-sshwire.service >/dev/null\n")
             .unwrap();
         assert!(enabled < guard, "{s}");
+    }
+
+    #[test]
+    fn the_channel_into_the_guest_belongs_to_root() {
+        // N8 (F-149, the second half): nothing the session user can write
+        // may run before a command the host sends, or stand in for it.
+        let s = script();
+        let replayed = s
+            .find("apparmor_parser -r /etc/apparmor.d/creance-browser")
+            .unwrap();
+        let channel = s
+            .find("# N8 CHANNEL OWNERSHIP")
+            .expect("the channel into the guest is root's to configure");
+        let lockdown = s.find("systemctl restart egress-lock.service").unwrap();
+        assert!(
+            replayed < channel && channel < lockdown,
+            "closed on every replay, ahead of the lockdown that stays last"
+        );
+        let block = &s[channel..lockdown];
+        assert!(block.contains("PermitUserRC no\n"), "{block}");
+        assert!(block.contains("PermitUserEnvironment no\n"), "{block}");
+        assert!(block.contains("usermod -s /bin/sh "), "{block}");
+        // sshd reads the key from the file root owns — and only once that
+        // file holds a key.
+        let redirect = "AuthorizedKeysFile /etc/ssh/creance_authorized_keys/%u";
+        assert_eq!(block.matches(redirect).count(), 1, "{block}");
+        let line = block.lines().find(|l| l.contains(redirect)).unwrap();
+        assert!(
+            line.starts_with("[ -s \"$OWNED_KEYS\" ] && echo "),
+            "the redirect waits for a key: {line}"
+        );
+        // That file is rebuilt on every boot out of the user's file...
+        assert!(block.contains("' \"$GUEST_HOME/.ssh/authorized_keys\" > \"$OWNED_KEYS.new\""));
+        // ...and replaced only when what was read this time holds a key.
+        let kept = "[ -s \"$OWNED_KEYS.new\" ] && cat \"$OWNED_KEYS.new\" > \"$OWNED_KEYS\"";
+        assert!(block.contains(kept), "{block}");
+        // The file has to stay readable by the account sshd checks it for.
+        let umask = block.find("umask 022\n").unwrap();
+        assert!(umask < block.find(kept).unwrap(), "{block}");
+        // A drop-in sshd cannot parse is taken back out, and nothing is
+        // reloaded on its account: a guest nobody can reach helps no one.
+        let check = block.find("if sshd -t >/dev/null 2>&1; then").unwrap();
+        let reload = block.find("systemctl reload ssh.service").unwrap();
+        let back_out = block
+            .find("rm -f /etc/ssh/sshd_config.d/00-creance.conf\n")
+            .unwrap();
+        assert!(check < reload && reload < back_out, "{block}");
+        assert!(!s.contains("PermitUserRC yes"));
+    }
+
+    #[test]
+    fn only_a_plain_key_line_is_carried_into_the_file_root_owns() {
+        // Executed, with the filter out of the script and the host's awk.
+        let s = script();
+        let start = s.find("awk 'NF >= 2").unwrap() + "awk '".len();
+        let end = start + s[start..].find("}' \"$GUEST_HOME").unwrap() + 1;
+        let program = &s[start..end];
+        let dir = std::env::temp_dir().join(format!("creance-keys-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("authorized_keys");
+        std::fs::write(
+            &file,
+            "ssh-ed25519 AAAAPLAIN lima\n\
+             command=\"$HOME/.creance-forced\" ssh-ed25519 AAAAFORCED\n\
+             from=\"10.0.0.*\",command=\"echo x\" ssh-rsa AAAARESTRICTED\n\
+             no-pty ssh-ed25519 AAAANOPTY\n\
+             # a comment\n\
+             \n\
+             ssh-rsa AAAARSA someone@host\n\
+             ssh-ed25519\n",
+        )
+        .unwrap();
+        let out = std::process::Command::new("awk")
+            .arg(program)
+            .arg(&file)
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(out.status.success(), "{:?}", out.stderr);
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "ssh-ed25519 AAAAPLAIN\nssh-rsa AAAARSA\n",
+        );
     }
 
     #[test]
@@ -1555,8 +1678,8 @@ mod tests {
         let norm: String = s.chars().filter(|c| *c != '\'' && *c != '"').collect();
         assert_eq!(
             norm.matches("cat >").count(),
-            16,
-            "原基础文件 + creance-egress 四件（0.9.4）+ DNS drop-in 两件 + sshwire/needrestart 两件 + 浏览器沙箱 AppArmor 一件；浏览器指纹扩展两件已随 JS 注入移除——{s}"
+            17,
+            "原基础文件 + creance-egress 四件（0.9.4）+ DNS drop-in 两件 + sshwire/needrestart 两件 + 浏览器沙箱 AppArmor 一件 + 通道归属的 sshd 一件；浏览器指纹扩展两件已随 JS 注入移除——{s}"
         );
         // Navigation/side-write verbs are banned outright: a `cd` into
         // the unit dir plus a relative `cat > x` writes a second unit
@@ -1631,6 +1754,7 @@ mod tests {
                         "systemctl enable --now creance-egress.path >/dev/null",
                         "systemctl restart systemd-networkd",
                         "systemctl restart systemd-resolved",
+                        "systemctl reload ssh.service >/dev/null 2>&1 || true",
                         "systemctl try-restart creance-egress.service >/dev/null 2>&1 || true",
                         "systemctl disable creance-sshwire.service >/dev/null 2>&1 || true",
                         "systemctl stop creance-sshwire.service >/dev/null 2>&1 || true",
