@@ -38,7 +38,7 @@ pub const REQUIRED: &[&str] = &[
 ];
 
 /// What an audit's output says is missing.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Missing {
     /// Parts the product itself needs.
     pub required: Vec<String>,

@@ -70,7 +70,7 @@ pub struct EventsResponse {
     pub events: Vec<Event>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize, TS, Copy, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum ApiGateState {
     Closed,
@@ -88,7 +88,7 @@ impl From<creance_gate::gate::GateState> for ApiGateState {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize, TS, Copy, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ApiWireState {
     Off,
@@ -165,7 +165,7 @@ pub struct ExitPolicyStatus {
     pub country_code: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize, TS, Copy, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum VmState {
     Missing,
@@ -229,6 +229,94 @@ pub struct RuntimeStatusResponse {
     pub boot_network_ownership: Option<String>,
 }
 
+/// One of the four answers a fact can give, ordered from best to worst
+/// so that the worst line decides the shield. Three are the design spec's
+/// shield states; `Unknown` is for a fact the backend does not have, or
+/// something still on its way — and it is never read as `Ok`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum ReadinessState {
+    Ok,
+    Unknown,
+    Attention,
+    /// The agent's core work — working online — is blocked.
+    Down,
+}
+
+/// What the interface should offer to do. One action per verdict.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum ReadinessActionId {
+    StartSetup,
+    CreateEnvironment,
+    StartEnvironment,
+    RebuildEnvironment,
+    OpenAgents,
+    Connect,
+    Reconnect,
+    Reauthorize,
+    RunSecurityCheck,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ReadinessAction {
+    pub id: ReadinessActionId,
+    pub label: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum ReadinessRowId {
+    Environment,
+    Network,
+    SecurityCheck,
+}
+
+/// One line of the 「安全与连接」 panel. `evidence` holds only what the
+/// backend really has.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ReadinessRow {
+    pub id: ReadinessRowId,
+    pub state: ReadinessState,
+    pub evidence: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub action: Option<ReadinessAction>,
+}
+
+/// The shield's verdict, decided in `readiness.rs` from facts the backend
+/// really has. `environment_ready` on the status says only that onboarding
+/// ended; this says whether the agent can work.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ReadinessResponse {
+    pub shield: ReadinessState,
+    /// 「已就绪」, 「可用，N 项提醒」, or one short sentence of what is wrong.
+    pub label: String,
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub action: Option<ReadinessAction>,
+    /// Everything the user should know, in the order of the panel's
+    /// lines.
+    pub reminders: Vec<String>,
+    pub rows: Vec<ReadinessRow>,
+}
+
+impl ReadinessResponse {
+    /// Before anything was asked. Not `Ok`: no fact ever became a pass by
+    /// being left out.
+    pub fn unknown(label: &str, reason: &str) -> Self {
+        Self {
+            shield: ReadinessState::Unknown,
+            label: label.to_owned(),
+            reason: reason.to_owned(),
+            action: None,
+            reminders: Vec::new(),
+            rows: Vec::new(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 pub struct StatusResponse {
     pub instance: String,
@@ -255,6 +343,7 @@ pub struct StatusResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub config_drift: Option<bool>,
+    pub readiness: ReadinessResponse,
     pub gate: GateStatusResponse,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -467,6 +556,12 @@ pub fn typescript_declarations() -> String {
     decl::<SecurityCheckItem>(&mut out, &cfg);
     decl::<SecurityCheckReport>(&mut out, &cfg);
     decl::<RuntimeStatusResponse>(&mut out, &cfg);
+    decl::<ReadinessState>(&mut out, &cfg);
+    decl::<ReadinessActionId>(&mut out, &cfg);
+    decl::<ReadinessAction>(&mut out, &cfg);
+    decl::<ReadinessRowId>(&mut out, &cfg);
+    decl::<ReadinessRow>(&mut out, &cfg);
+    decl::<ReadinessResponse>(&mut out, &cfg);
     decl::<StatusResponse>(&mut out, &cfg);
     decl::<CheckStageState>(&mut out, &cfg);
     decl::<CheckStage>(&mut out, &cfg);
@@ -540,6 +635,7 @@ mod tests {
             vm_running: false,
             vm_state: VmState::Missing,
             config_drift: None,
+            readiness: ReadinessResponse::unknown("尚未设置", "还没有配置文件"),
             gate: GateStatusResponse {
                 state: ApiGateState::Closed,
                 reason: "gate daemon not running".into(),
@@ -571,6 +667,16 @@ mod tests {
                 "opened_at":0,
                 "lease_remaining_s":0,
                 "wire":{"state":"off","detail":"gate daemon not running"}
+            })
+        );
+        assert_eq!(
+            v["readiness"],
+            serde_json::json!({
+                "shield":"unknown",
+                "label":"尚未设置",
+                "reason":"还没有配置文件",
+                "reminders":[],
+                "rows":[]
             })
         );
         assert_eq!(v["onboarding_complete"], false);

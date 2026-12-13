@@ -52,6 +52,27 @@ network_ownership: string, control_channels: Array<string>, host_held_network: b
  */
 boot_network_mode?: string, boot_control_transport?: string, boot_network_ownership?: string, };
 
+export type ReadinessState = "ok" | "unknown" | "attention" | "down";
+
+export type ReadinessActionId = "start_setup" | "create_environment" | "start_environment" | "rebuild_environment" | "open_agents" | "connect" | "reconnect" | "reauthorize" | "run_security_check";
+
+export type ReadinessAction = { id: ReadinessActionId, label: string, };
+
+export type ReadinessRowId = "environment" | "network" | "security_check";
+
+export type ReadinessRow = { id: ReadinessRowId, state: ReadinessState, evidence: string, action?: ReadinessAction, };
+
+export type ReadinessResponse = { shield: ReadinessState,
+/**
+ * 「已就绪」, 「可用，N 项提醒」, or one short sentence of what is wrong.
+ */
+label: string, reason: string, action?: ReadinessAction,
+/**
+ * Everything the user should know, in the order of the panel's
+ * lines.
+ */
+reminders: Array<string>, rows: Array<ReadinessRow>, };
+
 export type StatusResponse = { instance: string, configured: boolean, setup_completed: boolean, environment_ready: boolean,
 /**
  * True only when a loadable config and the completed-up marker agree;
@@ -62,7 +83,7 @@ onboarding_complete: boolean, up_in_flight: boolean, setup_in_flight: boolean, c
  * Some(true/false) when the setup-pinned fingerprint exists and can be
  * compared with the current config; None means "unknown", never "clean".
  */
-config_drift?: boolean, gate: GateStatusResponse, timezone?: string, locale?: string, route?: Array<string>, exit?: ExitEvidenceResponse, exit_bind?: ExitPolicyStatus,
+config_drift?: boolean, readiness: ReadinessResponse, gate: GateStatusResponse, timezone?: string, locale?: string, route?: Array<string>, exit?: ExitEvidenceResponse, exit_bind?: ExitPolicyStatus,
 /**
  * Latest completed escape-test report. Absent means never run, not clean.
  */
