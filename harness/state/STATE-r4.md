@@ -88,3 +88,51 @@
 - 残留复核：F-135/F-136 未变成立；F-130 主体未变+两处新增注记；F-124/125/127 修复主体确认+
   两项新发现；F-137 无法判词（证据未产出）。
 - CI 基线：本 worktree CI_EXIT=0（完整 ci.sh，非管道尾部）。
+
+---
+
+# STATE 续 — 2026-12-13T10:30Z（r4 续：j1 证据落盘后的补判词与新发现）
+
+## 已覆盖（续）
+
+- **A5/F-137 补判词（结案）**：`/tmp/creance-j1-1213/evidence/` 只读评审（未写未启）。
+  判词=**桥接通路成立；产品现状下用户到不了可用桌面（非 PASS）**。K1（timeout 300 截断 +
+  无条件 toolchain-done，provision.rs:421；Xvnc/openbox 缺失、claude install.sh 返回 HTML
+  喂 bash、客体无 sudo）证实原预判；K2（Chrome No usable sandbox，AppArmor userns，provision
+  零处理）与 K3（desktop 页零布局 CSS，本轮 grep 证实；#desktop-screen 高 0 → 画布 0×0）
+  为新缺口。补齐后 rfb-probe.jsonl 线级成立（RFB 003.008、ServerInit 2560×1440、93 矩形
+  27ms 2.1MB）。判词附录写入 findings/137 条目尾节。折价：K1 补装/K2 AppArmor/K3 CSS
+  均不来自产品。
+- **F-144（S4，新）重启后闸门假就绪**：产品正路径 stop→up→proxy-start→gate-open 全 rc=0，
+  宿主 wire=ready，客体 curl 全超时、ip rule 只剩 [unresolved]。机制链（我的独立判定）：
+  egress.path 的 PathExists 在每次开机激活时因遗留 ~/.creance-wire 立即触发（provision.rs:564/
+  :583）→ 核心先于 cloud-final 供给重放启动（boot log 10:04:29.5 < 10:04:29.85）→ 重放的
+  `systemctl restart systemd-networkd`（provision.rs:471）清规则/拆 creance0 → 重放不重启
+  核心（M-094 设计）→ 开闸后材料标记匹配不推送 → 永不自愈；wire 健康判定（core.rs:32-78）
+  只看宿主侧三件。第②步精确内核行为未变异验证；首启免疫解释自洽（provision.rs:526 exit 1）。
+- **F-145（S5，新）sshwire 在 Lima/vz 崩溃循环**：/dev/vsock 在 vz 客体存在 →
+  ConditionPathExists（provision.rs:270）放行 + 无条件 enable（:285）→ socat 起不来 →
+  NRestarts=199/10min。「Inert until a host connects」注释被证伪。
+- **判词调整**：同事试用 → **不放行**（K1–K3 + F-144 是试用第一天必撞的三件事）；外部
+  agent 维持不放行（条件扩充）；内部自用维持放行（新增 5 条知情，核心是「重启后勿信
+  wire=ready」）。
+
+## 进行中（无）
+
+## 下一步（按序 3 条）
+
+1. F-144 机制第②步分层观测（networkd restart 前后 `ip rule` diff；creance0 归属）+
+   `systemctl restart creance-egress` 自愈验证 + 「改选节点触发材料重写自愈」验证。
+2. K1–K3 产品化复验：全新首启「向导直达可用桌面」（toolchain-done 按资产缺失不落盘、
+   desktop CSS、AppArmor userns 策略）。
+3. F-142/F-143 修复后回归（本轮变异器可直接复用：run_mutations.sh + probe_epoch_reentry.rs）。
+
+## 会话统计（终稿）
+
+- 本轮累计新发现：**4**（F-142 S4、F-143 S5、F-144 S4、F-145 S5）；F-137 判词结案
+  （桥接成立/产品现状不可达桌面）。
+- 残留复核终态：F-135/F-136 未变成立；F-130 主体未变；F-124/125/127 修复主体确认+两新发现；
+  F-137 判词=非 PASS；30min 硬顶实机行为已见（到期自动关闸；状态面同族问题归 F-144 注记）。
+- 环境清理终态：无我方进程/监听；未起 VM；j1 环境与证据目录只读未触碰；
+  /tmp/creance-audit-r4 已删；主仓 crates/app/ui/scripts/docs 零改动。
+- 提交：两笔 audit(r4): 前缀提交在本分支（不 push）。

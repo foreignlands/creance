@@ -3,11 +3,13 @@
 | # | 严重度 | 标题 | 攻击面 | 状态 |
 |---|---|---|---|---|
 <!-- NNN | S? | 一句话 | A? | 待修复/已修复(commit)/误报 -->
+| 145 | S5 | creance-sshwire.service 在 Lima/vz 客体崩溃循环（10 分钟 NRestarts=199）：/dev/vsock 在 vz 客体存在使 ConditionPathExists 放行，无条件 enable + Restart=always 硬循环，「Inert until a host connects」前提证伪 | B4/供给 gen2/3 | 新发现 |
+| 144 | S4 | 环境重启后闸门假就绪：产品路径 stop→up→proxy-start→gate-open 全 rc=0，宿主报 gate=open/wire=ready，客体 curl 域名/IP 全超时（ip rule 被供给重放的 networkd restart 清空、creance0 [unresolved]、永不自愈）；escape-test 仍报 contained | C3/H1 邻接 | 新发现 |
 | 143 | S5 | 租期重做变异矩阵四漏网：失败续约/删基线门/关闸半清证据/硬顶永不触发全部绿过（mu2 定罪续约与 mu4 整删被抓住；mu4 仅靠 `= false;` 形状计数） | C3/22101b3 修复面 | 新发现 |
 | 142 | S4 | 证据槽 epoch 防线被 close_with 重打标击穿：关闸在途的旧代际采样迟到后以新代际身份入判——探针实测旧 DE 样本判死新 JP 授权（出口证据漂移：JP → DE） | C3/G3 | 新发现 |
 | 139 | S5 | 流程门禁仍未修：`tsc --noEmit` 红且不在 build/test/CI；干净 checkout 的 ci.sh 继续跳过 UI 测试打印 OK；check-ui-dist 未接线 | A10/测试管线 | 待修复 |
 | 138 | S4 | layer-3「收紧」的 Tauri CSP 对 external 窗口零生效；serve 头真实生效但 next/query/HEAD/cache/unsafe-inline 残余 | A11/A10 | 待修复 |
-| 137 | S4 | layer-2 真实 Xvnc 端到端未验证：provision apt `|| true` + toolchain-done 可致永久缺失；RFB greeting 从未读过 | A13/H1 | 待修复（未验证） |
+| 137 | S4 | layer-2 真实 Xvnc 端到端未验证：provision apt `|| true` + toolchain-done 可致永久缺失；RFB greeting 从未读过 | A13/H1 | 已复核（r4，判词=桥接通路成立；产品现状下用户到不了可用桌面——K1 预算截断证实 + K2 AppArmor + K3 零布局 CSS，见条目尾判词） |
 | 136 | S5 | 预认证阶段先读 1 MiB body；64 个半开 pre-auth 连接占满 64 槽（本机自伤） | F2 | 待修复 |
 | 135 | S5 | 令牌生命周期/比较卫生：非常量时间、POST/term/desktop 终身同令牌、0600 与 WS 门无测试 | A12/测试管线 | 待修复 |
 | 134 | S4 | 第二个 serve 覆盖 `<profile>/serve-token`：运行中的 serve 与 CLI/脚本脱钩，退出后陈旧令牌继续落盘 | A14 | 待修复 |

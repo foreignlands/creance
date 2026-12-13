@@ -37,3 +37,35 @@ BIN=.../creance sh run_all.sh evidence && cat evidence/evidence-bridge-fake-ssh.
 ## 建议修复方向 + 精确下一测（供第二天的人参考，非结论）
 
 下一测（唯一能结案的方式）：新 scratch profile `CREANCE_CONFIG=/tmp/... creance setup`（或复用 owner 允许的 scratch 实例）→ `up` → 在 guest 读 `/var/log/creance-toolchain.log` 的 `vnc=` 字段并 `command -v Xvnc`；然后 `creance-oauth start` + status，再用 `ssh -W 127.0.0.1:5900` 断言首 12 字节 `RFB 003.008\n`，最后浏览器/裸 WS 走 `/api/desktop-ws`。若不想建 VM，可只把 Xvnc 安装失败案例在现有 guest 上人为复现（删包）以验证错误文案。修法：Xvnc/openbox 安装失败应使 toolchain-done 不落盘（可重试）或 setup 直接失败；`desktop_open` 区分"通道失败/实例不存在/资产缺失"三种错误（检查 limactl/ssh 退出码）。
+
+---
+
+## r4 复核判词（2026-12-13，主会话 j1 首启走查证据落盘后）
+
+**结案形态：桥接通路成立；产品现状（main@7cd94f5）下用户到不了可用桌面。不是 PASS。**
+原始预判（`apt || true` + toolchain-done 永久缺失）被实机证实，且缺口比预判更深：
+
+- **K1 预算截断却报完成（实机证实原预判）**：工具链腿 `timeout 300` 整被杀
+  （08:11:14Z→08:16:14Z，正杀在 Chrome 运行库解包半途），`touch
+  /var/lib/creance-toolchain-done`（provision.rs:421）无条件落盘 → Xvnc/openbox 没装
+  （`desktop-manual-install.log`：`Xvnc MISSING`）、Chrome 缺 9 个运行库、npm 没装、
+  `claude.ai/install.sh` 返回 HTML 被喂给 bash（toolchain log 语法错误行）、dpkg 留
+  21 个未配置包；此后每次开机跳过该腿。锁定后客体用户无 sudo（`sudo: a password is
+  required`），无法自行补装。
+- **K2（新）**：补齐组件后 Chrome 仍 `No usable sandbox!`——Ubuntu 24.04
+  `apparmor_restrict_unprivileged_userns=1`；产品只做了 setuid 助手（4755 在位）不够，
+  provision 全文无任何 AppArmor 处理（grep 证实）。
+- **K3（新）**：`ui/dist/desktop.html` + `ui/src/desktop.ts` 自 7f1569f 起没有任何布局
+  CSS（本轮 grep 证实 0 条样式引用），`#desktop-screen` 高度 0 → noVNC scaleViewport
+  算出 0×0 画布——帧到了用户看到的是空黑（`j1-desktop-01-connected-but-blank.png`，
+  画布缓冲 2560×1440、CSS 尺寸 0×0）。
+- **通路本身成立（人工补齐 K1–K3 后）**：线级记录 `rfb-probe.jsonl`——首字节
+  `RFB 003.008\n`、安全类型 [1]、ServerInit 2560×1440（真实客体主机名）、全屏请求后
+  1ms 收 FramebufferUpdate 93 矩形、27ms 2.1MB；画布点击传导到客体按钮状态
+  （`j1-desktop-03/04`）。
+- **折价声明**：K1 补装是经隔离实例 provision 重放以 root `dpkg -i`（97 包逐个 SHA-256
+  校验），K2 的 AppArmor profile 与 K3 的 CSS 均不来自产品（README「人工介入」节）。
+- 修复方向不变并追加：toolchain-done 应在关键资产（Xvnc/openbox/chrome 运行库）缺失时
+  不落盘；desktop 页补布局 CSS + resize；guest Chrome 需 AppArmor userns 放行策略或
+  换不依赖 setuid/userns 的沙箱形态；`desktop_open` 的三态错误文案仍欠。
+- 完整证据入口：`/tmp/creance-j1-1213/evidence/`（README-F137.md 为索引；目录只读）。
