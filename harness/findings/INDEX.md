@@ -3,6 +3,10 @@
 | # | 严重度 | 标题 | 攻击面 | 状态 |
 |---|---|---|---|---|
 <!-- NNN | S? | 一句话 | A? | 待修复/已修复(commit)/误报 -->
+| 149 | S4 | 客体同 uid 进程可用 PATH 假 curl/ip/node 伪造 wire=ready 与「工具链完整」答复（并假 noroute 拨弄自愈预算）——客体侧证据的信任边界在呈现层被放大；授权状态机不受影响 | C3/B1（F-144、S1 修复面） | 新发现（r5；PATH 伪造成立与否待实机核 PATH 继承，见未验证） |
+| 148 | S5 | 工具链日志「install rc=$?」恒 0（取到 `|| rm -f` 清理臂的 rc）——失败安装自称成功（实机日志 `mihomo install rc=0 bin=missing` 逐字）；磁盘真相由 audit 兜底不受影响 | B1/S1 | 新发现（r5） |
+| 147 | S4 | toolchain-missing 记录只写无读者（recorded() 零生产调用、/api/status 与 UI 类型均无字段）+ environment_ready 无条件 true——S1「为 status 保存」那一腿没接线，工作台用户看不到不完整告警 | H1/S1 | 新发现（r5；OPEN-ITEMS 已自报呈现缺一半，本条补「记录无读者」） |
+| 146 | S3 | 看门狗线程上的三处材料推送仍走无界 guest_script（budget=None → wait_with_output 无 deadline；systemctl 子进程继承 stdout 管道）——客体 STOP 一个 sh -s 或卡一次 dbus 即冻结租期/硬上限/熔断/关闸切线全部强制；serve guest_exec 同族占住工作线程 | C3/D 面 | 新发现（r5；OPEN-ITEMS 自评「拖住一个 tick」低估为无界） |
 | 145 | S5 | creance-sshwire.service 在 Lima/vz 客体崩溃循环（10 分钟 NRestarts=199）：/dev/vsock 在 vz 客体存在使 ConditionPathExists 放行，无条件 enable + Restart=always 硬循环，「Inert until a host connects」前提证伪 | B4/供给 gen2/3 | 新发现 |
 | 144 | S4 | 环境重启后闸门假就绪：产品路径 stop→up→proxy-start→gate-open 全 rc=0，宿主报 gate=open/wire=ready，客体 curl 域名/IP 全超时（ip rule 被供给重放的 networkd restart 清空、creance0 [unresolved]、永不自愈）；escape-test 仍报 contained | C3/H1 邻接 | 新发现 |
 | 143 | S5 | 租期重做变异矩阵四漏网：失败续约/删基线门/关闸半清证据/硬顶永不触发全部绿过（mu2 定罪续约与 mu4 整删被抓住；mu4 仅靠 `= false;` 形状计数） | C3/22101b3 修复面 | 新发现 |

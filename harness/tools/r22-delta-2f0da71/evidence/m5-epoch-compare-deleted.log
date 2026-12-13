@@ -1,0 +1,8 @@
+failures:
+    gate::tests::stale_failed_sample_is_not_a_failure_of_the_new_authorization
+    gate::tests::stale_passing_sample_cannot_renew_or_shorten_the_new_requirement
+    gate::tests::stale_sample_launched_before_close_cannot_convict_the_reopened_gate
+
+test result: FAILED. 1 passed; 3 failed; 0 ignored; 0 measured; 53 filtered out; finished in 1.94s
+
+error: test failed, to rerun pass `-p creance-gate --lib`

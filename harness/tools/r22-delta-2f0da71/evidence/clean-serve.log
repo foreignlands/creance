@@ -1,0 +1,4 @@
+test serve::tests::mutation_token_gate ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 70 filtered out; finished in 0.01s
+

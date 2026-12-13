@@ -1,68 +1,72 @@
-# STATE — 2026-11-19T11:00:00Z（R5 对抗性回归审查 · 会话记录）
+# STATE — 2026-12-13T17:30Z（r5 夜审终稿 · 钉 2f0da71 · 终稿）
 
-## 会话定位
+> 本文件按第 5 轮任务书覆盖了 2026-11-19 的旧 R5 记录（历史在 git）。第 5 轮的判词正文在
+> `harness/state/SUMMARY-2026-12-13-r5.md`。
 
-R5 = night-06（v0.4.2）修复面回归 + 收尾未覆盖项。基线 HEAD **96b72a2**（注意：0.5 gate-open
-exit-evidence 已落地，gate.rs 的 open() 签名已变——grants 现在携带 evidence 模块的观察结果）。
-基线验证：完整 `sh scripts/ci.sh` @96b72a2 全绿（CI_EXIT=0，14/14 suites，fmt+clippy+test+release）。
+## 已覆盖（任务书范围 A–D 全部条目 + 一句话结论）
 
-## 已完成（4 新 findings 032–035，全部待修复；累计 35）
+- **基线**：本 worktree（audit/2026-12-13-r5 @ 1943345，代码 = 2f0da71）完整 `sh scripts/ci.sh`
+  **CI_EXIT=0**（rust 339 项 0 失败 + ui + app + release）。
+- **A1 F-142**：修复结构核实（SampledExit 携发射代际 / close_with 不碰证据槽 / stale 只计数 /
+  落地护栏 / streak_epoch）；变异 5/5 红（失败续租、定罪续租、删基线门、硬顶推迟、代际比对删除），
+  全部红在预期行为测试。残留记录不立案：check→grant 不推进 epoch、硬上限窗口按授权重置
+  （owner-only + applied 复检，判设计内）；落地护栏仅文本钉（可接受）。
+- **A2 F-144**：客体确认按代际、45s 时效、stuck 写-off、自愈 pkill 无特权提升、预算 3 次/20s
+  有行为钉——全部核实；实机证据（f144-verify-2）链完整。**新立案 F-146**（三处旧材料推送
+  无界，可冻结看门狗全部强制——OPEN-ITEMS 自评「一个 tick」低估为无界）与 **F-149**（PATH
+  伪造 verdict）。探测走 limactl、无界推送是否拖 tick——任务书原问，答案：不是 tick，是无限。
+- **A3 F-145/N1/N2**：sshwire 条件 + 迁移块 + 钉确认；N1（QEMU 不触发）静态判断（Lima 注入
+  制、cloud image 无该二进制），未实机；N2（5s 窗口）有界（client 5s 读超时，最坏 ~10s）。
+- **B1 S1**：章信任边界成立（/var/lib root + sudo 退役）；audit 可被客体 PATH 欺骗 → F-149；
+  toolchain-missing 写原子 0600 但**无读者** → F-147；up rc=0 告警只到 CLI → F-147 呈现半边；
+  预算 300 + 余量钉（v1 变异红 + 600s 实机实验）可接受；apt 90s/校验和 rm/日志追加/安装器
+  新写法（pipefail 无 SIGPIPE 路径、rm -f 同 uid 自伤面）逐项核实；日志 rc 失真 → F-148。
+- **B2 S3**：profile 路径绑定 + root-only 路径 → 无借道；硬链接出去无 userns 收益；setuid
+  helper 独立机制。残留记档：parser 失败静默 + audit 不查装载（可用性盲区）。Chrome 带沙箱
+  启动仍未实机验证（网络）。
+- **B3 F-135/F-136**：constant_time_eq 唯一比较点（m6 变异红）；ws_gate 单门 + 五类拒绝测试 +
+  实机七项探针；0600 磁盘断言在。F-136 POST 门先于 body（gate 侧同型）、每连接一请求核实、
+  槽位回收核实、1MiB 宣告 0s 403 实机。声明小注：重复 Origin 是「非回环者胜出」而非「一律拒绝」
+  （安全无害）。0600 断言 unix-only——测试面取舍。
+- **C**：N3 = 安全面（首启裸网络暴露真实 IP + 指纹）+ 可用性根因；N4/N5/N6 = 可用性；
+  预装 Claude 装给谁 = 可用性为主 + root 无校验和脚本的安全注记。证据判读见 SUMMARY §4。
 
-- **F-032（S4）订阅 48-hex 伪造 escape-test 误报**：恰 48 个小写 hex、边界非 hex 的攻击者可控字符串
-  （订阅 password 等任意字段）经 sources.json 被 scan_unknown_tokens 判 unknown → credentials 探针
-  Escaped、exit 1。宿主侧实测复现 + 双对照（干净订阅绿；64-hex 常见形状不触发）。根因：扫描域含远程
-  内容落点（escape.rs:239-301）。修复方向：扫描域剔除远程内容文件/内容级白名单。
-- **F-033（S5）fingerprint-consistent 探针死代码**：fingerprint.txt 全仓库无写入者 → 恒 NotEnforced
-  （"layer not implemented yet"）。漂移检测实际由 running.rs 承担。C7 同时闭环：指纹=结构体序列化
-  sha256（字节序无关、exit_policy 先归一）；proxy_revision 有意入指纹（保守方向）。
-- **F-034（S4）provision curl 残尸遮蔽 apt 兜底**：`curl -o` 中途失败残留半截 /usr/local/bin/node，
-  PATH 先序遮蔽 apt 兜底装出的 /usr/bin/node → 兜底链被第一腿尸体击败。机制两前提各自实证（curl 留
-  半截文件为文档化行为 + Ubuntu PATH 先序），端到端弱网链未实测。F-031 契约本身（锁定/摘除必达）核验成立。
-- **F-035（S4）spawn_daemon 去重命中垂死守护**：确定性探针（harness/tools/r5-race-probe，判定逻辑逐字
-  复制、被测守护为真实 release 子进程）：rm record → 立刻 spawn_daemon → Ok(()) 而终态无守护无 record
-  （pidfile-alive 只证明进程存在不证明继续服务）。对照 r2/r3 全绿；r4 证明 F-028 disown 机制在损坏
-  record 重生面成立（老守护安静退场、继任 record 完好）。对称风险：stop 的 close_and_remove 可刺杀并发
-  up 的年轻 record（未实测）。修复方向：dedup 命中且 record 缺席时等待/复核，或 spawn 后确认。
+## 进行中
 
-## 回归核验（无发现，记档）
-
-- run_id 绑定边角：rename 原子无撕裂读；持续损坏 record → 守护永生 + control 全 403 砖化 +
-  watchdog 持线不动（gate Open 时=wire fail-open 直到外部 CLI，同 uid 自伤面；`rm`/CLI touch 即愈，
-  宿主侧实测）。
-- disown×stop/close_and_remove 并发：收敛 ✓；still_owner 在 record 消失拍 → 不动 wire ✓。
-- waitpid 调用者相关性=特性（守护收割自家僵尸；CLI 视角 ECHILD 落 kill(0)）；settle 窗口慢启动误杀
-  **证伪**——ensure 只对"已退出"的 ssh 报 Err，慢启动存活不误杀。
-- daemon_serving 非 socket 路径：macOS 实测 regular-file/directory → ENOTSOCK → 保守当活（不 mutiny，
-  方向正确）；dead listener → ECONNREFUSED → retire ✓。自伤面：record.socket 被同 uid 换成活文件/目录
-  → record 永不 retire（记档）。
-- E3（serve.rs workbench）：已覆盖无新发现——CSRF=POST 非空 Origin 必须精确等 `http://127.0.0.1:{绑实端口}`；
-  GET 仅读；DNS rebinding Origin=攻击者域→403；import 任意 url 继承 B4 全套守卫。
-- E1 过期状态修正：已并入 F-011（night-03 修复）；sock-abstract 现报 SKIP、mounts 计数为真 YAML 解析。
+无（终稿）。
 
 ## 下一步（按序 3 条）
 
-1. **0.5 exit-policy 证据链审查**（STATE 上轮第 2 条顺延）：evidence.rs observe/parse_trace/grant_checks
-   已初读（fail-closed 方向正确：trace 失败=Err 不 grant；v6/缺 loc 拒绝）；待深挖：
-   gate.rs `!revision_changed && !binding_completed` 对 exit_policy 变更静默忽略分支（C5 留的 0.5 复审项）、
-   grant_checks 五个结构性 check 全部硬编码 "passed" 是否有真实核验、evidence 观测与 check 窗口的 TOCTOU。
-2. F-032/033/034/035 修复（032/035 有实测探针可作回归）。
-3. 模型驱动逃逸演练 + Devin 云端介入（文档就绪，时机由用户定）。
+1. **F-146 修复**：三处材料推送改 `guest_script_within`（10-20s）或挪独立线程；serve
+   `guest_exec` 加预算——小改动，建议排在 P1 之前。
+2. **F-147 接线**：`/api/status` 增 `toolchain_missing`（读 `recorded()`），P1 就绪判定
+   （盾牌变黄）顺路吃掉。
+3. **网络恢复后的实机清单**（一次 FRESH setup 覆盖）：Chrome 带沙箱启动（S3 最后一格）、
+   F-149 的 PATH 伪造成立性（登录 shell PATH 继承核对 + 假 curl 实测）、F-145 迁移块在
+   真实 vz 旧盘、F-146 STOP 复现。
 
-## 关键记忆（≤10 条）
+## 关键记忆（本轮学到的非显然事实，≤10 条）
 
-1. **workspace crate 无法从仓库外链接**（zombie-pidfile 教训，R5 重新踩坑确认：workspace 继承的 path dep
-   在外部 consumer 侧解析失败）——探针一律独立 rustc + 逐字复制判定逻辑 + 真实 release 子进程当被测物。
-2. pidfile-alive 只证明"进程存在"，不证明"继续服务"——dedup 分支需要二次确认（F-035 根因）。
-3. `curl -o` 失败留半截文件是文档化行为，`--remove-on-error`（≥7.71）是补丁位——任何"下载或兜底"链都要防残尸遮蔽。
-4. 探针期望集只列"自己生成的形状"不够：扫描域内若有远程内容落点（sources.json），攻击者可伪造任何期望形状（F-032）。
-5. macOS connect 非 socket 路径 → ENOTSOCK(38)；dead listener → ECONNREFUSED(61)——daemon_serving 的
-   两分支边界实测。
-6. escape-test 宿主侧探针不依赖 VM（guest-profile.json 存在即评）——预言机类探针可宿主侧快速回归。
-7. `creance gate-daemon <profile> <inst> <config> <inst_dir> <port>` 可在无 VM 的宿主侧直接起真守护
-   （Closed 态 watchdog 只做 stop+reap，不触 limactl）——守护面黑盒测试的最短路径。
+1. 看门狗线程是唯一承担「自动收闸 + 关闸切线」的线程；它冻结 = 强制全停（owner 的
+   `close_and_remove` 客户端切线不受影响）。
+2. `wait_with_output`（budget=None）等 stdout **EOF** 而非进程退出——脚本里继承 stdout 的
+   `systemctl --user` 卡多久它就等多久。
+3. `command -v /abs/path` 要求存在且可执行（bash 实测）——s1 证据里 `path=/usr/local/bin/node`
+   说明那张盘上有可执行的 node（遗留），证据产自中间态 600s 二进制。
+4. F-142 修复后证据机的所有状态（result/streak/in_flight/heals/confirmed）全部按 epoch 归属，
+   close 只推进代际——「close 不清槽」是 F-143 mu4b 的正解形态。
+5. 硬上限（open_max）已 per-gate 可注入（`inner.open_max`），CI 里 2s 行为测试成立（mu5 补上）。
+6. gate 控制口 `handle` 与 serve 同型：auth 先于 body、guest 桥只放行 GET /status 与
+   POST /control{plugin}——guest 无法驱动 check/grant。
+7. provision 首启腿失败时日志 rc 恒 0（`A && B || rm -f` 短路链语义），`bin=missing` 才是
+   可信词。
+8. serve 对重复 Origin 的实现是「非回环者胜出」（commit message 说「一律拒绝」略宽于行为；
+   双回环 Origin 放行、安全无害）。
+9. main 在钉住之后进了 `a515daf`（stop 对已停机环境）——不在本轮范围，未审。
+10. 本 worktree 的 CI 在与主会话并发构建下全绿（基线日志 /tmp，已摘录）。
 
 ## 会话统计
 
-- R5：4 findings（032-035，全待修复）+ 5 个回归面核验记档 + E1/E2/E3/C7 四个攻击面状态更新
-- 探针工件：harness/tools/r5-race-probe/（r1-r4 四轮，含 F-035 复现与 F-028 回归对照）
-- 环境：/tmp/r5* 全清理；无残留守护进程（pgrep 复核 0）；仓库只读未被修改（findings/STATE/attack-surfaces/tools 除外）
+- 本会话发现：**4**（146 S3、147 S4、148 S5、149 S4）；累计 149。
+- 变异：**7 枚注入、7 枚红**（gate 5 + serve 2），clean 基线绿；另复核主会话 36 变体两轮记录。
+- 未实机（网络）清单见 SUMMARY §6。
