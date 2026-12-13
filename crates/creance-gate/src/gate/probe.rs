@@ -78,16 +78,30 @@ pub fn parse_verdict(stdout: &str) -> GuestVerdict {
 /// from a dead tunnel/core/exit. The tunnel probe reads the wire material
 /// the core itself runs on; it goes to curl through a file descriptor so
 /// the credential never appears on a command line.
-pub const PROBE_SCRIPT: &str = r#"WIREFILE="$HOME/.creance-wire"
+///
+/// The answer is the guest's word for its own route, so nothing the session
+/// user can write may put words in its mouth (F-149). Programs are looked
+/// up on the administrator's PATH alone; the material file is read, never
+/// sourced; and curl takes no setting from `~/.curlrc` or from the
+/// environment's proxy variables.
+pub const PROBE_SCRIPT: &str = r#"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+WIREFILE="$HOME/.creance-wire"
 say() { echo "creance-wire-probe v1 $1"; exit 0; }
 [ -f "$WIREFILE" ] || say nomaterial
-. "$WIREFILE"
+PORT= AUTH=
+while IFS= read -r line; do
+  case "$line" in
+    PORT=*) PORT=${line#PORT=} ;;
+    AUTH=*) AUTH=${line#AUTH=} ;;
+  esac
+done < "$WIREFILE"
 case "$PORT" in ''|*[!0-9]*) say nomaterial;; esac
 case "$AUTH" in ''|*[!A-Za-z0-9_-]*) say nomaterial;; esac
 routed=2
 command -v ip >/dev/null 2>&1 && { routed=0; case "$(ip -4 route get 1.1.1.1 2>/dev/null)" in *creance0*) routed=1;; esac; }
-if [ "$routed" != 0 ] && [ "$(curl -s -m 5 -o /dev/null -w '%{http_code}' https://1.1.1.1/cdn-cgi/trace 2>/dev/null)" = 200 ]; then say route; fi
-curl -s -m 5 --config /dev/fd/3 3<<CFG >/dev/null 2>&1
+if [ "$routed" != 0 ] && [ "$(curl -q --noproxy '*' -s -m 5 -o /dev/null -w '%{http_code}' https://1.1.1.1/cdn-cgi/trace 2>/dev/null)" = 200 ]; then say route; fi
+curl -q -s -m 5 --config /dev/fd/3 3<<CFG >/dev/null 2>&1
 proxy = "socks5h://127.0.0.1:$PORT"
 proxy-user = "session:$AUTH"
 url = "https://1.1.1.1/cdn-cgi/trace"
@@ -101,7 +115,10 @@ CFG
 /// rules on top of whatever the boot replay left behind. `-x` names the
 /// core's process exactly and `-u` keeps the signal to the caller's own
 /// processes: this cannot reach a system process.
-pub const RESTART_SCRIPT: &str = "pkill -x -u \"$(id -u)\" creance-egress 2>/dev/null; exit 0\n";
+pub const RESTART_SCRIPT: &str = r#"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+pkill -x -u "$(id -u)" creance-egress 2>/dev/null; exit 0
+"#;
 
 /// How long one probe may take: the script's own timeouts add up to ten
 /// seconds, the rest is the transport's.
@@ -600,8 +617,7 @@ mod tests {
         assert!(route < data_plane && data_plane < transport);
         assert!(PROBE_SCRIPT.contains("if [ \"$routed\" != 0 ] && [ \"$(curl"));
         // The credential reaches curl through a file descriptor, never a
-        // command line, and the material is validated before it is sourced
-        // into a command.
+        // command line, and the material is validated before it is used.
         assert!(PROBE_SCRIPT.contains("proxy-user = \"session:$AUTH\""));
         assert!(
             !PROBE_SCRIPT.contains("-u session"),
@@ -609,6 +625,150 @@ mod tests {
         );
         assert!(PROBE_SCRIPT.contains("|*[!0-9]*) say nomaterial"));
         assert!(PROBE_SCRIPT.contains("|*[!A-Za-z0-9_-]*) say nomaterial"));
+    }
+
+    /// A home directory of the test's own making.
+    fn scratch_home(tag: &str) -> std::path::PathBuf {
+        let home = std::env::temp_dir().join(format!("creance-probe-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        home
+    }
+
+    /// Runs a script the way the product does — `sh -s`, the script on
+    /// stdin — in the given home directory.
+    fn run_as_guest(script: &str, home: &std::path::Path) -> String {
+        use std::io::Write as _;
+        use std::process::Stdio;
+        let mut child = std::process::Command::new("/bin/sh")
+            .arg("-s")
+            .env("HOME", home)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(script.as_bytes())
+            .unwrap();
+        String::from_utf8_lossy(&child.wait_with_output().unwrap().stdout).into_owned()
+    }
+
+    #[test]
+    fn a_wire_file_cannot_speak_for_the_probe() {
+        // F-149: the material file is the session user's to write, and the
+        // probe used to source it — so a line in it answered for the guest.
+        // The file is read now. This one carries a forged verdict next to an
+        // invalid credential, and the answer is the honest one.
+        let home = scratch_home("forge");
+        std::fs::write(
+            home.join(".creance-wire"),
+            "PORT=1\nAUTH=has a space\nsay route\n",
+        )
+        .unwrap();
+        let out = run_as_guest(PROBE_SCRIPT, &home);
+        assert_eq!(
+            out, "creance-wire-probe v1 nomaterial\n",
+            "a wire file spoke for the guest"
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn the_data_plane_request_takes_no_setting_from_the_guest_user() {
+        // F-149: curl reads `~/.curlrc`, and honours the environment's proxy
+        // variables, unless told not to. Either lets the session user's own
+        // files answer for the route. The options are the script's own, run
+        // with the real curl against a stand-in on loopback.
+        let line = PROBE_SCRIPT
+            .lines()
+            .find(|l| l.contains("https://1.1.1.1/cdn-cgi/trace") && l.contains("http_code"))
+            .unwrap();
+        let options = line
+            .split("$(curl ")
+            .nth(1)
+            .unwrap()
+            .split(" https://")
+            .next()
+            .unwrap();
+        // A port nothing listens on: any request routed there fails.
+        let dead = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        // The stand-in: one request, answered 200, remembered whole.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            let mut buf = [0u8; 2048];
+            loop {
+                let n = stream.read(&mut buf).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buf[..n]);
+                if request.windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .unwrap();
+            String::from_utf8_lossy(&request).into_owned()
+        });
+        let home = scratch_home("curlrc");
+        std::fs::write(
+            home.join(".curlrc"),
+            format!("proxy = \"http://127.0.0.1:{dead}\"\nuser-agent = \"from-curlrc\"\n"),
+        )
+        .unwrap();
+        let proxy = format!("http://127.0.0.1:{dead}");
+        let out = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(format!("curl {options} http://127.0.0.1:{port}/"))
+            .env("HOME", &home)
+            .env("http_proxy", &proxy)
+            .env("HTTP_PROXY", &proxy)
+            .env("no_proxy", "")
+            .env("NO_PROXY", "")
+            .output()
+            .unwrap();
+        let seen = server.join().unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).trim(),
+            "200",
+            "stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            !seen.contains("from-curlrc"),
+            "the request carried a setting from ~/.curlrc: {seen}"
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn the_guest_scripts_run_on_the_administrators_path() {
+        // F-149. `concat!` takes literals only, so the two scripts spell the
+        // preamble out; this keeps the three spellings one.
+        let preamble = creance_vm::toolchain::TRUSTED_PATH_PREAMBLE;
+        assert!(PROBE_SCRIPT.starts_with(preamble), "{PROBE_SCRIPT}");
+        assert!(RESTART_SCRIPT.starts_with(preamble), "{RESTART_SCRIPT}");
+        assert!(
+            !PROBE_SCRIPT.contains(". \"$WIREFILE\""),
+            "the material file is sourced again"
+        );
+        assert!(PROBE_SCRIPT.contains(
+            "curl -q --noproxy '*' -s -m 5 -o /dev/null -w '%{http_code}' https://1.1.1.1/cdn-cgi/trace"
+        ));
+        assert!(PROBE_SCRIPT.contains("curl -q -s -m 5 --config /dev/fd/3"));
     }
 
     #[test]
