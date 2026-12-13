@@ -1,0 +1,802 @@
+MUTATION p2: apt refresh reverted to `|| true` + rc=$? (always says rc=0)
+FILE: /tmp/creance-audit-r6/ws/crates/creance-vm/src/provision.rs
+EXPECTED RED: ['the_apt_refresh_cannot_sit_on_the_budget']
+======================================================================
+
+running 110 tests
+test control::tests::control_transport_is_explicit_and_defaults_to_ip ... ok
+test deviceprofile::tests::derivation_is_deterministic_and_spreads_over_plausible_screens ... ok
+test config::tests::default_config_validates ... ok
+test config::tests::keychain_reference_forms_validate ... ok
+test config::tests::dns_rules ... ok
+test exit_policy::tests::fingerprint_verdict_convicts_the_giveaway_combo ... ok
+test config::tests::proxy_rules ... ok
+test exit_policy::tests::fingerprint_verdict_passes_consistent_and_neutral ... ok
+test config::tests::runtime_mode_defaults_stay_canonical_and_nondefault_modes_lock_running_records ... ok
+test exit_policy::tests::normalized_collapse_and_trim ... ok
+test config::tests::timezone_locale_language_rules ... ok
+test config::tests::approval_credentials_must_pair_up ... ok
+test exit_policy::tests::validate_rejects_bad_anchors ... ok
+test gateprobe::tests::egress_verdict_is_fail_closed_per_branch ... ok
+test gateprobe::tests::verify_and_mark_shell_is_pinned ... ok
+test gateprobe::tests::verify_and_mark_refuses_and_stops_on_every_bad_input ... ok
+test guestprofile::tests::generated_profiles_validate ... ok
+test gateprobe::tests::egress_probe_reads_only_unprivileged_evidence ... ok
+test guestprofile::tests::seed_tests::derive_is_deterministic_per_seed ... ok
+test guestprofile::tests::seed_tests::distinct_seeds_distinct_identities_and_valid ... ok
+test guestprofile::tests::validation_rejects_host_identity_shapes ... ok
+test gateprobe::tests::verdict_seals_the_token ... ok
+test host::tests::disk_and_memory_report_sane_values ... ok
+test guestprofile::tests::unreadable_profile_refuses_to_reset_identity ... ok
+test config::tests::load_is_strict ... ok
+test lima::tests::workspace_must_be_absolute ... ok
+test exit_policy::tests::mainland_file_is_valid_and_masked ... ok
+test exit_policy::tests::bind_missing_fills_only_blanks ... ok
+test exit_policy::tests::evaluate_dynamic_country ... ok
+test paths::tests::join_resolves_dots ... ok
+test paths::tests::clean_matches_filepath_clean ... ok
+test exit_policy::tests::evaluate_dynamic_region_and_city ... ok
+test paths::tests::no_case_tracks_the_platform ... ok
+test exit_policy::tests::evaluate_static_ip ... ok
+test exit_policy::tests::mainland_list_is_strict ... ok
+test lima::tests::image_is_digest_pinned_to_a_dated_release ... ok
+test lima::tests::lima_egress_table_holds_only_usernet_hosts ... ok
+test provision::tests::an_rc_line_never_reads_the_status_of_a_cleanup_arm ... FAILED
+test lima::tests::provision_aligns_the_fingerprint ... ok
+test lima::tests::yaml_carries_image_size_and_mount ... FAILED
+test provision::tests::browser_sandbox_profile_names_one_executable_and_one_capability ... ok
+test lima::tests::deep_profiles_fail_with_an_actionable_error ... ok
+test pidfile::tests::legacy_bare_pid_files_load_pid_only ... ok
+test provision::tests::claude_installer_is_checked_before_it_runs ... ok
+test provision::tests::browser_surface_is_real_and_self_consistent ... ok
+test provision::tests::egress_paths_resolve_the_real_home_not_a_literal ... ok
+test provision::tests::every_download_fails_fast_on_a_dead_host ... ok
+test provision::tests::lockdown_leg_is_last_and_unskippable ... ok
+test provision::tests::gatewire_arms_only_on_the_vsock_path ... ok
+test provision::tests::qemu_inner_arch_variable_survives ... ok
+test provision::tests::node_download_precedes_apt ... ok
+test provision::tests::single_quotes_stay_paired_for_the_sh_c_wrapper ... ok
+test provision::tests::replay_restarts_the_egress_core_after_the_networkd_restart ... ok
+test provision::tests::lockdown_survives_reboots_and_scopes_its_allows ... ok
+test provision::tests::sshwire_stays_off_the_lima_guest_agents_port ... ok
+test provision::tests::the_budget_leaves_room_inside_the_wait_of_the_provisioner ... ok
+test provision::tests::the_apt_refresh_cannot_sit_on_the_budget ... FAILED
+test provision::tests::toolchain_leg_cut_by_its_budget_is_not_stamped_done ... ok
+test pidfile::tests::forged_start_token_never_kills_a_victim ... ok
+test private::tests::check_rejects_group_readable ... ok
+test private::tests::private_dir_and_file_roundtrip ... ok
+test running::tests::start_token_differs_per_launch ... ok
+test pidfile::tests::roundtrip_alive_then_stop_kills_the_owner ... ok
+test runtime::tests::boot_intent_resolution_combines_config_and_explicit_overrides ... ok
+test runtime::tests::current_backend_matches_supported_platforms ... ok
+test runtime::tests::no_runtime_network_is_a_first_class_network_owner ... ok
+test running::tests::changed_fingerprint_with_live_pid_blocks ... ok
+test runtime::tests::provision_seal_decision_covers_proof_and_recovery_contract ... ok
+test runtime::tests::runtime_network_mode_is_a_boot_contract ... ok
+test secret::tests::plaintext_passes_through_untouched ... ok
+test secret::tests::reference_shape ... ok
+test toolchain::tests::every_part_the_product_needs_is_audited ... ok
+test running::tests::dead_pid_is_ignored ... ok
+test guestprofile::tests::load_or_create_is_stable_and_private ... ok
+test toolchain::tests::the_trusted_path_holds_only_the_administrators_directories ... ok
+test toolchain::tests::the_output_is_read_into_what_is_missing ... ok
+test running::tests::own_record_never_blocks ... ok
+
+==> /dev/null <==
+test secret::tests::missing_entry_is_an_explicit_error ... ok
+test vm::tests::current_exe_path_strips_linux_deleted_suffix ... ok
+test vm::tests::env_strips_proxies_and_credentials ... ok
+test runtime::tests::boot_contract_round_trips_and_rejects_unknown_versions ... ok
+test provision::tests::a_replay_adds_its_line_and_keeps_the_first_boot_s_log ... ok
+test provision::tests::armed_stamp_is_root_written_from_live_rules ... ok
+
+==> /dev/null <==
+
+==> /dev/null <==
+test vm::tests::environment_dir_falls_back_to_downloads ... ok
+test vm::tests::live_boot_contract_transport_wins_over_process_env ... ok
+test vm::tests::limactl_carries_lima_home_despite_stripping ... ok
+test vm::tests::nat_allow_hosts_are_pinned_to_the_backend_tables ... ok
+test vm::tests::lima_home_is_a_short_link ... ok
+test vm::tests::ssh_options_include_blackhole_keepalives ... ok
+test vm::tests::lima_home_prunes_dangling_sibling_links ... ok
+test vm::tests::only_a_definite_stopped_answer_counts ... ok
+test vm::tests::the_answer_is_read_past_log_lines_and_other_instances ... ok
+test vm::tests::vsock_proxy_command_shell_quotes_the_executable ... ok
+test vmname::tests::base_name_trims ... ok
+test vmname::tests::fit_never_empties_the_base ... ok
+test vm::tests::stop_asks_the_backend_before_it_tells_limactl_to_stop ... ok
+test vmname::tests::home_limit_fits_socket_budget ... ok
+test vmname::tests::name_hashes_and_squashes ... ok
+test toolchain::tests::the_audit_runs_and_names_what_is_absent ... ok
+test provision::tests::the_install_log_line_says_whether_the_install_happened ... ok
+test vm::guest_script_tests::bounded_call_returns_the_stdout_of_a_script_that_finishes ... ok
+test pidfile::tests::zombie_children_read_as_dead_and_get_reaped ... ok
+test provision::tests::the_stamp_follows_the_disk_whatever_became_of_the_leg ... ok
+test tunnel::tests::reap_kills_orphans_but_not_the_owned_tunnel ... ok
+test gateprobe::tests::fw_probe_fragment_real_shell_truth_table ... ok
+test bundle::tests::refuses_to_clobber_and_rejects_foreign_files ... ok
+test bundle::tests::migrate_carries_the_saved_persona_tree ... ok
+test vm::guest_script_tests::bounded_call_gives_up_on_a_script_that_never_finishes ... ok
+test bundle::tests::roundtrip_seals_and_lands_the_persona ... ok
+test provision::tests::bootstrap_executes_the_lockdown_leg_for_real ... ok
+
+failures:
+
+---- provision::tests::an_rc_line_never_reads_the_status_of_a_cleanup_arm stdout ----
+
+thread 'provision::tests::an_rc_line_never_reads_the_status_of_a_cleanup_arm' (4507810) panicked at crates/creance-vm/src/provision.rs:1178:13:
+an rc line after a list reads its last arm:   timeout 90 apt-get update -qq >> /var/log/creance-toolchain.log 2>&1 || true
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- lima::tests::yaml_carries_image_size_and_mount stdout ----
+
+thread 'lima::tests::yaml_carries_image_size_and_mount' (4507772) panicked at crates/creance-vm/src/lima.rs:230:9:
+installs are best-effort, containment is mandatory
+
+---- provision::tests::the_apt_refresh_cannot_sit_on_the_budget stdout ----
+
+thread 'provision::tests::the_apt_refresh_cannot_sit_on_the_budget' (4507840) panicked at crates/creance-vm/src/provision.rs:1204:9:
+#!/bin/sh
+set -e
+export CREANCE_SESSION_TOKEN=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+hostnamectl set-hostname nitro-012a 2>/dev/null || true
+# F-045: the guest-visible fingerprint fields get a real supply path —
+# the confined agent can perceive the promise (Go injected CAGE_* at
+# guest start; without this, browser_language was a vacuous promise that
+# still forced re-setups). The names carry no product brand: guest
+# processes see these, and a constant brand prefix is a fleet marker.
+cat > /etc/profile.d/session-env.sh <<'SESSENV'
+export SESSION_TZ=Asia/Shanghai
+export SESSION_LOCALE=en_US.UTF-8
+export SESSION_LANGUAGE=en-US
+SESSENV
+# Existing-guest convergence (M-A6): Lima used to inject the host
+# system proxy into /etc/environment (rewritten to the dead usernet
+# gateway — a route credential that must never be guest-side). The
+# lima.yaml env blanks only protect NEWLY created instances; this leg
+# runs on every provision replay and strips every injected spelling, so
+# pre-fix guests converge on their next boot instead of needing a
+# rebuild.
+sed -i -E '/^(http|https|ftp|all|no)_proxy=/Id' /etc/environment 2>/dev/null || true
+# The on-demand OAuth/verify channel (0.7.x): an ephemeral X display,
+# the guest browser and noVNC on loopback — started by `creance oauth`,
+# killed when it ends. Bound to 127.0.0.1; the host reaches it over the
+# ssh forward, never over the net.
+cat > /usr/local/bin/creance-oauth <<'OAUTHCHAN'
+#!/bin/sh
+TL="${HOME:-/tmp}/creance-oauth.log"
+. /etc/profile.d/session-env.sh 2>/dev/null || true
+case "${1:-start}" in
+  start)
+    if pgrep -f 'Xvnc :99' >/dev/null 2>&1; then
+      echo 'oauth channel already up'
+      exit 0
+    fi
+    # setsid: the invoking ssh session ends right after start; background
+    # children must outlive its hangup to keep the channel alive.
+    setsid Xvnc :99 -geometry 1920x1080 -depth 24 -rfbport 5900 -localhost -SecurityTypes None >>"$TL" 2>&1 &
+    sleep 1
+    setsid env DISPLAY=:99 openbox-session >>"$TL" 2>&1 &
+    # Timezone-follow: a gate-open observation may have parked the exit
+    # canonical zone in ~/.creance-tz — it wins over the provision-time
+    # SESSION_TZ.
+    CREANCE_TZ="$(cat "${HOME:-/tmp}/.creance-tz" 2>/dev/null || echo "$SESSION_TZ")"
+    setsid env TZ="$CREANCE_TZ" DISPLAY=:99 LANG="$SESSION_LOCALE" \
+      /usr/local/bin/creance-browser --lang="$SESSION_LANGUAGE" \
+      --start-maximized about:blank >>"$TL" 2>&1 &
+    # STRICT-REVIEW §5.3 第二层：guest 不再有 websockify/Python 串流面——
+    # Xvnc:5900 由宿主 Rust 桥经 ssh -W 直抵，noVNC 资产宿主内嵌。
+    echo 'oauth channel up (Xvnc :99 rfb 5900, host-bridged)'
+    ;;
+  stop)
+    pkill -f 'creance-chrome' 2>/dev/null
+    pkill -f 'openbox' 2>/dev/null
+    pkill -f 'Xvnc :99' 2>/dev/null
+    echo 'oauth channel down'
+    ;;
+  status)
+    pgrep -f 'Xvnc :99' >/dev/null 2>&1 && echo up || echo down
+    ;;
+esac
+OAUTHCHAN
+# Guest 认证桥调用端（0.7 插件协议）：token/端口不落 provision——
+# daemon 每次启动轮换，`up` 后经 ssh 写 ~/.creance-gate。这里只装
+# 调用端：读凭据 → POST /control action=plugin。可执行位在内层
+# toolchain 块里置（顶层禁 chmod/install）。
+cat > /usr/local/bin/creance-call <<'PLGCALL'
+#!/bin/sh
+G="${HOME:-/tmp}/.creance-gate"
+[ -f "$G" ] || { echo 'gate bridge material missing' >&2; exit 1; }
+PORT="$(sed -n '1p' "$G")"
+TOK="$(sed -n '2p' "$G")"
+NAME="${1:-}"
+[ -n "$NAME" ] || { echo 'usage: creance-call <plugin> [args…]' >&2; exit 2; }
+shift
+ARGS="["
+for a in "$@"; do
+  esc=$(printf '%s' "$a" | sed 's/\\/\\\\/g; s/"/\\"/g')
+  ARGS="${ARGS}\"${esc}\","
+done
+ARGS="${ARGS%,}]"
+BODY="{\"action\":\"plugin\",\"plugin\":\"${NAME}\",\"args\":${ARGS}}"
+# --noproxy '*': any *_proxy env (e.g. a leftover /etc/environment
+# injection on pre-fix guests) must never reroute this loopback POST.
+exec curl --noproxy '*' -fsS -X POST -H "Authorization: Bearer ${TOK}" -H "Host: gate" \
+  -H 'Content-Type: application/json' --data "$BODY" \
+  "http://127.0.0.1:${PORT}/control"
+PLGCALL
+export DEBIAN_FRONTEND=noninteractive
+locale-gen en_US.UTF-8 >/dev/null 2>&1 || true
+update-locale LANG=en_US.UTF-8 >/dev/null 2>&1 || true
+# 0.3a LOCKDOWN PERSISTENCE — the durable layer lands BEFORE the
+# network-dependent toolchain leg. iptables state lives in kernel RAM
+# (F-059), and a script killed mid-provision leaves nothing behind to
+# replay: runcmd is per-instance on cloud-init, so an interrupted first
+# boot used to mean the lockdown section below never ran AND never
+# re-ran — the guest stayed wide open behind a "done" status while
+# every later `up` refused it. With the ruleset, the no-IPv6 drop-in and
+# the boot-replay unit already on disk+enabled at this point, any later
+# boot restores DROP before the network is up: an interrupted provision
+# degrades to a contained guest, never an open one. The RUNTIME
+# application still comes last, after the toolchain leg — provisioning
+# needs the open NAT (F-054 bounds that window).
+sysctl -w net.ipv6.conf.all.disable_ipv6=1 >/dev/null
+printf 'net.ipv6.conf.all.disable_ipv6=1\n' > /etc/sysctl.d/99-creance-noipv6.conf
+mkdir -p /etc/iptables
+# F-060/F-073: the DHCP and ICMP allowances exist for the virtual NAT
+# gateway (lease renewal, path-MTU signals), scoped to the /32 hosts
+# this backend itself owns plus DHCP broadcast — a subnet-wide allow
+# is a live exfil channel on any backend whose NAT does not own that
+# range. This file is the single source of truth: the boot unit restores it verbatim and the
+# runtime apply below replays the same file (no second copy to drift).
+cat > /etc/iptables/rules.v4 <<'EGRESSRULES'
+*filter
+:INPUT ACCEPT [0:0]
+:FORWARD ACCEPT [0:0]
+:OUTPUT DROP [0:0]
+-A OUTPUT -o lo -j ACCEPT
+-A OUTPUT -o creance0 -j ACCEPT
+-A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+-A OUTPUT -p udp --dport 67 -d 255.255.255.255 -j ACCEPT
+-A OUTPUT -p udp --dport 67 -d 10.0.2.2/32 -j ACCEPT
+-A OUTPUT -p icmp -d 10.0.2.2/32 -j ACCEPT
+-A OUTPUT -p udp --dport 67 -d 10.0.2.3/32 -j ACCEPT
+-A OUTPUT -p icmp -d 10.0.2.3/32 -j ACCEPT
+COMMIT
+EGRESSRULES
+# The boot replay: restore the ruleset before the network is up, so no
+# boot window exists with an open egress. Neutral name — the unit list
+# is guest-visible.
+cat > /etc/systemd/system/egress-lock.service <<'LOCKUNIT'
+[Unit]
+Description=Network egress policy
+DefaultDependencies=no
+After=systemd-modules-load.service
+Before=network-pre.target
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/iptables-restore /etc/iptables/rules.v4
+# F-082: the up-gate runs unprivileged and cannot read netfilter — the
+# unit stamps the LIVE OUTPUT section into a root-owned file under /run
+# (tmpfs; the guest user cannot write /run, so it cannot be forged).
+ExecStartPost=/bin/sh -c '/usr/sbin/iptables-save -t filter | /usr/bin/grep -E "^:OUTPUT|^-A OUTPUT" > /run/egress-armed'
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+LOCKUNIT
+systemctl daemon-reload
+systemctl enable egress-lock.service >/dev/null
+# Own-wire forwarder (A+B): a USER unit bridging loopback:PORT to the
+# host's AF_VSOCK listener — the ssh -R wire's replacement. It waits on
+# ~/.creance-wire (PORT=…) which the gate daemon pushes per open; linger
+# keeps the user manager alive across boots so the unit re-arms on its
+# own. socat arrives with the toolchain extras below.
+mkdir -p /etc/systemd/user /var/lib/systemd/linger
+touch "/var/lib/systemd/linger/dev0123abcd"
+cat > /etc/systemd/user/creance-wire.service <<'WIREUNIT'
+[Unit]
+Description=creance own-wire forwarder
+ConditionPathExists=%h/.creance-wire
+# 与 gatewire 同一纪律（0.9.4）：fallback 路 ssh -R 已占用 guest 端
+# 口，wire 材料文件两种传输都会推送——仅靠 .creance-wire 判定会在
+# fallback 路上武装 socat 抢端口（F-A1）。vsock 标记只在桥真正在
+# vsock 上时才落地。
+ConditionPathExists=%h/.creance-vsock
+
+[Service]
+ExecStart=/bin/sh -c '. "$HOME/.creance-wire" && exec socat TCP-LISTEN:$PORT,bind=127.0.0.1,reuseaddr,fork VSOCK-CONNECT:2:$PORT'
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target
+WIREUNIT
+systemctl --global enable creance-wire.service
+# Control-plane forwarder: the plugin bridge rides the same vsock instead
+# of a permanent ssh -R (host-channel hygiene — no persistent forwarding
+# process left in the host's ps). ~/.creance-gate's first line is the
+# tcp_port lives there; the gate-sync push restarts this unit per rewrite.
+# M-A4: the unit must arm ONLY on the vsock path. ~/.creance-gate is pushed
+# on every backend (ssh -R fallback included — creance-call needs port +
+# token there too), and ConditionPathExists re-arms at every boot where
+# linger is enabled, so gating on it alone makes this unit fire on macOS
+# and on vsock-less Linux hosts: socat then races the gatebridge ssh -R
+# for the same loopback port — the F-A1 fight the sync-side `if cbridged`
+# guard cannot reach, because systemd triggers the unit on its own.
+# ~/.creance-vsock is the daemon-pushed marker landing only where the
+# control plane is actually on vsock — the `cbridged` predicate,
+# guest-side. The fallback push removes a stale marker on the same write.
+cat > /etc/systemd/user/creance-gatewire.service <<'GATEWIREUNIT'
+[Unit]
+Description=creance control forwarder
+ConditionPathExists=%h/.creance-gate
+ConditionPathExists=%h/.creance-vsock
+
+[Service]
+ExecStart=/bin/sh -c 'read GP < "$HOME/.creance-gate" && exec socat TCP-LISTEN:$GP,bind=127.0.0.1,reuseaddr,fork VSOCK-CONNECT:2:$GP'
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target
+GATEWIREUNIT
+systemctl --global enable creance-gatewire.service
+# Experimental ssh-over-vsock control forwarder (R4): host ssh may later use
+# a ProxyCommand to reach guest sshd without any IP NIC. This must be a SYSTEM
+# unit: in the no-NIC shape there is no first IP ssh login that could start a
+# user manager, so a user unit would deadlock its own control plane. Inert
+# until a host connects; sshd authentication is unchanged. ssh -R/IP remains
+# the default until end-to-end vsock health evidence exists.
+cat > /etc/systemd/system/creance-sshwire.service <<'SSHWIREUNIT'
+[Unit]
+Description=creance ssh control forwarder
+ConditionPathExists=/dev/vsock
+# The Lima guest agent listens on the same vsock port, and on a Lima guest
+# this forwarder has no job: the control channel is `limactl shell`. Lima
+# guests always carry the agent binary.
+ConditionPathExists=!/usr/local/bin/lima-guestagent
+
+[Service]
+ExecStart=/usr/bin/socat VSOCK-LISTEN:2222,reuseaddr,fork TCP:127.0.0.1:22
+Restart=always
+RestartSec=3
+# /dev/vsock is world-rw on Ubuntu guests and the forwarder only needs to
+# connect sshd on loopback; root would be needless privilege inside the guest.
+User=dev0123abcd
+Group=dev0123abcd
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
+SSHWIREUNIT
+systemctl enable creance-sshwire.service >/dev/null
+# Lima/vz has a /dev/vsock too, so the condition above used to pass there and
+# the forwarder raced the guest agent for port 2222. The forwarder won: the
+# agent failed for good, `limactl start` came back degraded and `creance up`
+# returned 1 over a running VM. The agent won: the forwarder crash-looped
+# every three seconds. A disk whose unit still carries the old condition may
+# have started the forwarder over the agent earlier in THIS boot: give the
+# port back, and only on a Lima guest, where the forwarder has no job.
+if [ -x /usr/local/bin/lima-guestagent ]; then
+  systemctl disable creance-sshwire.service >/dev/null 2>&1 || true
+  systemctl stop creance-sshwire.service >/dev/null 2>&1 || true
+  # socat leaves on SIGTERM with status 143; without this the stopped unit
+  # sits in the failed-units list for the rest of the boot and reads as a fault.
+  systemctl reset-failed creance-sshwire.service >/dev/null 2>&1 || true
+  systemctl reset-failed lima-guestagent.service >/dev/null 2>&1 || true
+  systemctl start lima-guestagent.service >/dev/null 2>&1 || true
+fi
+# Ubuntu needrestart otherwise restarts libc-linked services after unattended
+# upgrades. Restarting this forwarder kills the whole cgroup — including the
+# forked socat carrying the control session — so defer it until the next
+# planned guest reboot. Same failure shape as the Canonical sshd-vsock E2E.
+mkdir -p /etc/needrestart/conf.d
+cat > /etc/needrestart/conf.d/creance-sshwire.conf <<'NEEDRESTART'
+$nrconf{override_rc}{qr(^creance-sshwire)} = 0;
+NEEDRESTART
+# Toolchain installs are best-effort (F-031) AND time-bounded (F-054):
+# `|| true` guards against failure, but a network BLACKHOLE neither
+# fails nor succeeds — the provisioner's own timeout then killed the
+# script mid-flight and the containment contract below never ran,
+# shipping a VM with raw egress and passwordless sudo behind a green
+# `up`. Every network step carries its own deadline, and the whole
+# toolchain leg is wrapped in one hard budget so the contract section
+# is always reached.
+# The budget also has to leave room inside the wait of the provisioner:
+# limactl gives a start ten minutes, and a leg allowed to run as long
+# leaves nothing for the boot and the lockdown — tried on a real machine
+# with 600s, `limactl start` gave up while the guest was still installing
+# and `up` failed over a guest that went on provisioning. A host that
+# never answers is made cheap instead of the leg long: each download
+# below also carries a connect timeout, so it costs half a minute rather
+# than the two the kernel takes to give up on it.
+TOOLCHAIN_BUDGET=300
+APT_OPTS="-o Acquire::http::Timeout=20 -o Acquire::Retries=1"
+# The toolchain leg is best-effort, but never invisible: every step's
+# outcome lands in /var/log/creance-toolchain.log so a missing binary is
+# diagnosable after the lockdown makes the guest unreachable.
+TLLOG=/var/log/creance-toolchain.log
+# Replay guard (Mac M-A3 + 0.7.24 review): Lima re-runs this WHOLE
+# script on every `limactl start`, and post-lockdown every network step
+# below can only stall its own deadline against the dead wire — burning
+# the full budget (minutes added to every boot) while the tail installs
+# never land. The stamp is PERSISTENT (/var/lib, not tmpfs): borrowing
+# the volatile firewall boot stamp depended on the lockdown unit
+# starting before the provision replay at every boot — an ordering
+# nothing declares. The
+# semantics here are exact instead: downloads can only ever succeed on
+# the pre-lockdown first boot, so once this leg has run to completion
+# one single time, every later replay is hopeless BY DESIGN and skipped.
+# An interrupted first boot (power loss mid-leg) writes no stamp and
+# legitimately retries — the wire is still open until the lockdown leg
+# below replays. cloud-init runs once either way.
+# A leg CUT by its budget is a third case: the lockdown still follows, so a
+# retry could never download either — it is skipped like a complete one,
+# but under its own stamp, which lists what is missing.
+if [ -f /var/lib/creance-toolchain-done ] || [ -f /var/lib/creance-toolchain-incomplete ]; then
+  echo "toolchain skipped: the first-boot leg already ran (provision replay) $(date -u +%FT%TZ)" >> "$TLLOG" 2>/dev/null || true
+else
+  # The log belongs to the only run that can install anything: a replay
+  # appends its one line above and never erases that account.
+  : >"$TLLOG" 2>/dev/null || true
+  leg=ok
+timeout "$TOOLCHAIN_BUDGET" sh -c '
+  echo "toolchain start $(date -u +%FT%TZ)" >> /var/log/creance-toolchain.log
+  ARCH=$(case "$(uname -m)" in aarch64) echo arm64;; *) echo x64;; esac)
+  echo "arch=$ARCH" >> /var/log/creance-toolchain.log
+  # node comes FIRST and with zero extra dependencies — curl and tar -z
+  # ship in the base cloud image — so a fast nodejs.org wins even when the
+  # apt mirror crawls (a crawling mirror used to eat the whole budget
+  # before the pinned download ever ran). nodejs.org/dist ships whole
+  # tarballs; bin/node is lifted out of the official one.
+  # F-034: land on a temp name and mv into place — a partial corpse in
+  # /usr/local/bin would shadow the apt fallback node.
+  # curl ships in the base cloud image and its TLS stack survives
+  # networks that fingerprint-filter python (live lesson: urllib died
+  # with UNEXPECTED_EOF where curl sailed through).
+  curl -fsSL --connect-timeout 30 -m 240 -o /tmp/creance-node.tar.gz https://nodejs.org/dist/v22.14.0/node-v22.14.0-linux-$ARCH.tar.gz >> /var/log/creance-toolchain.log 2>&1
+  echo "node download rc=$?" >> /var/log/creance-toolchain.log
+  # Supply chain: the pinned tarball must match the recorded sha256
+  # (nodejs.org/dist/v22.14.0/SHASUMS256.txt). A substituted tarball is
+  # refused, not unpacked — the apt fallback below stays the way out.
+  case "$ARCH" in
+    x64)   CREANCE_NODE_SHA256=9d942932535988091034dc94cc5f42b6dc8784d6366df3a36c4c9ccb3996f0c2 ;;
+    arm64) CREANCE_NODE_SHA256=8cf30ff7250f9463b53c18f89c6c606dfda70378215b2c905d0a9a8b08bd45e0 ;;
+    *)     CREANCE_NODE_SHA256= ;;
+  esac
+  if [ -n "$CREANCE_NODE_SHA256" ]; then
+    echo "$CREANCE_NODE_SHA256  /tmp/creance-node.tar.gz" | sha256sum -c - >> /var/log/creance-toolchain.log 2>&1 || rm -f /tmp/creance-node.tar.gz
+  fi
+  # F-148: `$?` after `A && B || rm -f …` is the status of the rm — 0, every
+  # time. The outcome is named before the cleanup arm gets its turn.
+  node_install=ok
+  [ -f /tmp/creance-node.tar.gz ] && tar -xzf /tmp/creance-node.tar.gz -C /tmp >> /var/log/creance-toolchain.log 2>&1 \
+    && mv /tmp/node-v22.14.0-linux-$ARCH/bin/node /usr/local/bin/node.new 2>> /var/log/creance-toolchain.log \
+    && mv /usr/local/bin/node.new /usr/local/bin/node 2>> /var/log/creance-toolchain.log \
+    || { node_install=failed; rm -f /usr/local/bin/node.new /tmp/creance-node.tar.gz; }
+  echo "node install $node_install path=$(command -v /usr/local/bin/node 2>/dev/null || echo none)" >> /var/log/creance-toolchain.log
+  # creance-egress（0.9.4）：guest 侧 mihomo——TUN 透明出口。与宿主核心
+  # 同版本同钉板纪律；篡改的压缩包拒绝解压，install 失败不致命
+  # （best-effort 腿）但会在日志里留 missing。
+  case "$ARCH" in
+    x64)   CREANCE_MH_SHA256=223fab877e5795ce780ba39902e5f0b1113c1256ae244a7160f1165e017e9ccc; CREANCE_MH_ARCH=amd64 ;;
+    arm64) CREANCE_MH_SHA256=daaf78a6240a282cdfd75bcbf98fe321f6bd52765cc29e79f344191198f0b50f; CREANCE_MH_ARCH=arm64 ;;
+    *)     CREANCE_MH_SHA256=; CREANCE_MH_ARCH= ;;
+  esac
+  if [ -n "$CREANCE_MH_SHA256" ]; then
+    curl -fsSL --connect-timeout 30 -m 180 -o /tmp/creance-mihomo.gz "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.34/mihomo-linux-$CREANCE_MH_ARCH-v1.19.34.gz" >> /var/log/creance-toolchain.log 2>&1
+    echo "mihomo download rc=$?" >> /var/log/creance-toolchain.log
+    echo "$CREANCE_MH_SHA256  /tmp/creance-mihomo.gz" | sha256sum -c - >> /var/log/creance-toolchain.log 2>&1 || rm -f /tmp/creance-mihomo.gz
+    mihomo_install=ok
+    [ -f /tmp/creance-mihomo.gz ] && gunzip -c /tmp/creance-mihomo.gz > /usr/local/bin/creance-egress.new 2>> /var/log/creance-toolchain.log \
+      && chmod +x /usr/local/bin/creance-egress.new \
+      && mv /usr/local/bin/creance-egress.new /usr/local/bin/creance-egress 2>> /var/log/creance-toolchain.log \
+      || { mihomo_install=failed; rm -f /usr/local/bin/creance-egress.new /tmp/creance-mihomo.gz; }
+    echo "mihomo install $mihomo_install bin=$(command -v creance-egress || echo missing)" >> /var/log/creance-toolchain.log
+  fi
+  chmod +x /usr/local/bin/node /usr/local/bin/creance-call /usr/local/bin/creance-oauth /usr/local/bin/creance-browser 2>/dev/null || true
+  # The pinned download dies fast on MITM-intercepting networks; the
+  # apt fallback must therefore run EARLY — the base extras (git, xz —
+  # curl and ca-certificates already ship in the image) sink to the end
+  # so they can never eat the budget the node fallback needs.
+  # The refresh is read-only, so it is the one apt step that is simply cut
+  # when it stalls: seen on a real machine with the resolver not answering,
+  # it sat on the whole budget and nothing after it ran.
+  timeout 90 apt-get update -qq >> /var/log/creance-toolchain.log 2>&1 || true
+  echo "apt update rc=$?" >> /var/log/creance-toolchain.log
+  # socat is not optional tooling: the own-wire/gatewire forwarders exec
+  # it. It goes EARLY — the extras line at the tail can die to a spent
+  # budget, and a missing socat is a silent wire outage, not a cosmetic
+  # gap (live lesson: the extras line never ran, gatewire crash-looped).
+  apt-get install '"$APT_OPTS"' -y -qq socat xz-utils fonts-liberation >> /var/log/creance-toolchain.log 2>&1 || true
+  node_fallback=skipped
+  [ -x /usr/local/bin/node ] || { node_fallback=ok; apt-get install '"$APT_OPTS"' -y -qq nodejs npm >> /var/log/creance-toolchain.log 2>&1 || node_fallback=failed; }
+  echo "node fallback $node_fallback node=$(command -v node || echo missing)" >> /var/log/creance-toolchain.log
+  # Browser in guest (0.7.0): Chrome for Testing — the official Google
+  # build with versioned URLs, so the supply chain is pinnable like the
+  # node tarball above. A substituted zip is refused, not unpacked. The
+  # runtime deps come from apt (best-effort, like the rest of this leg).
+  case "$ARCH" in
+    x64)   CREANCE_CFT_SHA256=59e3b43f8b3aaa292238fbdcfb36a93127debd53e212510dcdc2cc8812b4b57e; CREANCE_CFT_DIR=linux64 ;;
+    arm64) CREANCE_CFT_SHA256=91669b5de79af808d498037dd974e4b09461776a1b5240b3bb656abd17e5d3ab; CREANCE_CFT_DIR=linux-arm64 ;;
+    *)     CREANCE_CFT_SHA256=; CREANCE_CFT_DIR= ;;
+  esac
+  if [ -n "$CREANCE_CFT_SHA256" ]; then
+    curl -fsSL --connect-timeout 30 -m 240 -o /tmp/creance-chrome.zip "https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.88/$CREANCE_CFT_DIR/chrome-$CREANCE_CFT_DIR.zip" >> /var/log/creance-toolchain.log 2>&1
+    echo "chrome download rc=$?" >> /var/log/creance-toolchain.log
+    echo "$CREANCE_CFT_SHA256  /tmp/creance-chrome.zip" | sha256sum -c - >> /var/log/creance-toolchain.log 2>&1 || rm -f /tmp/creance-chrome.zip
+    chrome_install=ok
+    [ -f /tmp/creance-chrome.zip ] && apt-get install '"$APT_OPTS"' -y -qq unzip >> /var/log/creance-toolchain.log 2>&1 \
+      && unzip -q -o /tmp/creance-chrome.zip -d /tmp >> /var/log/creance-toolchain.log 2>&1 \
+      && mv "/tmp/chrome-$CREANCE_CFT_DIR" /usr/local/lib/creance-chrome 2>> /var/log/creance-toolchain.log \
+      && ln -sf /usr/local/lib/creance-chrome/chrome /usr/local/bin/creance-browser 2>> /var/log/creance-toolchain.log \
+      && chown root:root /usr/local/lib/creance-chrome/chrome_sandbox 2>> /var/log/creance-toolchain.log \
+      && chmod 4755 /usr/local/lib/creance-chrome/chrome_sandbox 2>> /var/log/creance-toolchain.log \
+      || { chrome_install=failed; rm -rf "/tmp/chrome-$CREANCE_CFT_DIR" /tmp/creance-chrome.zip; }
+    apt-get install '"$APT_OPTS"' -y -qq libnss3 libnspr4 libasound2t64 libatk-bridge2.0-0 libatk1.0-0 libcups2 libdrm2 libgbm1 libgtk-3-0 libxcomposite1 libxdamage1 libxkbcommon0 libxrandr2 libxfixes3 libpango-1.0-0 libcairo2 xdg-utils fonts-liberation >> /var/log/creance-toolchain.log 2>&1 || true
+    apt-get install '"$APT_OPTS"' -y -qq tigervnc-standalone-server openbox >> /var/log/creance-toolchain.log 2>&1 || true
+    echo "chrome install $chrome_install browser=$(command -v creance-browser || echo missing) vnc=$(command -v Xvnc || echo missing)" >> /var/log/creance-toolchain.log
+  fi
+  # Last, because the desktop does not wait for it and it is the one
+  # download without a checksum: a leg cut by its budget loses this and
+  # nothing the product itself needs. The installer is fetched before it
+  # runs. What that URL hands out is not always a script — on an
+  # intercepting network it answered with a web page, which was then piped
+  # to bash word for word.
+  curl -fsSL --connect-timeout 30 -m 120 -o /tmp/creance-claude-install.sh https://claude.ai/install.sh >> /var/log/creance-toolchain.log 2>&1
+  echo "claude installer download rc=$?" >> /var/log/creance-toolchain.log
+  if [ -s /tmp/creance-claude-install.sh ] && head -n 1 /tmp/creance-claude-install.sh | grep -q "^#!"; then
+    bash /tmp/creance-claude-install.sh >> /var/log/creance-toolchain.log 2>&1 || echo "claude installer failed rc=$?" >> /var/log/creance-toolchain.log
+  else
+    echo "claude installer refused: the download is not a script" >> /var/log/creance-toolchain.log
+    rm -f /tmp/creance-claude-install.sh
+  fi
+  apt-get install '"$APT_OPTS"' -y -qq git socat xz-utils >> /var/log/creance-toolchain.log 2>&1 || true
+  echo "toolchain end $(date -u +%FT%TZ) node=$(/usr/local/bin/node -v 2>/dev/null || command -v node || echo missing) claude=$(command -v claude || echo missing)" >> /var/log/creance-toolchain.log
+' || leg=cut
+  # The outcome is read off the disk, the same way whether the leg ran to
+  # its end or was cut: a leg that ended with a download failed is no more
+  # complete than a cut one. Cut by its budget it used to be stamped done
+  # all the same, and the half-finished guest was reported as a ready
+  # environment. The leg ran exactly once either way — behind the lockdown
+  # no later boot can download — so both stamps skip later replays; the
+  # second one lists what is missing.
+  if [ "$leg" = ok ]; then
+    TL_OUTCOME="the first-boot leg ended with tools missing"
+  else
+    TL_OUTCOME="the first-boot budget of ${TOOLCHAIN_BUDGET}s ran out"
+  fi
+  TL_MISSING=$(for tool in node creance-egress claude creance-browser Xvnc openbox; do type "$tool" >/dev/null 2>&1 || [ -x "/usr/local/bin/$tool" ] || echo "missing $tool"; done
+    [ "$(ldd /usr/local/lib/creance-chrome/chrome 2>/dev/null | grep -c "not found")" = 0 ] || echo "missing creance-browser runtime libraries")
+  if [ -z "$TL_MISSING" ]; then
+    touch /var/lib/creance-toolchain-done 2>/dev/null || true
+  else
+    {
+      echo "incomplete $(date -u +%FT%TZ): $TL_OUTCOME"
+      echo "$TL_MISSING"
+      echo "dpkg audit lines: $(dpkg --audit 2>/dev/null | wc -l | tr -d " ")"
+    } > /var/lib/creance-toolchain-incomplete 2>/dev/null || true
+  fi
+fi
+# Browser sandbox: Ubuntu 24.04 confines unprivileged user namespaces
+# through AppArmor, and for Chrome for Testing the setuid helper of the leg
+# above is not enough — it dies with "No usable sandbox!". This profile
+# grants the user-namespace capability to that one executable and nothing
+# else: every other program stays under the stock restriction. It is written
+# on every replay, so an existing disk picks it up on its next boot, whether
+# or not the browser leg got far enough.
+mkdir -p /etc/apparmor.d
+cat > /etc/apparmor.d/creance-browser <<'AAPROFILE'
+abi <abi/4.0>,
+include <tunables/global>
+
+profile creance-browser /usr/local/lib/creance-chrome/chrome flags=(unconfined) {
+  userns,
+}
+AAPROFILE
+apparmor_parser -r /etc/apparmor.d/creance-browser >/dev/null 2>&1 || true
+# 0.3b TOPOLOGY LOCKDOWN — runtime apply, LAST and unskippable: the
+# guest's only wire out is the ssh -R tunnel to the host-side core on
+# this machine's own loopback (managed from the host after boot).
+# Everything else, including DNS and IPv6, is dropped. The ruleset comes
+# from the file written above — the same bytes the boot unit replays —
+# so the applied set and the persisted set cannot drift. Lima replays
+# this script on every start and cloud-init runs it once; restore is
+# idempotent either way. (`up` additionally verifies behaviorally; see
+# main.rs.) The unit is started rather than replaying the ruleset by
+# hand so the armed stamp (F-082) is written by the same
+# code path that will run at every later boot — one apply, one stamp.
+# `restart`, not `start`: a RemainAfterExit oneshot already active is a
+# no-op under start, but Lima replays this script and must re-apply
+# + re-stamp.
+# systemd-resolved 的 127.0.0.53 stub 在 loopback，TUN 的 dns-hijack
+# 捕不到它；若上游仍是 slirp 提供的 NAT DNS，查询只会撞防火墙。
+# 受控 VM 里把每条 networkd 链路的 DNS 固定为 1.1.1.1 并忽略 DHCP
+# DNS——systemd-resolved 的上游查询出 loopback 后被 TUN/fake-ip 捕获。
+# 社区同案：mihomo 自己 resolvectl 写入在非 root core 下静默失败。
+for net in /run/systemd/network/*.network; do
+  [ -e "$net" ] || continue
+  base=$(basename "$net")
+  mkdir -p "/etc/systemd/network/$base.d"
+  cat > "/etc/systemd/network/$base.d/creance-dns.conf" <<'DNSDROPIN'
+[Network]
+DNS=1.1.1.1
+DNSSEC=no
+
+[DHCPv4]
+UseDNS=no
+
+[DHCPv6]
+UseDNS=no
+
+[IPv6AcceptRA]
+UseDNS=no
+DNSDROPIN
+done
+# The per-link drop-ins above cannot exist in a no-NIC runtime boot: there
+# is no networkd link to attach them to. A global route-only domain keeps
+# systemd-resolved pointed at a real upstream address shape even with zero
+# physical interfaces; the query itself is still captured by the TUN core
+# fake-ip/dns-hijack path, or dropped fail-closed while the gate is closed.
+mkdir -p /etc/systemd/resolved.conf.d
+cat > /etc/systemd/resolved.conf.d/creance-dns.conf <<'RESOLVEDDROPIN'
+[Resolve]
+DNS=1.1.1.1
+Domains=~.
+RESOLVEDDROPIN
+systemctl restart systemd-networkd
+systemctl restart systemd-resolved
+
+# creance-egress TUN 透明代理（0.9.4）：guest 内 mihomo 让所有工具
+# 零感知正确出网——fake-ip 意味着 DNS 在 guest 从不真实解析，DNS 丢
+# 弃锁不再误杀兼容性，反泄漏牙齿反而更强。上游 = wire 的 socks5
+# （127.0.0.1 字面量，无 DNS 自举问题）；wire 端口/凭证由 daemon 推送
+# 的 ~/.creance-wire 提供——与 creance-wire forwarder 同一份材料。
+mkdir -p /etc/creance-egress
+cat > /etc/creance-egress/config.template.yaml <<'EGRESSTPL'
+log-level: warning
+mode: rule
+# QEMU/cloud 镜像常将 ipv6.conf.all.disable_ipv6=1；mihomo 默认
+# ipv6:true 会尝试配置 v6 地址并以 EPERM 失败（社区同案）。本链
+# 只需要 v4 透明出口，显式关闭。
+ipv6: false
+dns:
+  enable: true
+  listen: 0.0.0.0:1053
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.18.0.1/16
+  nameserver:
+    - 1.1.1.1
+    - 8.8.8.8
+tun:
+  enable: true
+  stack: system
+  device: creance0
+  auto-route: true
+  auto-detect-interface: false
+  dns-hijack:
+    - any:53
+    - tcp://any:53
+  route-exclude-address:
+    - 10.0.2.2/32
+    - 10.0.2.3/32
+    - 127.0.0.0/8
+proxies:
+  - name: egress
+    type: socks5
+    server: 127.0.0.1
+    port: __WIREPORT__
+    username: session
+    password: __WIREAUTH__
+    udp: false
+rules:
+  - MATCH,egress
+EGRESSTPL
+cat > /usr/local/bin/creance-egress-run <<'EGRESSRUN'
+#!/bin/sh
+# 从 daemon 推送的 wire 材料渲染运行配置并 exec 出口核心。材料缺失
+# = 闸从未开 = 按设计无出口；非零退出交给 Restart=always  retry。
+# $HOME 而非 /home/<user> 字面量：Lima 的真实家目录带 .guest 后缀
+# （passwd 权威），字面拼法在 Lima 上指向不存在的路径（M-094 实机
+# 抓到：path 单元盯死径、egress 永远 inactive）。systemd 按 passwd
+# 为 User= 服务正确设置 HOME。
+WIREFILE="$HOME/.creance-wire"
+[ -f "$WIREFILE" ] || exit 1
+. "$WIREFILE"
+[ -n "$PORT" ] && [ -n "$AUTH" ] || exit 1
+RUNDIR="$HOME/.creance-egress"
+mkdir -p "$RUNDIR" || exit 1
+umask 077
+sed -e "s/__WIREPORT__/$PORT/" -e "s/__WIREAUTH__/$AUTH/" /etc/creance-egress/config.template.yaml > "$RUNDIR/config.yaml"
+exec /usr/local/bin/creance-egress -d "$RUNDIR" -f "$RUNDIR/config.yaml"
+EGRESSRUN
+cat > /etc/systemd/system/creance-egress.service <<'EGRESSUNIT'
+[Unit]
+Description=creance transparent egress core
+After=network-online.target
+
+[Service]
+# 顶层禁 chmod（钉纪律）——sh 调起不吃执行位，与既有 discipline 同路。
+ExecStart=/bin/sh /usr/local/bin/creance-egress-run
+Restart=always
+RestartSec=5
+# 以宿主会话用户运行：wire 材料是该用户的 0600 私有文件，root
+# 若无 CAP_DAC_OVERRIDE 反而读不到。只授予 TUN 所需的 NET_ADMIN；
+# 该权能限定在 guest netns 内，不扩大到宿主机。
+User=dev0123abcd
+Group=dev0123abcd
+AmbientCapabilities=CAP_NET_ADMIN
+CapabilityBoundingSet=CAP_NET_ADMIN
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
+EGRESSUNIT
+cat > /etc/systemd/system/creance-egress.path <<'EGRESSPATH'
+[Unit]
+Description=wire material watcher for the egress core
+
+[Path]
+# wire 材料每次开闸被 daemon 重写——内容变化即重启核心，端口/凭证
+# 跟随最新材料，无需宿主反向执行特权命令。
+PathExists=/home/dev0123abcd/.creance-wire
+PathChanged=/home/dev0123abcd/.creance-wire
+Unit=creance-egress.service
+
+[Install]
+WantedBy=multi-user.target
+EGRESSPATH
+# M-094: the watcher unit needs the LITERAL home path, and Lima's real
+# home carries a .guest suffix (/home/<user>.guest — passwd is the
+# authority; a .linux symlink also exists but the bare spelling does
+# not). Resolve once here and rewrite the unit BEFORE daemon-reload so
+# the first activation already watches the right path. QEMU's standard
+# /home/<user> is a no-op replacement. -i.bak is the one in-place form
+# BOTH GNU and BSD sed parse identically (bare -i means backup-suffix
+# to BSD); production guests are GNU, the host-executed stub is not.
+GUEST_HOME=$(getent passwd dev0123abcd | cut -d: -f6)
+EGRESSPATH_UNIT=/etc/systemd/system/creance-egress.path
+[ -n "$GUEST_HOME" ] && sed -i.bak "s|/home/dev0123abcd|$GUEST_HOME|g" "$EGRESSPATH_UNIT" && rm -f "$EGRESSPATH_UNIT.bak" || true
+systemctl daemon-reload
+systemctl enable --now creance-egress.path >/dev/null
+
+systemctl restart egress-lock.service
+# F-144: on a restart the egress core is already running when this replay
+# begins — creance-egress.path fires at boot because ~/.creance-wire
+# survives the session — and the networkd restart above has just wiped the
+# TUN rules it built, with nothing left to rebuild them. Restart it once
+# more here so its rules land after the replay. On a first boot there is no
+# material and no running core: try-restart does nothing.
+systemctl try-restart creance-egress.service >/dev/null 2>&1 || true
+
+# 020 PRIVILEGE RETIREMENT — cloud-init unconditionally grants the guest
+# user sudo (NOPASSWD, or a random password parked in ~/password when
+# passwordlessSudo is false). The enforcement plane is only as strong as
+# the weakest privilege path, so the grant dies here: without it the
+# firewall above cannot be lifted from inside the guest.
+SUDOERS=/etc/sudoers.d/90-cloud-init-users
+[ -f "$SUDOERS" ] && sed -i '\#^dev0123abcd #d' "$SUDOERS" || true
+passwd -l dev0123abcd 2>/dev/null || true
+GUEST_HOME=$(getent passwd dev0123abcd | cut -d: -f6)
+[ -n "$GUEST_HOME" ] && rm -f "$GUEST_HOME/password" || true
+
+
+
+failures:
+    lima::tests::yaml_carries_image_size_and_mount
+    provision::tests::an_rc_line_never_reads_the_status_of_a_cleanup_arm
+    provision::tests::the_apt_refresh_cannot_sit_on_the_budget
+
+test result: FAILED. 107 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.20s
+
+   Compiling creance-vm v0.10.0 (/private/tmp/creance-audit-r6/ws/crates/creance-vm)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.48s
+     Running unittests src/lib.rs (/tmp/creance-audit-r6/target/debug/build/creance-vm/ece734b3663d7c3a/out/creance_vm-ece734b3663d7c3a)
+tail: HostKeyAlias=lima-test-inst-4a5217 -N -R 18765:127.0.0.1:18765: No such file or directory
+tail: HostKeyAlias=lima-test-inst-4a5217 -N -R 18765:127.0.0.1:18765: No such file or directory
+tail: HostKeyAlias=lima-test-inst-4a5217: No such file or directory
+error: test failed, to rerun pass `-p creance-vm --lib`

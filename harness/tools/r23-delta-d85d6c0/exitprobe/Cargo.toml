@@ -1,0 +1,9 @@
+[package]
+name = "exitprobe"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+creance-vm = { path = "/Users/shenyiyu/Documents/devin/creance-audit/crates/creance-vm" }
+
+[workspace]

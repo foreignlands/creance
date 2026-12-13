@@ -1,0 +1,98 @@
+MUTATION q2: --noproxy '*' and -q dropped from the route probe (env proxy + curlrc honored again); d85d6c0 makes this RED in bounded time instead of a hang
+FILE: /tmp/creance-audit-r6/ws/crates/creance-gate/src/gate/probe.rs
+EXPECTED RED: ['the_data_plane_request_takes_no_setting_from_the_guest_user', 'the_guest_scripts_run_on_the_administrators_path']
+======================================================================
+
+running 64 tests
+test gate::probe::tests::a_late_answer_of_an_earlier_authorization_displaces_nothing ... ok
+test gate::probe::tests::tick_probes_the_first_tick_of_an_authorization_once_the_host_is_ready ... ok
+test gate::probe::tests::repairs_are_budgeted_per_authorization_and_spaced_out ... ok
+test gate::probe::tests::tick_gives_up_on_a_probe_that_never_lands ... ok
+test gate::probe::tests::a_verdict_belongs_to_the_authorization_that_asked ... ok
+test gate::probe::tests::a_missing_route_is_reported_as_being_repaired_until_the_repairs_run_out ... ok
+test gate::probe::tests::tick_judges_only_answers_of_the_current_authorization ... ok
+test gate::probe::tests::host_facts_keep_their_meaning_whatever_the_guest_says ... ok
+test gate::probe::tests::guest_scripts_stay_inside_the_session_users_privileges ... ok
+test gate::probe::tests::verdict_line_is_parsed_and_anything_else_confirms_nothing ... ok
+test gate::probe::tests::only_a_fresh_route_verdict_of_this_authorization_is_ready ... ok
+test gate::probe::tests::the_guest_scripts_run_on_the_administrators_path ... FAILED
+test gate::tests::evidence_epoch_source_pins ... ok
+test gate::tests::gate_record_proxy_port_defaults_to_the_fixed_port_era ... ok
+test gate::tests::evidence_verdict_convicts_country_drift_only ... ok
+test gate::probe::tests::a_wire_file_cannot_speak_for_the_probe ... ok
+test gate::tests::gate_rejects_missing_auth_and_bad_hosts ... ok
+test gate::tests::disowned_handle_drop_leaves_the_successors_record ... ok
+test gate::tests::daemon_serving_distinguishes_slow_from_dead ... ok
+test gate::tests::a_push_of_a_superseded_daemon_leaves_the_marker_alone ... ok
+test gate::tests::open_lease_soak_five_minutes ... ignored, 5-minute real-time soak; run explicitly
+test gate::tests::gate_lifecycle_over_the_private_socket ... ok
+test gate::tests::convicting_sample_closes_instead_of_renewing ... ok
+test gate::tests::plugin_call_allowlist_and_args ... ok
+test gate::tests::plugin_call_rejects_bad_registry ... ok
+test gate::tests::a_push_waits_its_turn_and_the_marker_follows_the_answer ... ok
+test gate::tests::renewal_source_pins ... ok
+test gate::tests::missing_material_in_the_guest_is_sent_again ... ok
+test gate::tests::no_baseline_never_launches_a_sampler ... ok
+test gate::tests::no_baseline_means_no_samples_no_renewal ... ok
+test gate::tests::a_held_push_does_not_stop_the_watchdog_from_fusing_and_cutting ... ok
+test gate::tests::sampler_left_in_flight_by_a_closed_authorization_does_not_block_the_next_one ... ok
+test gate::tests::stale_records_retire_but_served_ones_stay ... ok
+test gate::tests::hard_cap_closes_the_gate_however_many_samples_renew ... ok
+test gate::tests::status_exposes_wall_open_time_and_lease_remaining ... ok
+test gate::tests::still_owner_flips_when_the_record_is_renamed_over ... ok
+test gate::tests::sync_proxy_revision_accepts_revision_change_only ... ok
+test gate::tests::sync_proxy_revision_rejects_other_changes ... ok
+test gate::tests::spawn_daemon_waits_out_a_pid_without_a_record ... ok
+test gate::tests::the_secret_comparison_reads_every_byte ... ok
+test gate::tests::the_watchdog_thread_makes_no_guest_call_itself ... ok
+test gate::tests::truncate_reason_enforces_the_byte_budget ... ok
+test gate::tests::unchanged_sync_is_blind_to_nothing_anchor_drift_closes ... ok
+test gate::tests::unreadable_record_never_degrades_the_bearer_check ... ok
+test gate::tests::a_silent_guest_is_unknown_and_never_ready ... ok
+test gate::tests::watchdog_fuse_source_pins ... ok
+test gate::tests::stale_failed_sample_is_not_a_failure_of_the_new_authorization ... ok
+test gate::tests::stale_sample_launched_before_close_cannot_convict_the_reopened_gate ... ok
+test gate::tests::wire_verdict_source_pins ... ok
+test gate::tests::passing_sample_renews_open_lease ... ok
+test gate::tests::failed_sample_does_not_renew_lease ... ok
+test gate::tests::missing_guest_route_is_repaired_from_the_guest_users_own_account ... ok
+test gate::tests::a_dead_tunnel_path_is_reported_without_touching_the_guest_core ... ok
+test gate::tests::ready_needs_the_guest_to_say_so ... ok
+test gate::tests::stale_passing_sample_cannot_renew_or_shorten_the_new_requirement ... ok
+test gate::probe::tests::the_data_plane_request_takes_no_setting_from_the_guest_user ... FAILED
+test gate::tests::watchdog_fused_gate_cuts_the_wire ... ok
+test gate::tests::watchdog_does_not_fuse_during_checking ... ok
+test gate::tests::a_confirmation_too_old_to_trust_stops_supporting_ready ... ok
+test gate::tests::the_guest_is_probed_only_while_open_and_only_once_the_host_facts_hold ... ok
+test gate::tests::repair_is_budgeted_per_authorization ... ok
+test gate::tests::watchdog_fuses_open_gate_when_core_unreachable ... ok
+test gate::tests::a_verdict_of_a_closed_authorization_confirms_nothing_for_the_next ... ok
+test gate::tests::open_lease_survives_101_seconds has been running for over 60 seconds
+test gate::tests::open_lease_survives_101_seconds ... ok
+
+failures:
+
+---- gate::probe::tests::the_guest_scripts_run_on_the_administrators_path stdout ----
+
+thread 'gate::probe::tests::the_guest_scripts_run_on_the_administrators_path' (4531871) panicked at crates/creance-gate/src/gate/probe.rs:784:9:
+assertion failed: PROBE_SCRIPT.contains("curl -q --noproxy '*' -s -m 5 -o /dev/null -w '%{http_code}' https://1.1.1.1/cdn-cgi/trace")
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- gate::probe::tests::the_data_plane_request_takes_no_setting_from_the_guest_user stdout ----
+
+thread 'gate::probe::tests::the_data_plane_request_takes_no_setting_from_the_guest_user' (4531870) panicked at crates/creance-gate/src/gate/probe.rs:760:9:
+assertion `left == right` failed: stderr: 
+  left: "000"
+ right: "200"
+
+
+failures:
+    gate::probe::tests::the_data_plane_request_takes_no_setting_from_the_guest_user
+    gate::probe::tests::the_guest_scripts_run_on_the_administrators_path
+
+test result: FAILED. 61 passed; 2 failed; 1 ignored; 0 measured; 0 filtered out; finished in 108.30s
+
+   Compiling creance-gate v0.10.0 (/private/tmp/creance-audit-r6/ws/crates/creance-gate)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.48s
+     Running unittests src/lib.rs (/tmp/creance-audit-r6/target/debug/build/creance-gate/4d5406eb96c8d0e1/out/creance_gate-4d5406eb96c8d0e1)
+error: test failed, to rerun pass `-p creance-gate --lib`

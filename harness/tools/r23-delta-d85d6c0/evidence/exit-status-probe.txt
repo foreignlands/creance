@@ -1,0 +1,3 @@
+PROBE: guest_script_within("unused","unused","sleep 0.3; echo partial; exit 3", 10s) -> Ok("")
+PROBE: push-shaped script whose printf fails (HOME unwritable) exits 0 via trailing "systemctl ... || true"
+=> feed_script/vm.rs ignores ExitStatus (vm.rs:563 Ok(Some(_)) => break false); core.rs:123 treats Ok as "taken"; the trailing || true in the pushed scripts masks in-script failures anyway.

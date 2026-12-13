@@ -3,6 +3,12 @@
 | # | 严重度 | 标题 | 攻击面 | 状态 |
 |---|---|---|---|---|
 <!-- NNN | S? | 一句话 | A? | 待修复/已修复(commit)/误报 -->
+| 155 | S5 | 「到点放弃」的错误呈现无守护：把 guest_exec 的 TimedOut 吞成 Ok(空输出,状态0) 的变异全绿（never-answers 测试只钉 wait_bounded，无人走超时→Err 那一跳）——今天行为对，明天回归无测试可挡 | F 面/422f2db | 新发现（r6；变异 s4 绿坐实） |
+| 150 | S4 | gate 材料同步标记按「传输进程及时返回」落笔：feed_script 丢弃 ExitStatus（vm.rs:563）+ 推送脚本尾部 `systemctl … || true` 盖掉失败——快失败/落笔失败都写 marker，该类材料到守护进程换 token（control）乃至 profile 换 port（wire）前不再重推；commit 的 "written only when the guest took the material" 不成立 | C3/F-146 修复面 | 新发现（r6；机制级实证，端到端未实机） |
+| 151 | S4 | F-149 修复在真实通道可绕过：客体登录 shell 是 bash 且 Ubuntu bash 对 sshd 每个非交互命令先读 ~/.bashrc（实机坐实：加固探测答 route、审计答「完整」）；~/.ssh/rc 借默认 PermitUserRC 抢答第一条标记（find_map）；能伪造一切 ssh 通道答复（含 escape/egress verdict、安装结果），不能伪造 root 态强制；修法（/bin/sh+PermitUserRC no）仍有 authorized_keys 强制命令缺口 | C3/B1/F-149 修复面 | 新发现（r6；主会话实机证据 + 本会话独立扩展判断） |
+| 152 | S3 | F-146 只修了看门狗与 guest_exec：d85d6c0 仍有九处无时限 vm::guest_script（serve desktop_open/close ×3、gateopen 时区、up 的 sync_guest_gate、oauth start/stop、escape-test、qemu ×2）——一个卡住的 sh 挂死桌面开关（连接槽永久泄漏）、gate-open、up 与 escape-test | C3/D 面 | 新发现（r6；主会话独立列出，修复中） |
+| 153 | S4 | Agent 面板承诺半数兑现不了：codex/gemini 安装依赖客体里不存在的 npm（结构性 409）；claude-code 装到三种 shell PATH 都没有的 ~/.local/bin——检测永远「未安装」、启动找不到 | H1/D 面 | 新发现（r6；agent-path.log 实况 + 注册表核对） |
+| 154 | S5 | 安装器固定临时路径 + 首行校验：F-146 超时放弃后客体里旧安装仍在跑，重试同路径并发——bash 可执行到截断的官方脚本前缀（TLS 内容，无安全边界破坏） | F 面/422f2db 修复面 | 新发现（r6；机制级，时序未实机） |
 | 149 | S4 | 客体同 uid 进程可用 PATH 假 curl/ip/node 伪造 wire=ready 与「工具链完整」答复（并假 noroute 拨弄自愈预算）——客体侧证据的信任边界在呈现层被放大；授权状态机不受影响 | C3/B1（F-144、S1 修复面） | 新发现（r5；PATH 伪造成立与否待实机核 PATH 继承，见未验证） |
 | 148 | S5 | 工具链日志「install rc=$?」恒 0（取到 `|| rm -f` 清理臂的 rc）——失败安装自称成功（实机日志 `mihomo install rc=0 bin=missing` 逐字）；磁盘真相由 audit 兜底不受影响 | B1/S1 | 新发现（r5） |
 | 147 | S4 | toolchain-missing 记录只写无读者（recorded() 零生产调用、/api/status 与 UI 类型均无字段）+ environment_ready 无条件 true——S1「为 status 保存」那一腿没接线，工作台用户看不到不完整告警 | H1/S1 | 新发现（r5；OPEN-ITEMS 已自报呈现缺一半，本条补「记录无读者」） |

@@ -1,0 +1,4 @@
+CURL PRECEDENCE (macOS curl, 2026-12-13):
+config file proxy = "http://127.0.0.1:18699" (dead) + env http_proxy=http://127.0.0.1:18631 (live python) -> curl exit 7 (refused = went to the CONFIG proxy)
+control: env proxy only -> server answered (404 for path)
+=> a proxy= set via --config overrides the environment; PROBE_SCRIPT line 104 (data-plane curl) carries no --noproxy but is safe via its config proxy; -q blocks ~/.curlrc. Commit message wording ("--noproxy, so the data-plane request has no proxy settings") is imprecise for line 104; behavior correct.

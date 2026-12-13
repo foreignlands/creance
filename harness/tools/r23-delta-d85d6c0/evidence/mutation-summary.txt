@@ -1,0 +1,18 @@
+
+== SUMMARY ==
+('g1', 'RED', 'marker no longer requires still_owner (a superseded daemon records its material as taken)', ['gate::tests::a_push_of_a_superseded_daemon_leaves_the_marker_alone', 'gate::tests::the_watchdog_thread_makes_no_guest_call_itself'])
+('g2', 'RED', 'one-push-of-a-kind-in-flight removed (two pushes of a kind run at once)', ['gate::tests::a_push_waits_its_turn_and_the_marker_follows_the_answer', 'gate::tests::the_watchdog_thread_makes_no_guest_call_itself'])
+('g3', 'RED', 'push runs inline on the watchdog thread again (F-146 original bug)', ['gate::tests::the_watchdog_thread_makes_no_guest_call_itself', 'gate::tests::a_held_push_does_not_stop_the_watchdog_from_fusing_and_cutting', 'gate::tests::a_push_waits_its_turn_and_the_marker_follows_the_answer'])
+('g4', 'RED', "production transport's PUSH_BUDGET silently dropped (unbounded guest_script)", ['gate::tests::wire_verdict_source_pins'])
+('s1', 'RED', 'budget expiry never gives up (the pre-fix unbounded wait, restored)', ['serve::tests::every_guest_call_from_the_workbench_waits_within_a_budget', 'serve::tests::a_guest_command_that_never_answers_is_given_up_at_its_budget'])
+('s2', 'RED', '64 KiB output cap removed (unbounded memory again)', ['serve::tests::a_talkative_guest_command_keeps_only_the_head_of_its_output'])
+('s3', 'RED', 'wait for pipe EOF after the transport exits (the pre-fix straggler hang)', ['serve::tests::a_straggler_holding_the_pipes_does_not_hold_the_caller'])
+('s4', 'GREEN(!)', 'timeout masked as success (empty output, status 0)', [])
+('p1', 'RED', 'node install line reverted to rc=$? after the cleanup arm (F-148 original bug)', ['provision::tests::an_rc_line_never_reads_the_status_of_a_cleanup_arm', 'provision::tests::the_install_log_line_says_whether_the_install_happened'])
+('p2', 'RED', 'apt refresh reverted to `|| true` + rc=$? (always says rc=0)', ['provision::tests::an_rc_line_never_reads_the_status_of_a_cleanup_arm', 'lima::tests::yaml_carries_image_size_and_mount', 'provision::tests::the_apt_refresh_cannot_sit_on_the_budget'])
+('q1', 'RED', 'PROBE_SCRIPT no longer fixes PATH (channel PATH is looked up again)', ['gate::probe::tests::the_guest_scripts_run_on_the_administrators_path'])
+('q2', 'RED', "--noproxy '*' and -q dropped from the route probe (env proxy + curlrc honored again); d85d6c0 makes this RED in bounded time instead of a hang", ['gate::probe::tests::the_guest_scripts_run_on_the_administrators_path', 'gate::probe::tests::the_data_plane_request_takes_no_setting_from_the_guest_user'])
+('q3', 'RED', "host-side toolchain question no longer sets the administrator's PATH", ['toolchain::tests::the_question_is_the_first_boot_audit_closed_by_the_last_line', 'toolchain::tests::a_program_planted_by_the_session_user_is_not_an_installed_part'])
+('n1', 'RED', 'any status counts as stopped (Running reported as already stopped)', ['vm::tests::only_a_definite_stopped_answer_counts'])
+('n2', 'RED', 'stop_vm never asks the backend (N7 pre-fix behavior)', ['vm::tests::stop_asks_the_backend_before_it_tells_limactl_to_stop'])
+MUTBATTERY_EXIT=0

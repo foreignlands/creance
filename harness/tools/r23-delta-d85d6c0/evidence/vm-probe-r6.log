@@ -1,0 +1,39 @@
+[23:32:19] == instance creance-audit-r6-vm-down-ef0e28fc
+[23:32:19] login shell: /bin/bash
+[23:32:19] password lock: dev7dc53eec L 2026-12-13 0 99999 7 -1
+[23:32:19] bash version: GNU bash, version 5.2.21(1)-release (aarch64-unknown-linux-gnu)
+[23:32:19] pam_env user file reading: # and /etc/security/pam_env.conf.
+# /etc/security/pam_env.conf.
+# file /etc/security/pam_env.conf.
+# Read environment variables from pam_env's default files, /etc/environment
+[23:32:19] sshd: OpenSSH_9.6p1 Ubuntu-3ubuntu13.20, OpenSSL 3.0.13 30 Jan 2024
+[23:32:19] -- 1. does bash source ~/.bashrc for sshd non-interactive commands?
+[23:32:20] sh -c sees: marker-main
+[23:32:20] sh -s sees: marker-via-s
+[23:32:20] -- 2. authorized_keys forced command (the entrance the shell fix does not cover)
+[23:32:20] authorized_keys now: <KEY> lima
+sed: -e expression #1, char 25: unterminated `s' command
+sh: 1: \ \1/: not found
+[23:32:20] planted: 0 key line(s)
+[23:32:20] limactl shell echo hello -> hello
+mv: cannot stat '/home/dev7dc53eec.guest/.ssh/authorized_keys.bak-creance-audit': No such file or directory
+[23:32:20] reverted: 0 lines; echo check -> hello
+[23:32:20] -- 3. can the session user chsh back to bash?
+[23:32:20] chsh attempt: Password: chsh: PAM: Authentication failure
+rc=1
+[23:32:20] shell now: /bin/bash
+[23:32:20] -- cleanup of experiment 1
+[23:32:20] done
+-- authorized_keys forced command (attempt 2, fresh connection, no ControlMaster):
+planted: command="echo FORCED-BY-AK;" prefixed to the lima key line (user-owned file, 0644, sshd accepts)
+ssh -F ssh.config -o ControlMaster=no -o ControlPath=none lima-$INST 'echo hello'  ->  FORCED-BY-AK
+(the command= option REPLACED the requested command entirely — PATH preamble, login-shell
+ fix, PermitUserRC no and parse_verdict all bypassed; same power as the .bashrc exec)
+NOTE: limactl shell reuses lima's ControlMaster socket — a planted line does NOT take effect
+on an existing multiplexed connection; only fresh connections (the product's serve guest_exec
+opens its own ssh, so it IS a fresh connection every time).
+restored: command= prefix stripped, file back to the single lima key, fresh conn answers normally.
+-- first-boot toolchain log of THIS instance (F-148 independent corroboration, all legs pass):
+node download rc=0 / node install ok path=/usr/local/bin/node
+mihomo download rc=0 / mihomo install ok bin=/usr/local/bin/creance-egress
+apt update ok / chrome download rc=0 / chrome install ok browser=... vnc=/usr/bin/Xvnc

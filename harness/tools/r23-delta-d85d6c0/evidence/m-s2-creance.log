@@ -1,0 +1,104 @@
+MUTATION s2: 64 KiB output cap removed (unbounded memory again)
+FILE: /tmp/creance-audit-r6/ws/crates/creance/src/serve.rs
+EXPECTED RED: ['a_talkative_guest_command_keeps_only_the_head_of_its_output']
+======================================================================
+
+running 77 tests
+test agents::tests::commands_carry_no_shell_interpolation_points ... ok
+test agents::tests::registry_ids_unique_and_kinds_valid ... ok
+test escape::tests::guest_probe_collection_rejects_unknown_and_conflicting_answers ... ok
+test api::tests::wire_shape_snapshots ... ok
+test escape::tests::guest_probe_lines_parse_into_report_items ... ok
+test escape::tests::hex48_scanner_matches_exact_token_shapes_only ... ok
+test api::tests::typescript_types_are_fresh ... ok
+test escape::tests::security_report_counts_the_wire_shape ... ok
+test escape::tests::guest_script_is_posix_and_flags_every_probe ... ok
+test apply::tests::declaration_validation_rejects_weak_seeds_and_bad_versions ... ok
+test evidence::tests::grant_checks_carry_the_observation ... ok
+test evidence::tests::trace_parses_to_a_location ... ok
+test evidence::tests::trace_without_evidence_is_an_error_not_a_guess ... ok
+test gateopen::tests::no_caller_reports_success_without_the_guest ... ok
+test gateopen::tests::the_flow_waits_for_the_daemons_record_before_reading_it ... ok
+test gateopen::tests::the_wait_does_not_settle_for_host_side_almost_ready ... ok
+test gateopen::tests::the_wait_ends_on_ready_and_returns_it ... ok
+test gateopen::tests::the_wait_ends_when_the_gate_closes_under_it ... ok
+test apply::tests::apply_derives_identity_and_is_deterministic ... ok
+test cmds::vm::tests::setup_invalidation_removes_stale_security_evidence ... ok
+test gateopen::tests::the_wire_line_says_what_the_guest_said ... ok
+test diagnose::tests::diagnose_covers_the_essentials ... ok
+test lifecycle::tests::second_open_file_description_cannot_take_held_lock ... ok
+test serve::tests::a_mutation_is_refused_before_its_body_is_read ... ok
+test serve::tests::a_presented_token_is_compared_in_one_place ... ok
+test escape::tests::mount_counting_fail_closes_on_anything_it_cannot_judge ... ok
+test escape::tests::exact_private_serve_tokens_are_issued_but_lookalikes_do_not_launder ... ok
+test serve::tests::check_returns_structured_stage_failure_before_network_io ... ok
+test cmds::vm::tests::stopped_instance_detection_requires_a_marker ... ok
+test serve::tests::every_guest_call_from_the_workbench_waits_within_a_budget ... ok
+test serve::tests::exit_evidence_roundtrips_through_private_state ... ok
+test serve::tests::finishing_up_publishes_terminal_event_and_clears_in_flight ... ok
+test serve::tests::a_talkative_guest_command_keeps_only_the_head_of_its_output ... FAILED
+test escape::tests::guest_drift_has_no_wash_path ... ok
+test serve::tests::job_state_deduplicates_and_terminal_event_releases_exact_run ... ok
+test serve::tests::loopback_gate_unit ... ok
+test serve::tests::mutation_token_gate ... ok
+test serve::tests::network_verify_rejects_empty_node_before_mutating ... ok
+test serve::tests::options_preflight_is_not_answered ... ok
+test escape::tests::gate_probe_demands_a_live_daemon ... ok
+test escape::tests::fresh_profile_is_contained_or_unenforced ... ok
+test serve::tests::runtime_status_reports_only_a_matching_valid_boot_contract ... ok
+test serve::tests::setup_progress_endpoint_reads_the_profile_marker ... ok
+test serve::tests::html_responses_carry_security_headers ... ok
+test serve::tests::transfer_encoding_is_rejected ... ok
+test serve::tests::verified_bound_policy_rejects_mainland_and_unbound_observations ... ok
+test escape::tests::subscription_content_cannot_forge_the_verdict ... ok
+test serve::tests::websocket_gate_is_one_gate_for_both_channels ... ok
+test serve::tests::config_reset_backs_up_malformed_json_and_restores_default ... ok
+test serve::tests::workbench_escapes_subscription_controlled_fields ... ok
+test term::tests::handshake_requires_upgrade_and_sane_key ... ok
+test term::tests::output_ack_parser_accepts_only_the_control_shape ... ok
+test serve::tests::workbench_calls_only_real_routes ... ok
+test toolchain::tests::an_answer_is_read_only_when_it_ran_to_its_end ... ok
+test toolchain::tests::the_question_is_the_first_boot_audit_closed_by_the_last_line ... ok
+test toolchain::tests::the_record_holds_the_answer_in_the_audit_s_words ... ok
+test toolchain::tests::the_user_is_told_what_is_missing_and_what_can_still_be_done ... ok
+test toolchain::tests::up_asks_the_guest_and_the_record_follows_the_answer ... ok
+test ws::tests::accept_key_rfc6455_vector ... ok
+test ws::tests::frame_roundtrip_masked ... ok
+test ws::tests::sha1_rfc_vector ... ok
+test ws::tests::write_frame_shapes ... ok
+test serve::tests::running_instance_requires_a_live_instance_marker ... ok
+test toolchain::tests::a_program_planted_by_the_session_user_is_not_an_installed_part ... ok
+test serve::tests::security_report_roundtrips_into_status ... ok
+test escape::tests::fingerprint_probe_compares_against_the_setup_stamp ... ok
+test serve::tests::token_bearing_html_requires_loopback_host ... ok
+test serve::tests::first_run_routing_is_ready_based_and_init_is_idempotent ... ok
+test agents::tests::installers_refuse_what_is_not_a_script ... ok
+test serve::tests::a_guest_command_that_never_answers_is_given_up_at_its_budget ... ok
+test term::tests::flow_control_blocks_at_high_watermark_and_close_unblocks ... ok
+test gateopen::tests::wait_for_returns_the_first_answer_and_gives_up_on_a_budget ... ok
+test escape::tests::host_only_config_changes_keep_the_probe_green ... ok
+test escape::tests::stray_token_shaped_secrets_are_escaped ... ok
+test serve::tests::a_straggler_holding_the_pipes_does_not_hold_the_caller ... ok
+test gateopen::tests::the_wait_follows_the_guest_from_unconfirmed_to_confirmed ... ok
+test escape::tests::extra_mount_is_escaped_in_every_yaml_spelling ... ok
+
+failures:
+
+---- serve::tests::a_talkative_guest_command_keeps_only_the_head_of_its_output stdout ----
+
+thread 'serve::tests::a_talkative_guest_command_keeps_only_the_head_of_its_output' (4499845) panicked at crates/creance/src/serve.rs:1866:9:
+assertion `left == right` failed
+  left: 400000
+ right: 65536
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    serve::tests::a_talkative_guest_command_keeps_only_the_head_of_its_output
+
+test result: FAILED. 76 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.71s
+
+   Compiling creance v0.10.0 (/private/tmp/creance-audit-r6/ws/crates/creance)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.69s
+     Running unittests src/lib.rs (/tmp/creance-audit-r6/target/debug/build/creance/17ce5fdcae2a2459/out/creance-17ce5fdcae2a2459)
+error: test failed, to rerun pass `-p creance --lib`

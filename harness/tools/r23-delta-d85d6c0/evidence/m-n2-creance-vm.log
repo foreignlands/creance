@@ -1,0 +1,144 @@
+MUTATION n2: stop_vm never asks the backend (N7 pre-fix behavior)
+FILE: /tmp/creance-audit-r6/ws/crates/creance-vm/src/vm.rs
+EXPECTED RED: ['stop_asks_the_backend_before_it_tells_limactl_to_stop']
+======================================================================
+
+running 110 tests
+test control::tests::control_transport_is_explicit_and_defaults_to_ip ... ok
+test config::tests::default_config_validates ... ok
+test config::tests::keychain_reference_forms_validate ... ok
+test config::tests::dns_rules ... ok
+test exit_policy::tests::fingerprint_verdict_convicts_the_giveaway_combo ... ok
+test config::tests::runtime_mode_defaults_stay_canonical_and_nondefault_modes_lock_running_records ... ok
+test config::tests::proxy_rules ... ok
+test exit_policy::tests::fingerprint_verdict_passes_consistent_and_neutral ... ok
+test deviceprofile::tests::derivation_is_deterministic_and_spreads_over_plausible_screens ... ok
+test exit_policy::tests::normalized_collapse_and_trim ... ok
+test exit_policy::tests::validate_rejects_bad_anchors ... ok
+test config::tests::approval_credentials_must_pair_up ... ok
+test gateprobe::tests::egress_verdict_is_fail_closed_per_branch ... ok
+test config::tests::timezone_locale_language_rules ... ok
+test gateprobe::tests::verify_and_mark_refuses_and_stops_on_every_bad_input ... ok
+test gateprobe::tests::verify_and_mark_shell_is_pinned ... ok
+test guestprofile::tests::generated_profiles_validate ... ok
+test gateprobe::tests::egress_probe_reads_only_unprivileged_evidence ... ok
+test guestprofile::tests::seed_tests::derive_is_deterministic_per_seed ... ok
+test guestprofile::tests::seed_tests::distinct_seeds_distinct_identities_and_valid ... ok
+test config::tests::load_is_strict ... ok
+test guestprofile::tests::validation_rejects_host_identity_shapes ... ok
+test host::tests::disk_and_memory_report_sane_values ... ok
+test gateprobe::tests::verdict_seals_the_token ... ok
+test guestprofile::tests::unreadable_profile_refuses_to_reset_identity ... ok
+test lima::tests::workspace_must_be_absolute ... ok
+test exit_policy::tests::mainland_file_is_valid_and_masked ... ok
+test paths::tests::clean_matches_filepath_clean ... ok
+test exit_policy::tests::mainland_list_is_strict ... ok
+test exit_policy::tests::evaluate_dynamic_country ... ok
+test paths::tests::join_resolves_dots ... ok
+test paths::tests::no_case_tracks_the_platform ... ok
+test lima::tests::image_is_digest_pinned_to_a_dated_release ... ok
+test exit_policy::tests::bind_missing_fills_only_blanks ... ok
+test lima::tests::deep_profiles_fail_with_an_actionable_error ... ok
+test exit_policy::tests::evaluate_static_ip ... ok
+test exit_policy::tests::evaluate_dynamic_region_and_city ... ok
+test lima::tests::lima_egress_table_holds_only_usernet_hosts ... ok
+test provision::tests::an_rc_line_never_reads_the_status_of_a_cleanup_arm ... ok
+test lima::tests::provision_aligns_the_fingerprint ... ok
+test provision::tests::browser_sandbox_profile_names_one_executable_and_one_capability ... ok
+test provision::tests::browser_surface_is_real_and_self_consistent ... ok
+test provision::tests::claude_installer_is_checked_before_it_runs ... ok
+test provision::tests::egress_paths_resolve_the_real_home_not_a_literal ... ok
+test provision::tests::every_download_fails_fast_on_a_dead_host ... ok
+test provision::tests::gatewire_arms_only_on_the_vsock_path ... ok
+test provision::tests::lockdown_leg_is_last_and_unskippable ... ok
+test lima::tests::yaml_carries_image_size_and_mount ... ok
+test provision::tests::node_download_precedes_apt ... ok
+test provision::tests::qemu_inner_arch_variable_survives ... ok
+test provision::tests::lockdown_survives_reboots_and_scopes_its_allows ... ok
+test provision::tests::single_quotes_stay_paired_for_the_sh_c_wrapper ... ok
+test provision::tests::replay_restarts_the_egress_core_after_the_networkd_restart ... ok
+test pidfile::tests::legacy_bare_pid_files_load_pid_only ... ok
+test provision::tests::sshwire_stays_off_the_lima_guest_agents_port ... ok
+test provision::tests::the_budget_leaves_room_inside_the_wait_of_the_provisioner ... ok
+test provision::tests::the_apt_refresh_cannot_sit_on_the_budget ... ok
+test private::tests::check_rejects_group_readable ... ok
+test private::tests::private_dir_and_file_roundtrip ... ok
+test pidfile::tests::forged_start_token_never_kills_a_victim ... ok
+test guestprofile::tests::load_or_create_is_stable_and_private ... ok
+test provision::tests::toolchain_leg_cut_by_its_budget_is_not_stamped_done ... ok
+test running::tests::start_token_differs_per_launch ... ok
+test runtime::tests::boot_intent_resolution_combines_config_and_explicit_overrides ... ok
+test runtime::tests::current_backend_matches_supported_platforms ... ok
+test runtime::tests::no_runtime_network_is_a_first_class_network_owner ... ok
+test runtime::tests::provision_seal_decision_covers_proof_and_recovery_contract ... ok
+test runtime::tests::runtime_network_mode_is_a_boot_contract ... ok
+test secret::tests::missing_entry_is_an_explicit_error ... ok
+test secret::tests::plaintext_passes_through_untouched ... ok
+test secret::tests::reference_shape ... ok
+test toolchain::tests::every_part_the_product_needs_is_audited ... ok
+test pidfile::tests::roundtrip_alive_then_stop_kills_the_owner ... ok
+test running::tests::changed_fingerprint_with_live_pid_blocks ... ok
+test running::tests::dead_pid_is_ignored ... ok
+test toolchain::tests::the_output_is_read_into_what_is_missing ... ok
+test toolchain::tests::the_trusted_path_holds_only_the_administrators_directories ... ok
+test running::tests::own_record_never_blocks ... ok
+test vm::tests::current_exe_path_strips_linux_deleted_suffix ... ok
+test runtime::tests::boot_contract_round_trips_and_rejects_unknown_versions ... ok
+test vm::tests::env_strips_proxies_and_credentials ... ok
+
+==> /dev/null <==
+test provision::tests::a_replay_adds_its_line_and_keeps_the_first_boot_s_log ... ok
+test vm::tests::environment_dir_falls_back_to_downloads ... ok
+
+==> /dev/null <==
+test provision::tests::armed_stamp_is_root_written_from_live_rules ... ok
+test vm::tests::live_boot_contract_transport_wins_over_process_env ... ok
+test vm::tests::nat_allow_hosts_are_pinned_to_the_backend_tables ... ok
+test vm::tests::only_a_definite_stopped_answer_counts ... ok
+test vm::tests::ssh_options_include_blackhole_keepalives ... ok
+test vm::tests::lima_home_is_a_short_link ... ok
+test vm::tests::the_answer_is_read_past_log_lines_and_other_instances ... ok
+test vm::tests::vsock_proxy_command_shell_quotes_the_executable ... ok
+test vm::tests::stop_asks_the_backend_before_it_tells_limactl_to_stop ... FAILED
+test vmname::tests::base_name_trims ... ok
+test vmname::tests::fit_never_empties_the_base ... ok
+
+==> /dev/null <==
+test vmname::tests::name_hashes_and_squashes ... ok
+test vmname::tests::home_limit_fits_socket_budget ... ok
+test toolchain::tests::the_audit_runs_and_names_what_is_absent ... ok
+test vm::tests::limactl_carries_lima_home_despite_stripping ... ok
+test vm::tests::lima_home_prunes_dangling_sibling_links ... ok
+test provision::tests::the_install_log_line_says_whether_the_install_happened ... ok
+test vm::guest_script_tests::bounded_call_returns_the_stdout_of_a_script_that_finishes ... ok
+test pidfile::tests::zombie_children_read_as_dead_and_get_reaped ... ok
+test provision::tests::the_stamp_follows_the_disk_whatever_became_of_the_leg ... ok
+test tunnel::tests::reap_kills_orphans_but_not_the_owned_tunnel ... ok
+test gateprobe::tests::fw_probe_fragment_real_shell_truth_table ... ok
+test bundle::tests::refuses_to_clobber_and_rejects_foreign_files ... ok
+test bundle::tests::migrate_carries_the_saved_persona_tree ... ok
+test vm::guest_script_tests::bounded_call_gives_up_on_a_script_that_never_finishes ... ok
+test bundle::tests::roundtrip_seals_and_lands_the_persona ... ok
+test provision::tests::bootstrap_executes_the_lockdown_leg_for_real ... ok
+
+failures:
+
+---- vm::tests::stop_asks_the_backend_before_it_tells_limactl_to_stop stdout ----
+
+thread 'vm::tests::stop_asks_the_backend_before_it_tells_limactl_to_stop' (4552407) panicked at crates/creance-vm/src/vm.rs:983:14:
+an instance the backend reports stopped is already stopped
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    vm::tests::stop_asks_the_backend_before_it_tells_limactl_to_stop
+
+test result: FAILED. 109 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.16s
+
+   Compiling creance-vm v0.10.0 (/private/tmp/creance-audit-r6/ws/crates/creance-vm)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.48s
+     Running unittests src/lib.rs (/tmp/creance-audit-r6/target/debug/build/creance-vm/ece734b3663d7c3a/out/creance_vm-ece734b3663d7c3a)
+tail: HostKeyAlias=lima-test-inst-1ff449 -N -R 18765:127.0.0.1:18765: No such file or directory
+tail: HostKeyAlias=lima-test-inst-1ff449 -N -R 18765:127.0.0.1:18765: No such file or directory
+tail: HostKeyAlias=lima-test-inst-1ff449: No such file or directory
+error: test failed, to rerun pass `-p creance-vm --lib`

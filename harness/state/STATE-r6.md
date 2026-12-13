@@ -1,48 +1,93 @@
-# STATE — 2026-11-19T16:00:00Z（R6 对抗审查会话 · 终稿）
+# STATE — 2026-12-13T16:00Z（r6 夜审终稿 · 钉 d85d6c0 · 终稿）
 
-## 已完成（R6 全部三大攻击面覆盖，5 新 findings，探针 27/27 RC=0）
+> 按第 6 轮任务书（`docs/NIGHT-AUDIT-BRIEF-2026-12-13-R6.md`）覆盖了 2026-11-19 的旧 R6
+> 记录（历史在 git）。判词正文在 `harness/state/SUMMARY-2026-12-13-r6.md`。第 5 轮记录在
+> STATE-r5.md / SUMMARY-2026-12-13-r5.md（原样保留）。
 
-基线 HEAD 7368663（v0.5.1）。探针 `harness/tools/r6-evidence-probe/`（真实 path-dep crate，经 /tmp 快照绕幽灵清单 F-039；run.sh 端到端可复现）。
+## 已覆盖（任务书 A–C 全部条目 + 主会话补充 + 一句话结论）
 
-- **F-036 S4**：exit-anchor 漂移链零绑定。grant 契约=5 键字符串表（gate.rs:99 注释 "mirroring Go" 不实——Go 是 11 项+RunID+Configuration 指纹+CreatedAt+24h 生命期+Renew 重授权，ref safety.go:54）；daemon 逐命令 applied() 对 co-updated revision 结构性失明；workbench `/api/proxy/start` 完全不 sync（90s 漂移窗口主洞）、CLI proxy-start 先重启后 sync 且 `let _` 吞错。探针 H3 实证：换节点后伪造五键静默再 Open。附带复查 attack-surfaces C5 预埋点：action 层对 Ok 也无条件关 gate（静默担忧不落地），但幂等 no-change sync 也关（注释矛盾，每次 proxy-start 强制重取证）。
-- **F-037 S2（边界=同 uid）**：gate 认证 fail-open——record 不可读→`record_token()` 退化空串（每请求重读+unwrap_or_default），空 Bearer 过恒时比较；**无凭证+无证据→check→grant→Open 全链成立**（探针 H2 FULL CHAIN）。Go 用启动时内存 token 恒拒（gate_control.go:99）。guest 不可达（单 workspace 挂载+socket 在 VM 不可达域）；同 uid 进程本可读 token——破坏的是"控制面必须持凭证"不变量本身+close_and_remove 瞬态窗口可在 gate-close 后重开。
-- **F-038 S4**：出口证据信任边界量化。**已封死（验证）**：MITM 伪造不可行（webpki 全量校验，egress.rs:616）、核心内差异化路由不可行（单 MATCH+单选组，runtime.rs:97）、parse_trace 畸形 15 项矩阵全 fail-closed（H1）。**开放路径**：出口节点自身对 1.1.1.1 差异化路由（TLS 只保证"终止于 Cloudflare"，不保证路径=其它流量）→ 大陆出口洗白不可检测；evidence.rs:4-12 注释低估一档（wire 信任≠锚定信任）。
-- **F-039 S5**：幽灵 workspace 清单 crates/Cargo.toml（git tracked，ff286a6 残尸，0.2.0/your-org）阻断一切外部 path-dep（继承绑定旧版+crates/crates/ 双倍路径，实测 build error）。只读铁律未动，探针快照绕行。
-- **F-040 S4**：F-033 回归——fingerprint() 覆盖全 config（含 proxy/revision/exit_policy），任何合法 select/重启使 escape-test 恒报 Escaped（H4 实证前提：select 轮换指纹而 guest 可见字段不变）；running record@up 吸收漂移、setup 戳永久报警——night-07 STATE "双源互补不冲突"结论不成立，实为冲突。
+- **基线**：完整 `sh scripts/ci.sh` → **CI_EXIT=0**（`evidence/ci-baseline-r6.txt`，21 个
+  test result 全 ok；gate 63 / vm 110 / creance 77 lib 全绿）。
+- **A1 F-146 gate（1af67f8）**：结构核实（独立线程/PUSH_BUDGET 20s/单飞双槽/marker 双条件/
+  看门狗线程零客体调用）；节流异步化后成立（10s 重试 × 单飞槽，实机日志逐项吻合）。变异
+  g1-g4 全红（g3 证明行为测试 `a_held_push_does_not_stop_the_watchdog_from_fusing_and_cutting`
+  会在推送搬回线程时红——比主会话自报「两枚只有源码钉」更强；g4 仅有源码钉，行为替身绕过
+  真实传输，记录）。残留：**150**（marker 按 is_ok() 落笔，feed_script 丢弃 ExitStatus +
+  脚本尾部 `|| true` 盖失败，机制实证 exitprobe；wire 假 marker 可活在 profile 一生）、
+  **152**（九处无时限同族站点）。still_owner 竞态复核：推送前查（循环 :272）+ 落笔后查，
+  被换代守护的误推 ≤10s 自纠（胜者 marker 不匹配重推）——不立案。
+- **A2 F-146 serve（422f2db）**：wait_bounded 预算/双排水/300ms 宽限/64KiB 核实；s1-s3 红
+  于预期行为测试；**s4 绿 → 155**（超时→Err 那一跳无测试）；客体侧命令在放弃后存活 →
+  **154**（固定路径 + 首行校验的并发截断执行）；槽位分析 64×15min 业主自伤面可接受。
+- **A3 F-148（1cea492）**：五条结果行取值正确（命名变量先于清理臂；apt 三态、node fallback
+  skipped/ok/failed）；p1/p2 红（rc 钉 + 行为钉 + F-031 钉）；全仓 `rc=$?` 复查无漏
+  （余下四行是独立命令或 `cmd || echo rc=$?` 习语）。实机欠账已补：主会话 rebuild 首启
+  （失败腿如实）+ **我自己的 FRESH 首启（成功腿如实）**。
+- **A4 F-149（1ff2642）**：已修部分属实（PATH preamble 三处一致、wire 文件改读校验、
+  curl -q/--noproxy、宿主审计前置 preamble；q1/q2/q3 红，q2 有界红= d85d6c0 生效）；
+  数据面 curl 行 104 无 --noproxy 但 config `proxy=` 覆盖环境（本机 curl 实测，
+  evidence/curl-precedence.txt）——行为安全、措辞过宽，不改判。**但主会话坐实 ~/.bashrc
+  （sshd 非交互先读）与 ~/.ssh/rc 两条绕过**；我在自己 FRESH 实例独立复现 bashrc 通路，
+  并坐实第三条 **authorized_keys 强制命令**（command= 完全替换请求命令；serve guest_exec
+  显式 ControlMaster=no → 每次 fresh 连接，必中招）→ **151**。chsh 回卷实测封死
+  （passwd -S 锁定 + PAM Authentication failure）；~/.pam_environment 实测不被读。
+- **A5 N7（a515daf）**：reports_stopped 判定倒向安全边（只有精确「名字+Stopped」才免停，
+  其余全走原路径）；n1/n2 红；实机三轮证据核（停机 stop rc=0 <1s、核心归零、普通路径
+  不回归）；日志尾 daemon:1 核为 500ms 退役窗口，非残留。名字相近实例不可骗（精确等值 +
+  profile 隔离 LIMA_HOME）。
+- **B 节（只判断）**：AppArmor `\|\| true` 静默失败、serve 令牌不轮换、F-147 未接线——
+  三项复核确认未动、维持记档；agent 面板（which 检测 + 无 npm + ~/.local/bin 不在 PATH）
+  → **153**；installer curl 无 -q/--noproxy 随 154 记档（同 uid 无边界）。
+- **主会话补充（本轮中途送达）**：F-149 绕过两通路（采纳并入 151，独立扩展 authorized_keys/
+  chsh/parse_verdict 盲区/LC_* 判断）；F-146 残留站点（独立枚举得九处并入 152）；主会话
+  修复中（未提交，不在钉内）。其修法判断：shell+PermitUserRC 覆盖两条已坐实通路，缺
+  authorized_keys 收权（151 第 1 条）；parse_verdict 矛盾检测防加行不防全吞，只配当纵深。
+- **FRESH setup 实机**：本轮做成（init→setup→up 全 rc=0，隔离 profile）。实例上完成
+  bashrc/chsh/authorized_keys/首启日志四项实验后已回收。
 
-## 已检查未升级（诚实记录）
+## 进行中
 
-- **B-1 sources.json 豁免语义成立**：guest 仅 workspace 一个挂载（lima.rs:121，测试断言 mounts.len()==1）；profile 目录（sources.json 落点）不在挂载列表；CREANCE_SESSION_TOKEN 是 guestprofile 发放的唯一 credential_env（guestprofile.rs:111-117），宿主凭据不进 VM；树内无该 token 的宿主消费方（grep 仅 lima/guestprofile/escape 探针排除项）。秘密藏进订阅确实"不可见"，但找不到 guest 路径——豁免语义维持，不升级 S2。
-- **B-2 spawn 等待拍收敛成立**：双 up 双 spawn → run_id 交接收敛（F-028 机制）；等待拍的 record+serving 判定在垂死守护场景（record 已删才死）观察不到残 record；残余 TOCTOU（serving 判定后 µs 级死亡→up 返回 Ok 但终态无 gate）窗口极小、下一次 gate 命令可见失败，不升级。
-- **B-4 F-034 mv 分支固定正确**：残尸名 node.new 不遮蔽 /usr/bin/node（遮蔽需落在 /usr/local/bin/node）；唯一边角=mv 成功后 chmod 失败（`|| true`）留下 0644 node 且无兜底（同 fs rename 失败概率≈0），记档不升级。
-- **serve 面**：无 gate open/grant 端点（只有 import/select/start/stop/check）；POST Origin 校验挡 CSRF；DNS rebinding 拿不到写操作（Origin 必带）。127.0.0.1 绑定不限同 uid（多用户机上他 uid 可调 /api/proxy/*）——单用户 macOS 边界，记档。
+无（终稿）。
 
 ## 下一步（按序 3 条）
 
-1. **R6 修复轮（night-08）**：按 036→037→040 优先（036 补 Go 三维绑定+workbench sync；037 token 入内存+fail-closed；040 指纹拆承诺面或降级 Drift 分类）；039 一行 git rm；038 改注释+审计标注。全部走 ci.sh 真实 RC。
-2. 0.6 multi-env/snapshots（RELEASES 顺延主题）。
-3. 模型驱动逃逸演练 + Devin 介入（用户定时）。
+1. **151 的修法补齐**：authorized_keys（连同 ~/.ssh）root 化并开机重放——这是三件套里
+   唯一还没在修复中的；StrictModes 接受 root 属主需实测一次。
+2. **152 修复**（guest_script 默认预算 + feed_script 拒绝 None）与 **150**（推送脚本改
+   「临时文件+mv+读回」或传输层查退出码；wire expected 掺入会换的成分）。
+3. **153/155 小修**：注册表 detect 查全落点 + codex/gemini 依赖如实；155 补 route 层
+   超时测试或文本钉。
 
-## 关键记忆（≤10）
+## 关键记忆（本轮学到的非显然事实，≤10 条）
 
-1. Go SafetyReport.Authorizes 是三维绑定契约（RunID+Configuration+CreatedAt/24h）；Rust 5 键字符串表——"mirroring Go" 注释必须对照 ref 核实，不能信注释。
-2. `sync_proxy_revision_with` 返回 Ok ≠ gate 保持状态：action 层对 Ok/Err 都 close——函数注释与包装层行为矛盾，读 gate.rs 要两层一起读。
-3. 每请求重读安全材料（record_token）引入 fail-open 退化与 token 混淆两面；Go 的"启动时读入内存"是更稳的模式。
-4. TLS 阻断的是内容伪造，不是路径分化：trace 单目的地采样泛化到全流量=未声明的节点同路假设。
-5. 仓库只读铁律下，外部 path-dep 用 /tmp 快照副本（删幽灵清单）；快照基线必须写进探针头部。
-6. 幽灵 crates/Cargo.toml 是 ff286a6 拆分残尸——外部消费者构建失败先查"最近的 [workspace] 清单"而非依赖本身。
-7. 指纹承诺面要拆：guest 可见字段（timezone/locale）vs 宿主侧字段（proxy/revision）——全量哈希把良性操作变成永久逃逸误报。
-8. cargo path-dep 的 workspace 继承解析：外部加载不做成员归属校验，直接绑最近祖先清单。
-9. 探针跑真实 crate（path-dep）而非逻辑复刻——本轮三次"预期错误"全靠真实行为纠正（C5 静默、ENOTDIR、grant body 结构）。
-10. 管道吃 RC：判绿必须 `cmd > file; RC=$?`（run.sh 沿用）。
+1. Ubuntu 的 bash 对 sshd 起的**每个非交互命令**先读 ~/.bashrc（登录 shell /bin/bash 包裹
+   一切：`sh -s` 也先过 bash）——「ssh 通道不带登录 profile」的直觉在这个镜像上是错的。
+2. lima 的 authorized_keys 是 0644 用户自有；`command=` 强制命令在 fresh 连接上完全替换
+   请求命令；limactl shell 复用 ControlMaster 时不会重读——只有新建连接（serve 的
+   guest_exec 正是）必中招。
+3. 供给账号密码锁定（passwd -S = L）使 chsh 改回失败（PAM Authentication failure）——
+   「登录 shell 钉 /bin/sh」这腿实测是稳的。
+4. `feed_script` 从不看退出码（有界分支 `Ok(Some(_)) => break false` 丢弃 ExitStatus）；
+   无界分支的 wait_with_output 同样只取 stdout——所有 `guest_script*.is_ok()` 都只意味着
+   「传输进程及时返回」。
+5. 推送脚本尾部 `systemctl --user … || true` 让「材料落笔失败」也退出 0——即使传输查了
+   退出码也查不出；marker 的 wire expected 只有 proxy_port，假 marker 无法靠换 token 自愈。
+6. curl 的 `--config` 里 `proxy=` 覆盖环境代理变量（本机实测 exit 7 打到 config 指向的死
+   代理）——行 104 无 --noproxy 是安全的，但提交信息措辞过宽。
+7. gate 侧材料推送变异里，只有「预算本身」（g4，SessionGuest 的传输实现）没有行为测试
+   守护——StallingGuest 替身绕过真实传输，预算的守护是 `guest_script_within(` 计数==3
+   的源码钉。
+8. n7-stop 实机日志尾的「gate daemon: 1」是 daemon.rs 500ms 逐 record 轮询的退役窗口，
+   不是泄漏。
+9. 本机 ~/.pam_environment 在该 Ubuntu 24.04 镜像不被读（/etc/pam.d 只指向 root 文件）；
+   `AcceptEnv LANG LC_*` 仍让 LC_* 进客体环境（未见解析面，低危记档）。
+10. 主会话任务书表格列的 `mutation-r5/ci-s4.log`、`ci-n7.log` 实际不在盘上——「本机跑过
+    完整 CI」无法核对其基线，独立 CI_EXIT=0 替上。
 
 ## 会话统计
 
-- R6：5 findings（036-040），探针 27 断言全绿 RC=0（run.sh 端到端复验）
-- 覆盖：A1（trace 伪造量化）/A2（时序窗口）/A3（注入面）/A4（绕过面）/B1-B4 全部/C（Go 对比四处语义漂移+attack-surfaces C5 预埋点复查）
-- 仓库零修改（只读铁律）；/tmp 快照与残留临时目录已清理
-- 环境：无残留进程/目录；探针自身临时目录用后即删（run.sh 每次重建快照）
-
-## 停止建议
-
-R6 任务书 A/B/C 三面全覆盖：A 面四方向全部有实证结论（探针+Go 对照），B 面四方向全查（1 个升级为 finding，3 个豁免/记档），C 面 attack-surfaces 可加深点（C5 预埋）已复查。剩余风险清单：①多用户主机上 serve 无鉴权面（记档未升级）；②external-controller-unix 核心控制 socket 的同 uid 暴露面（F-038 未验证想法）；③真实出口节点的差异化路由无法本机复现（设计边界记录）；④F-036 修复若引入 renew 调用方必须同时补绑定字段（否则窗口无界）。建议停止 R6 审查、转入 night-08 修复轮。
+- 本会话发现：**6**（150 S4、151 S4、152 S3、153 S4、154 S5、155 S5）；累计 155。
+- 变异：**15 枚注入，14 红 1 绿**（绿=155 的守护缺口）；全部红在预期测试，测试名在
+  `evidence/m-*.log`；clean 基线绿。另复核主会话 p/s/q（红名齐全）与 g 系列（仅计数）。
+- 实机：FRESH setup 一台（已回收）；实验四项（bashrc 坐实/authorized_keys 坐实/chsh 封死/
+  首启日志两机互证）。
