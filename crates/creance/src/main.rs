@@ -266,6 +266,8 @@ enum Commands {
         args: Vec<String>,
     },
     /// Open the environment gate (check window + grant). The wire follows.
+    /// Exit status is 0 only once the guest itself confirmed its route out;
+    /// the `wire:` line says what it confirmed.
     GateOpen,
     /// Close the environment gate: the guest loses its only route out.
     GateClose,

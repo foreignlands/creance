@@ -1,0 +1,47 @@
+/* 视觉方向皮肤的结构差异。tokens.css 的 data-skin 作用域只管数值（颜色、
+   圆角、字号），这里只放 token 表达不了的少量布局差异。不带 data-skin
+   的方向 A「极简」不受任何影响。 */
+
+/* ---------- 方向 B「原生 Mac」 ---------- */
+/* 活动栏与侧栏是同一块 source list，比内容区亮一层；内容区平铺而不是
+   浮起的卡片，与侧栏之间一条 1px 分隔。 */
+:root[data-skin='mac'] .c-activity,
+:root[data-skin='mac'] .c-sidebar { background: var(--bg-sidebar); }
+:root[data-skin='mac'] .c-workspace {
+  margin: 0; border-radius: 0; box-shadow: none;
+  border-left: 1px solid var(--border);
+}
+/* 页签条是内容区顶上的工具条：与状态栏同底，页签更扁 */
+:root[data-skin='mac'] .c-tabbar { background: var(--bg-bar); padding: 0 var(--sp-2); }
+:root[data-skin='mac'] .c-tab { height: 26px; padding: 0 2px 0 var(--sp-2); border-radius: var(--radius-sm); }
+:root[data-skin='mac'] .c-tab--active,
+:root[data-skin='mac'] .c-tab--active:hover { background: var(--bg-elevated); box-shadow: none; }
+:root[data-skin='mac'] .c-statusbar-wrap { background: var(--bg-bar); border-top: 1px solid var(--border); }
+/* 侧栏选中行：强调色的浅底，名字用强调色 */
+:root[data-skin='mac'] .c-env-item { border-radius: var(--radius-control); }
+:root[data-skin='mac'] .c-env-item--selected { background: var(--bg-selected); box-shadow: none; }
+:root[data-skin='mac'] .c-env-item--selected .c-env-item__name { color: var(--accent-text); }
+/* 搜索框更贴近系统控件：小圆角、无内阴影 */
+:root[data-skin='mac'] .c-sidebar__search { border-radius: var(--radius-sm); box-shadow: none; }
+
+/* ---------- 方向 C「现代圆润」 ---------- */
+/* 页签是浮起的药丸；内容区是一块更圆、留白更多的卡片。 */
+:root[data-skin='soft'] .c-tabbar { padding: 0 var(--sp-2); gap: var(--sp-1); border-bottom-color: transparent; }
+:root[data-skin='soft'] .c-tabbar__tabs { gap: var(--sp-1); }
+:root[data-skin='soft'] .c-tab { height: 30px; padding: 0 var(--sp-1) 0 var(--sp-3); border-radius: var(--radius-full); }
+:root[data-skin='soft'] .c-tab--active,
+:root[data-skin='soft'] .c-tab--active:hover {
+  background: var(--bg-elevated); box-shadow: var(--hl), var(--shadow-control);
+}
+:root[data-skin='soft'] .c-workspace { border: 1px solid var(--border); }
+:root[data-skin='soft'] .c-workspace__main { padding-top: var(--sp-1); }
+/* 侧栏：分组之间更松，选中行是一块玻璃 */
+:root[data-skin='soft'] .c-sidebar__section { padding: var(--sp-1); gap: var(--sp-1); }
+:root[data-skin='soft'] .c-env-item { border-radius: var(--radius-panel); }
+:root[data-skin='soft'] .c-env-item--selected {
+  background: var(--bg-glass); border: 1px solid var(--border);
+  box-shadow: var(--hl), var(--shadow-control);
+}
+:root[data-skin='soft'] .c-sidebar__search { border-radius: var(--radius-full); }
+:root[data-skin='soft'] .c-activity__button { border-radius: var(--radius-control); }
+:root[data-skin='soft'] .c-statusbar__item { border-radius: var(--radius-control); }

@@ -30,6 +30,7 @@ pub mod secret;
 // 而不是在某个深处的 qemu 引用上炸出一条误导性错误。
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 compile_error!("creance-vm supports macOS and Linux only");
+pub mod toolchain;
 pub mod tunnel;
 pub mod vm;
 pub mod vmname;

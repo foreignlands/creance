@@ -161,3 +161,117 @@
   --scrim-soft: rgba(0,0,0,.18);
   --ring-accent: 0 0 0 4px rgba(0,113,227,.18);
 }
+
+/* ---- 视觉方向皮肤（2026-12-13 方向稿）----
+   不带 data-skin 就是方向 A「极简」，即以上全部 token。
+   方向 B「原生 Mac」、方向 C「现代圆润」只覆盖 token；少量结构差异在
+   components/skins.css。每套皮肤的深浅两主题都过 __tests__/contrast.test.ts。 */
+
+/* 方向 B「原生 Mac」：侧栏比内容亮一层（source list 的层次），系统蓝，
+   内容区平铺而不是浮起的卡片，圆角更紧。 */
+:root[data-skin='mac'] {
+  --radius-sm: 5px;
+  --radius-control: 6px;
+  --radius-panel: 10px;
+  --radius-xl: 12px;
+}
+:root[data-skin='mac'], :root[data-skin='mac'][data-theme='dark'] {
+  --bg-window:   #1b1b1d;
+  --bg-bar:      #262629;
+  --bg-sidebar:  #2b2b2f;
+  --bg-panel:    #1e1e20;
+  --bg-elevated: #39393c;
+  --bg-hover:    rgba(255,255,255,.07);
+  --bg-active:   rgba(255,255,255,.12);
+  --bg-selected: rgba(10,132,255,.22);
+  --border:        rgba(255,255,255,.10);
+  --border-strong: rgba(255,255,255,.20);
+  --text:   #f5f5f7;
+  --text-2: #b3b3ba;
+  --text-3: #8e8e96;
+  --accent:      #0a6fdc;
+  --accent-text: #66acff;
+  --bg-input: rgba(0,0,0,.28);
+  --bg-glass: rgba(43,43,47,.86);
+  --ring-accent: 0 0 0 4px rgba(10,132,255,.22);
+  --shadow-panel: 0 0 0 1px rgba(255,255,255,.07), 0 1px 0 rgba(0,0,0,.30);
+  --shadow-float: 0 0 0 1px rgba(255,255,255,.08), 0 16px 48px -12px rgba(0,0,0,.60);
+}
+:root[data-skin='mac'][data-theme='light'] {
+  --bg-window:   #e9e9ec;
+  --bg-bar:      #f5f5f7;
+  --bg-sidebar:  #ececef;
+  --bg-panel:    #ffffff;
+  --bg-elevated: #ffffff;
+  --bg-hover:    rgba(0,0,0,.05);
+  --bg-active:   rgba(0,0,0,.08);
+  --bg-selected: rgba(0,113,227,.12);
+  --border:        rgba(0,0,0,.10);
+  --border-strong: rgba(0,0,0,.18);
+  --text:   #1d1d1f;
+  --text-2: #515157;
+  --text-3: #7c7c83;
+  --accent:      #0071e3;
+  --accent-text: #0064ca;
+  --bg-input: rgba(0,0,0,.03);
+  --bg-glass: rgba(236,236,239,.88);
+}
+
+/* 方向 C「现代圆润」：带一点紫的石墨底，靛紫强调，大圆角、大留白、
+   字号与行高整体放大一档。 */
+:root[data-skin='soft'] {
+  --text-xs: 12px;   --text-xs-lh: 18px;
+  --text-sm: 14px;   --text-sm-lh: 21px;
+  --text-base: 15px; --text-base-lh: 23px;
+  --text-lg: 17px;   --text-lg-lh: 25px;
+  --text-xl: 21px;   --text-xl-lh: 30px;
+  --radius-sm: 8px;
+  --radius-control: 10px;
+  --radius-panel: 16px;
+  --radius-xl: 20px;
+  --inset: 12px;
+  --h-control: 34px;
+  --h-row: 40px;
+  --h-tabs: 44px;
+}
+:root[data-skin='soft'], :root[data-skin='soft'][data-theme='dark'] {
+  --bg-window:   #141318;
+  --bg-bar:      #191821;
+  --bg-sidebar:  #1b1a23;
+  --bg-panel:    #1f1e28;
+  --bg-elevated: #2b2a37;
+  --bg-hover:    rgba(255,255,255,.06);
+  --bg-active:   rgba(255,255,255,.10);
+  --bg-selected: rgba(122,104,255,.20);
+  --border:        rgba(255,255,255,.09);
+  --border-strong: rgba(255,255,255,.17);
+  --text:   #f4f3f8;
+  --text-2: #b4b2c2;
+  --text-3: #8b89a0;
+  --accent:      #6a58f0;
+  --accent-text: #b9adff;
+  --bg-input: rgba(0,0,0,.26);
+  --bg-glass: rgba(31,30,40,.78);
+  --ring-accent: 0 0 0 4px rgba(122,104,255,.22);
+  --shadow-panel: 0 0 0 1px rgba(255,255,255,.06), 0 2px 6px rgba(0,0,0,.30), 0 20px 48px -20px rgba(0,0,0,.60);
+  --shadow-float: 0 0 0 1px rgba(255,255,255,.08), 0 28px 72px -16px rgba(0,0,0,.72);
+}
+:root[data-skin='soft'][data-theme='light'] {
+  --bg-window:   #f2f0f6;
+  --bg-bar:      #faf9fc;
+  --bg-sidebar:  #f1eff7;
+  --bg-panel:    #ffffff;
+  --bg-elevated: #ffffff;
+  --bg-hover:    rgba(28,27,34,.05);
+  --bg-active:   rgba(28,27,34,.08);
+  --bg-selected: rgba(91,76,224,.12);
+  --border:        rgba(28,27,34,.10);
+  --border-strong: rgba(28,27,34,.18);
+  --text:   #1c1b22;
+  --text-2: #54525f;
+  --text-3: #7f7d8e;
+  --accent:      #5b4ce0;
+  --accent-text: #4a3bd1;
+  --bg-input: rgba(28,27,34,.03);
+  --bg-glass: rgba(255,255,255,.75);
+}

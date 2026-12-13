@@ -20,6 +20,25 @@ snap() {
   name="$1"; query="$2"; w="$3"; h="$4"
   /tmp/creance-wk-snap "http://127.0.0.1:18080/design-mock.html?s=${query}&motion=0" "$w" "$h" "$OUT/${name}.png" 2>/dev/null
 }
+# 视觉方向稿（data-skin）：SKINS=1 只截方向稿对比集——三套方向（base 即
+# 方向 A，不带 skin）× 深浅两主题 × 六个画面。方向稿不进回归基线，
+# check-visual.sh 不带这个开关。
+if [ "${SKINS:-0}" = "1" ]; then
+  for skin in base mac soft; do
+    sk=""
+    if [ "$skin" != base ]; then sk="&skin=$skin"; fi
+    for theme in dark light; do
+      snap "skin-${skin}-s2-${theme}-1440x900"        "s2&theme=${theme}${sk}" 1440 900
+      snap "skin-${skin}-s2-native-${theme}-1440x900" "s2&theme=${theme}&native=1${sk}" 1440 900
+      snap "skin-${skin}-s3-${theme}-1440x900"        "s3&theme=${theme}${sk}" 1440 900
+      snap "skin-${skin}-s4-${theme}-1440x900"        "s4&theme=${theme}${sk}" 1440 900
+      snap "skin-${skin}-s5-${theme}-1440x900"        "s5&theme=${theme}${sk}" 1440 900
+      snap "skin-${skin}-palette-${theme}-1440x900"   "palette&theme=${theme}${sk}" 1440 900
+    done
+  done
+  echo "wrote $OUT"
+  exit 0
+fi
 snap s1a-dark-1440x900 's1&theme=dark' 1440 900
 snap s1b-dark-1440x900 's1b&theme=dark' 1440 900
 snap s2-dark-1440x900 's2&theme=dark' 1440 900

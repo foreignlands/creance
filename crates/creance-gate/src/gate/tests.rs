@@ -1,5 +1,6 @@
 use super::client::*;
 use super::daemon::*;
+use super::probe::*;
 use super::*;
 use sha2::Digest;
 use std::fs;
@@ -78,9 +79,13 @@ fn gate_lifecycle_over_the_private_socket() {
     assert_eq!(status.wire.state, WireState::Syncing);
     let check_id = status.check_id.clone();
 
-    // A synced fallback marker plus an owned live ssh pid is the smallest
-    // honest ready shape; killing the process degrades without moving the
-    // marker. This pins readiness to transport evidence, not the file alone.
+    // A synced fallback marker plus an owned live ssh pid used to be the
+    // whole ready shape. F-144: those are exactly the facts that stay true
+    // after an environment restart while the guest's own route is gone, so
+    // they now only bring the wire up to "waiting for the guest". The guest
+    // is probed while Open (see the F-144 tests below); a Checking window
+    // therefore tops out at syncing, and killing the transport still
+    // degrades without moving the marker.
     fs::write(
         creance_vm::paths::join(&instance_dir, ".wire-synced"),
         "PORT=17896\nMIGRATE-v1",
@@ -92,7 +97,7 @@ fn gate_lifecycle_over_the_private_socket() {
         .unwrap();
     let tunnel_pid = creance_vm::pidfile::proxy_pid_file(&profile, "tunnel.pid");
     creance_vm::pidfile::write(&tunnel_pid, owned.id() as i32).unwrap();
-    assert_eq!(client.status().unwrap().wire.state, WireState::Ready);
+    assert_eq!(client.status().unwrap().wire.state, WireState::Syncing);
     owned.kill().unwrap();
     owned.wait().unwrap();
     assert_eq!(client.status().unwrap().wire.state, WireState::Degraded);
@@ -819,18 +824,76 @@ fn open_gate_with_report(
     handle
 }
 
-fn inject_sample(
-    handle: &GateHandle,
-    result: Result<
-        (
-            creance_vm::config::Config,
-            creance_net::trace::ExitSample,
-            bool,
-        ),
-        String,
-    >,
-) {
-    lock_or_recover(&handle.gate.evidence).result = Some(result);
+type SampleOutcome = Result<
+    (
+        creance_vm::config::Config,
+        creance_net::trace::ExitSample,
+        bool,
+    ),
+    String,
+>;
+
+/// Lands a sample the way the real sampler does: tagged with the epoch it
+/// was launched under — here the authorization that is open right now.
+fn inject_sample(handle: &GateHandle, outcome: SampleOutcome) {
+    let epoch = lock_or_recover(&handle.gate.inner).epoch;
+    inject_sample_launched_under(handle, epoch, outcome);
+}
+
+/// Lands a sample tagged with an EARLIER authorization, i.e. a sampler that
+/// was in flight when the gate closed and finishes afterwards.
+fn inject_sample_launched_under(handle: &GateHandle, epoch: u64, outcome: SampleOutcome) {
+    lock_or_recover(&handle.gate.evidence).result = Some(SampledExit { epoch, outcome });
+}
+
+/// Waits until a watchdog tick has taken the landed sample. The slot holds
+/// one sample: injecting the next one on a fixed sleep can overwrite the
+/// previous one before the tick gets to it, and the first ticks after an
+/// open are slow (the wire is being raised).
+fn wait_sample_taken(handle: &GateHandle) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while lock_or_recover(&handle.gate.evidence).result.is_some() {
+        assert!(
+            Instant::now() < deadline,
+            "the watchdog never took the landed sample"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Re-authorizes the same gate the way a fresh gate-open flow leaves it: a
+/// check window, then Open with a report bound to the new window. Returns the
+/// new authorization's epoch.
+fn reauthorize(handle: &GateHandle, lease: Duration, country: &str, ip: &str) -> u64 {
+    {
+        let mut inner = lock_or_recover(&handle.gate.inner);
+        inner.state = GateState::Checking;
+        inner.opened_at = Some(Instant::now());
+        inner.lease_started_at = Some(Instant::now());
+        inner.authorized_at = None;
+        inner.lease = CHECK_LEASE;
+        inner.check_id = "reauthorized-window".to_owned();
+    }
+    let mut inner = lock_or_recover(&handle.gate.inner);
+    inner.state = GateState::Open;
+    inner.opened_at = Some(Instant::now());
+    inner.lease_started_at = Some(Instant::now());
+    inner.authorized_at = Some(Instant::now());
+    inner.lease = lease;
+    inner.recorded = Some(test_config());
+    let checks = [
+        ("exit_country".to_owned(), country.to_owned()),
+        ("exit_ip".to_owned(), ip.to_owned()),
+    ]
+    .into_iter()
+    .collect();
+    inner.report = Some(SafetyReport {
+        report_id: "r2".to_owned(),
+        run_id: handle.gate.run_id.clone(),
+        created_at: 1,
+        checks,
+    });
+    inner.epoch
 }
 
 fn test_config() -> creance_vm::config::Config {
@@ -937,18 +1000,18 @@ fn open_lease_survives_101_seconds() {
                 inner.lease_started_at.map(|t| t.elapsed()),
             )
         };
-        let (streak, ticks, ev_epoch) = {
+        let (streak, ticks, in_flight) = {
             let ev = lock_or_recover(&handle.gate.evidence);
-            (ev.streak, ev.ticks, ev.epoch)
+            (ev.streak, ev.ticks, ev.in_flight)
         };
         println!(
-            "t={:?} state={:?} reason={:?} streak={} ticks={} ev_epoch={} inner_epoch={} lease_started={:?}",
+            "t={:?} state={:?} reason={:?} streak={} ticks={} in_flight={:?} inner_epoch={} lease_started={:?}",
             start.elapsed(),
             state,
             reason,
             streak,
             ticks,
-            ev_epoch,
+            in_flight,
             inner_epoch,
             opened
         );
@@ -995,14 +1058,29 @@ fn open_lease_soak_five_minutes() {
 #[test]
 fn failed_sample_does_not_renew_lease() {
     let (profile, config_path) = prepare_profile();
-    let handle = open_gate_with_report(
-        &profile,
-        &config_path,
-        "lease-fail",
-        Duration::from_millis(1500),
-    );
+    let handle =
+        open_gate_with_report(&profile, &config_path, "lease-fail", Duration::from_secs(3));
+    let started = lock_or_recover(&handle.gate.inner).lease_started_at;
     std::thread::sleep(Duration::from_millis(600));
     inject_sample(&handle, Err("upstream jitter".to_owned()));
+    // The sample is judged on a tick within ~0.5s. A failure must leave the
+    // lease clock exactly where it was: asserted on the clock itself, since
+    // a one-off renewal used to hide inside the window this test waited out
+    // before the gate expired anyway (F-143 mu1).
+    std::thread::sleep(Duration::from_millis(900));
+    {
+        let inner = lock_or_recover(&handle.gate.inner);
+        assert_eq!(inner.state, GateState::Open);
+        assert_eq!(
+            inner.lease_started_at, started,
+            "a failed sample must not move the lease clock"
+        );
+    }
+    assert_eq!(
+        lock_or_recover(&handle.gate.evidence).streak,
+        0,
+        "a failed sample must reset the passing streak"
+    );
     // Failure neither convicts nor renews: the dead-man switch fires on time.
     let deadline = Instant::now() + Duration::from_secs(3);
     let state = loop {
@@ -1089,6 +1167,249 @@ fn no_baseline_means_no_samples_no_renewal() {
 }
 
 #[test]
+fn no_baseline_never_launches_a_sampler() {
+    // F-143 mu3：没有国别基线就不该发射采样。直接把节拍计数拨到发射
+    // 线上——发射过就会归零，没发射就一直往上数。
+    let (profile, config_path) = prepare_profile();
+    let handle = open_gate_with_report(&profile, &config_path, "lease-nobase-launch", OPEN_LEASE);
+    lock_or_recover(&handle.gate.inner).report = Some(SafetyReport {
+        report_id: "r".to_owned(),
+        run_id: handle.gate.run_id.clone(),
+        created_at: 1,
+        checks: Default::default(),
+    });
+    lock_or_recover(&handle.gate.evidence).ticks = EVIDENCE_EVERY_TICKS;
+    std::thread::sleep(Duration::from_millis(1300));
+    {
+        let ev = lock_or_recover(&handle.gate.evidence);
+        assert!(
+            ev.ticks >= EVIDENCE_EVERY_TICKS,
+            "the tick counter was reset: something launched without a baseline (ticks={})",
+            ev.ticks
+        );
+        assert_eq!(ev.in_flight, None);
+    }
+    let inner = lock_or_recover(&handle.gate.inner);
+    assert_eq!(inner.state, GateState::Open);
+    assert!(
+        !inner.counts.contains_key("exit_sample_failed"),
+        "a sample was taken and failed: {:?}",
+        inner.counts
+    );
+    drop(inner);
+    drop(handle);
+    fs::remove_dir_all(&profile).unwrap();
+}
+
+#[test]
+fn sampler_left_in_flight_by_a_closed_authorization_does_not_block_the_next_one() {
+    // 关闸不再复位证据槽，所以上一代的在途标记会留在槽里。它不能挡住
+    // 新一代的采样：在途判定按代际比对。
+    let (profile, config_path) = prepare_profile();
+    let handle = open_gate_with_report(&profile, &config_path, "lease-stale-inflight", OPEN_LEASE);
+    let current = lock_or_recover(&handle.gate.inner).epoch;
+    {
+        let mut ev = lock_or_recover(&handle.gate.evidence);
+        ev.ticks = EVIDENCE_EVERY_TICKS;
+        ev.in_flight = Some(current.wrapping_sub(1));
+    }
+    std::thread::sleep(Duration::from_millis(1300));
+    let ev = lock_or_recover(&handle.gate.evidence);
+    assert!(
+        ev.ticks < EVIDENCE_EVERY_TICKS,
+        "no sampler launched for the new authorization (ticks={:?}, in_flight={:?})",
+        ev.ticks,
+        ev.in_flight
+    );
+    drop(ev);
+    drop(handle);
+    fs::remove_dir_all(&profile).unwrap();
+}
+
+#[test]
+fn stale_sample_launched_before_close_cannot_convict_the_reopened_gate() {
+    // F-142：关闸那一刻在途的旧采样，在重新授权之后才落地。它属于上一
+    // 代授权（基线 US，实测到漂移出口 DE）；新一代（基线 JP）不能被它
+    // 判死。
+    let (profile, config_path) = prepare_profile();
+    let handle = open_gate_with_report(
+        &profile,
+        &config_path,
+        "lease-stale-convict",
+        Duration::from_secs(600),
+    );
+    let instance_dir = creance_vm::paths::join(&profile, "qemu/lease-vm");
+    let launch_epoch = {
+        let mut ev = lock_or_recover(&handle.gate.evidence);
+        let epoch = lock_or_recover(&handle.gate.inner).epoch;
+        ev.in_flight = Some(epoch);
+        epoch
+    };
+    let drifted = Ok((
+        creance_vm::config::Config::default(),
+        creance_net::trace::ExitSample {
+            ip: "9.9.9.9".to_owned(),
+            country: "DE".to_owned(),
+        },
+        true,
+    ));
+    // 关闸走真实的控制通路；随后像一次新的开闸流程那样重新授权。
+    GateClient::open(&instance_dir)
+        .unwrap()
+        .close("F-142 关闸")
+        .unwrap();
+    let reopened = reauthorize(&handle, Duration::from_secs(600), "JP", "8.8.8.8");
+    assert!(
+        reopened > launch_epoch,
+        "close must advance the epoch: launch={launch_epoch} reopened={reopened}"
+    );
+    // 迟到的落地发生在重新授权之后。
+    inject_sample_launched_under(&handle, launch_epoch, drifted);
+    wait_sample_taken(&handle);
+    let inner = lock_or_recover(&handle.gate.inner);
+    assert_eq!(
+        inner.state,
+        GateState::Open,
+        "a sample of the closed authorization must not convict the new one: {:?}",
+        inner.reason
+    );
+    assert_eq!(
+        inner.counts.get("exit_sample_stale"),
+        Some(&1),
+        "the late sample is counted as stale, not judged: {:?}",
+        inner.counts
+    );
+    drop(inner);
+    drop(handle);
+    fs::remove_dir_all(&profile).unwrap();
+}
+
+#[test]
+fn stale_passing_sample_cannot_renew_or_shorten_the_new_requirement() {
+    // F-142 的另一半：迟到的旧样本恰好通过时，不能给新一代续约，也不
+    // 能替它攒连续计数。上一代先攒下一格；新一代之后拿到「一枚旧样本 +
+    // 一枚本代样本」，租期时钟必须一动不动。
+    let (profile, config_path) = prepare_profile();
+    let handle = open_gate_with_report(
+        &profile,
+        &config_path,
+        "lease-stale-renew",
+        Duration::from_secs(600),
+    );
+    let instance_dir = creance_vm::paths::join(&profile, "qemu/lease-vm");
+    let launch_epoch = lock_or_recover(&handle.gate.inner).epoch;
+    inject_sample(&handle, us_sample());
+    std::thread::sleep(Duration::from_millis(900));
+    assert_eq!(lock_or_recover(&handle.gate.evidence).streak, 1);
+    GateClient::open(&instance_dir)
+        .unwrap()
+        .close("F-142 关闸")
+        .unwrap();
+    reauthorize(&handle, Duration::from_secs(600), "US", "1.2.3.4");
+    let reopened_at = lock_or_recover(&handle.gate.inner).lease_started_at;
+    inject_sample_launched_under(&handle, launch_epoch, us_sample());
+    wait_sample_taken(&handle);
+    inject_sample(&handle, us_sample());
+    wait_sample_taken(&handle);
+    {
+        let inner = lock_or_recover(&handle.gate.inner);
+        assert_eq!(inner.state, GateState::Open, "{:?}", inner.reason);
+        assert_eq!(
+            inner.lease_started_at, reopened_at,
+            "one stale and one fresh passing sample must not renew"
+        );
+    }
+    let ev = lock_or_recover(&handle.gate.evidence);
+    assert_eq!(ev.streak, 1, "only the fresh sample counts");
+    assert_eq!(ev.streak_epoch, lock_or_recover(&handle.gate.inner).epoch);
+    drop(ev);
+    drop(handle);
+    fs::remove_dir_all(&profile).unwrap();
+}
+
+#[test]
+fn hard_cap_closes_the_gate_however_many_samples_renew() {
+    // F-143 mu5：单次授权硬上限。30 分钟等不起，把上限缩到 2 秒；租期
+    // 靠不断注入的通过样本一直续着，所以收闸的只能是硬上限。
+    let (profile, config_path) = prepare_profile();
+    let handle = open_gate_with_report(&profile, &config_path, "lease-hard-cap", OPEN_LEASE);
+    lock_or_recover(&handle.gate.inner).open_max = Duration::from_secs(2);
+    assert_eq!(handle.gate.status().max_open_s, 2);
+    let first_clock = lock_or_recover(&handle.gate.inner).lease_started_at;
+    let started = Instant::now();
+    let mut renewed = false;
+    let (state, reason) = loop {
+        std::thread::sleep(Duration::from_millis(500));
+        inject_sample(&handle, us_sample());
+        let inner = lock_or_recover(&handle.gate.inner);
+        renewed |= inner
+            .lease_started_at
+            .is_some_and(|t| Some(t) != first_clock);
+        if inner.state == GateState::Closed || started.elapsed() > Duration::from_secs(6) {
+            break (inner.state.clone(), inner.reason.clone());
+        }
+    };
+    assert!(
+        renewed,
+        "the lease must have been renewed, or the cap is not what this test measures"
+    );
+    assert_eq!(
+        state,
+        GateState::Closed,
+        "the one-shot cap must close the gate"
+    );
+    assert!(reason.contains("硬上限"), "{reason}");
+    drop(handle);
+    fs::remove_dir_all(&profile).unwrap();
+}
+
+#[test]
+fn stale_failed_sample_is_not_a_failure_of_the_new_authorization() {
+    // F-142：上一代迟到的失败样本同样不入判——既不计成本代的采样失败，
+    // 也不打断本代的连续计数。
+    let (profile, config_path) = prepare_profile();
+    let handle = open_gate_with_report(
+        &profile,
+        &config_path,
+        "lease-stale-fail",
+        Duration::from_secs(600),
+    );
+    let instance_dir = creance_vm::paths::join(&profile, "qemu/lease-vm");
+    let launch_epoch = lock_or_recover(&handle.gate.inner).epoch;
+    GateClient::open(&instance_dir)
+        .unwrap()
+        .close("F-142 关闸")
+        .unwrap();
+    reauthorize(&handle, Duration::from_secs(600), "US", "1.2.3.4");
+    inject_sample_launched_under(
+        &handle,
+        launch_epoch,
+        Err("closed authorization: upstream jitter".to_owned()),
+    );
+    wait_sample_taken(&handle);
+    inject_sample(&handle, us_sample());
+    wait_sample_taken(&handle);
+    {
+        let inner = lock_or_recover(&handle.gate.inner);
+        assert_eq!(inner.state, GateState::Open, "{:?}", inner.reason);
+        assert!(
+            !inner.counts.contains_key("exit_sample_failed"),
+            "a stale failure was booked against the new authorization: {:?}",
+            inner.counts
+        );
+        assert_eq!(
+            inner.counts.get("exit_sample_stale"),
+            Some(&1),
+            "{:?}",
+            inner.counts
+        );
+    }
+    assert_eq!(lock_or_recover(&handle.gate.evidence).streak, 1);
+    drop(handle);
+    fs::remove_dir_all(&profile).unwrap();
+}
+
+#[test]
 fn renewal_source_pins() {
     // 源码钉：续约行必须在 verdict 判定之后、close 之外的 else 分支里——
     // 移到判定之前会让定罪样本也续约（3 号变异的行为测试已覆盖，此钉
@@ -1103,6 +1424,66 @@ fn renewal_source_pins() {
         .find("inner.close(&reason)")
         .expect("close in verdict branch");
     assert!(verdict + close_idx < renew, "close must precede renewal");
+}
+
+#[test]
+fn evidence_epoch_source_pins() {
+    // F-142：证据的代际在发射时随结果一起记下，入判时与当前代际比对；
+    // 关闸路径不再碰证据槽——曾经的重打标就是把旧样本洗成新证据的地方。
+    let prod = include_str!("core.rs");
+    assert_eq!(prod.matches("SampledExit {").count(), 1, "{prod}");
+    assert!(
+        prod.contains("ev.result = Some(SampledExit { epoch, outcome });"),
+        "the landed sample carries its launch epoch"
+    );
+    assert!(
+        prod.contains(".is_none_or(|landed| landed.epoch <= epoch)"),
+        "a late sampler of an older authorization must not displace a newer landed sample"
+    );
+    assert_eq!(
+        prod.matches("if sampled.epoch == inner.epoch =>").count(),
+        2,
+        "the passing arm and the failing arm are both gated on the launch epoch"
+    );
+    assert!(
+        !prod.contains("ev.epoch"),
+        "no shared evidence epoch: the slot must not be able to vouch for itself"
+    );
+    // 发射代际与基线取自同一份授权快照，并且早于在途标记。
+    let snapshot = prod
+        .find("let (epoch, has_baseline) = {")
+        .expect("launch snapshot");
+    let launch = prod
+        .find("ev.in_flight = Some(epoch);")
+        .expect("launch mark");
+    assert!(snapshot < launch, "snapshot then launch");
+    // 关闸只推进代际。
+    let close_with = prod.find("fn close_with(").expect("close_with");
+    let close_locked = prod[close_with..].find("fn close_locked").unwrap() + close_with;
+    assert!(
+        prod[close_with..close_locked].contains("inner.close(reason);")
+            && !prod[close_with..close_locked].contains("evidence"),
+        "closing must not touch the evidence slot"
+    );
+    // F-143 mu5：硬上限的比较行钉死，收闸紧随其后，且排在租期检查之前。
+    assert_eq!(
+        prod.lines()
+            .filter(|l| l.trim() == "&& authorized.elapsed() > inner.open_max")
+            .count(),
+        1
+    );
+    let cap = prod.find("authorized.elapsed() > inner.open_max").unwrap();
+    let cap_close = cap
+        + prod[cap..]
+            .find("单次授权硬上限")
+            .expect("the cap closes the gate");
+    let lease_check = prod
+        .find("inner.lease_started_at.unwrap_or(opened).elapsed() > lease")
+        .unwrap();
+    assert!(
+        cap < cap_close && cap_close < lease_check,
+        "the cap closes the gate before the lease check runs"
+    );
 }
 
 #[test]
@@ -1289,13 +1670,21 @@ fn watchdog_fuse_source_pins() {
     );
     // 30: unchanged from before the lease work — the old evidence_ticks
     // counter was removed from the watchdog region, but `close_locked`
-    // added one `let mut inner`.
-    assert_eq!(prod.matches("let mut").count(), 30, "{prod}");
+    // added one `let mut inner`. 31 since F-142: the sampler thread holds
+    // the slot (`let mut ev`) so a landed result is stored under its launch
+    // epoch, and only when it does not displace a newer one. 34 since
+    // F-144: the guest probe's tick takes the probe lock (`let mut probe`),
+    // counts a judged verdict (`let mut inner`), and its thread lands the
+    // answer under the same lock (`let mut probe`); all sit after the fuse
+    // and hold no fuse state.
+    assert_eq!(prod.matches("let mut").count(), 34, "{prod}");
     // splice 的 dead 旗占两枚 `= true;`（F-R33-1/3 修复）——原 3 + 2。
-    assert_eq!(prod.matches("= true;").count(), 5, "{prod}");
-    // `let mut dead = false;` 占一枚（F-R33-1/3）；第 5 枚是
-    // close_with 里的 `ev.in_flight = false;`（关闸清空采样状态）。
-    assert_eq!(prod.matches("= false;").count(), 5, "{prod}");
+    // 在途标记自 F-142 起是 `Some(epoch)`，不再占一枚：原 5 → 4。
+    assert_eq!(prod.matches("= true;").count(), 4, "{prod}");
+    // `let mut dead = false;` 占一枚（F-R33-1/3）；close_with 不再复位
+    // 证据槽（F-142：证据按代际失效，不靠清空），巡检节拍里的在途标记
+    // 也成了 `Option<u64>`——原 5 枚里属于 core.rs 的两枚随之消失。
+    assert_eq!(prod.matches("= false;").count(), 3, "{prod}");
     for needle in ["mem::take", "u32::from"] {
         assert!(!prod.contains(needle), "fuse softener in prod: {needle}");
     }
@@ -1360,9 +1749,25 @@ fn watchdog_fuse_source_pins() {
         prod.contains("ev.ticks >= EVIDENCE_EVERY_TICKS"),
         "15s sampling interval"
     );
+    // F-142 / F-143：发射条件整行钉死——到点、本代没有在途采样、有基线，
+    // 三者缺一不可（`has_baseline` 曾只靠"文本在场"钉，被局部变量骗过）。
+    assert_eq!(
+        prod.lines()
+            .filter(|l| l.trim() == "&& ev.in_flight != Some(epoch)")
+            .count(),
+        1,
+        "a sampler in flight from ANOTHER epoch must not block this one"
+    );
     assert!(
-        prod.contains("ev.in_flight = true"),
-        "sampler de-dup flag set"
+        prod.contains("\n                        && has_baseline\n                    {\n"),
+        "baseline gate is the last conjunct of the launch condition: {prod}"
+    );
+    assert_eq!(
+        prod.lines()
+            .filter(|l| l.trim() == "ev.in_flight = Some(epoch);")
+            .count(),
+        1,
+        "the in-flight mark records the launch epoch"
     );
     assert!(
         prod.contains("creance_net::trace::sample_pair("),
@@ -1756,6 +2161,7 @@ fn status_exposes_wall_open_time_and_lease_remaining() {
         lease_started_at: Some(Instant::now() - Duration::from_secs(5)),
         lease: Duration::from_secs(60),
         authorized_at: Some(Instant::now()),
+        open_max: OPEN_MAX,
         report: None,
         check_id: String::new(),
         counts: std::collections::BTreeMap::new(),
@@ -1780,4 +2186,564 @@ fn status_exposes_wall_open_time_and_lease_remaining() {
     let closed = inner.status("run");
     assert_eq!(closed.opened_at, 0);
     assert_eq!(closed.lease_remaining_s, 0);
+}
+
+// ---------------------------------------------------------------------------
+// 客体侧通路确认（F-144）。宿主的三件事实（材料标记、隧道 pidfile、核心
+// 监听）在环境重启后可以全部为真，而客体的出口路由已经不在。所以「就绪」
+// 必须由客体自己说；客体报告路由缺失时，从客体会话用户自己的身份重起
+// 出口核心。wire 只影响呈现与自愈，不参与授权——每条测试都盯住这一点。
+// ---------------------------------------------------------------------------
+
+/// 测试用的替身：按脚本应答探测，并记下被要求做了什么。应答是纯函数，
+/// 探测之间互不排队：一次探测"睡着"时别的探测照常落地，这才是真实客体
+/// 的样子。替身若串行应答，迟到的旧探测会和下一次探测前后脚落地、被它
+/// 顶掉，永远轮不到被评判——这样的测试抓不住"旧代际被当成当前代际"的
+/// 变异（F-144 变异验证里的 w3/w4 就是这么漏过去的）。
+/// `healing()` 模拟「核心重起之后路由回来了」。
+type Answer = Arc<dyn Fn(u32) -> Result<&'static str, &'static str> + Send + Sync>;
+
+struct FakeGuest {
+    answer: Answer,
+    heal_after_restart: bool,
+    probes: std::sync::atomic::AtomicU32,
+    restarts: std::sync::atomic::AtomicU32,
+}
+
+impl FakeGuest {
+    fn new(
+        answer: impl Fn(u32) -> Result<&'static str, &'static str> + Send + Sync + 'static,
+    ) -> Arc<Self> {
+        Arc::new(FakeGuest {
+            answer: Arc::new(answer),
+            heal_after_restart: false,
+            probes: Default::default(),
+            restarts: Default::default(),
+        })
+    }
+
+    fn always(line: &'static str) -> Arc<Self> {
+        Self::new(move |_| Ok(line))
+    }
+
+    fn healing(mut self: Arc<Self>) -> Arc<Self> {
+        Arc::get_mut(&mut self)
+            .expect("not shared yet")
+            .heal_after_restart = true;
+        self
+    }
+
+    fn probes(&self) -> u32 {
+        self.probes.load(Ordering::SeqCst)
+    }
+
+    fn restarts(&self) -> u32 {
+        self.restarts.load(Ordering::SeqCst)
+    }
+}
+
+impl GuestExec for FakeGuest {
+    fn probe(&self, _: Duration) -> Result<String, String> {
+        let n = self.probes.fetch_add(1, Ordering::SeqCst) + 1;
+        if self.heal_after_restart && self.restarts() > 0 {
+            return Ok("creance-wire-probe v1 route".to_owned());
+        }
+        (self.answer)(n).map(str::to_owned).map_err(str::to_owned)
+    }
+
+    fn restart_egress_core(&self, _: Duration) -> Result<String, String> {
+        self.restarts.fetch_add(1, Ordering::SeqCst);
+        Ok(String::new())
+    }
+}
+
+const ROUTE_LINE: &str = "creance-wire-probe v1 route";
+const NOROUTE_LINE: &str = "creance-wire-probe v1 noroute";
+const COREDOWN_LINE: &str = "creance-wire-probe v1 coredown";
+const NOMATERIAL_LINE: &str = "creance-wire-probe v1 nomaterial";
+
+/// A process that is killed and reaped when the guard drops, so a failed
+/// assertion does not leak it.
+struct OwnedProcess(std::process::Child);
+
+impl Drop for OwnedProcess {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn lease_vm_dir(profile: &str) -> String {
+    creance_vm::paths::join(profile, "qemu/lease-vm")
+}
+
+/// Makes the host's own facts true: the synced-material marker and an
+/// alive tunnel pid.
+fn host_wire_ready(handle: &GateHandle, instance_dir: &str) -> (OwnedProcess, String) {
+    let port = handle.gate.proxy_port;
+    fs::write(
+        creance_vm::paths::join(instance_dir, ".wire-synced"),
+        format!("PORT={port}\nMIGRATE-v1"),
+    )
+    .unwrap();
+    let child = std::process::Command::new("tail")
+        .args(["-f", "/dev/null"])
+        .spawn()
+        .unwrap();
+    let pid_file = creance_vm::pidfile::proxy_pid_file(&handle.gate.profile_dir, "tunnel.pid");
+    creance_vm::pidfile::write(&pid_file, child.id() as i32).unwrap();
+    (OwnedProcess(child), pid_file)
+}
+
+fn install_guest(handle: &GateHandle, guest: Arc<dyn GuestExec>) {
+    *lock_or_recover(&handle.gate.guest) = guest;
+}
+
+/// The cadences CI can wait out: a probe every 3s, the one after a repair
+/// after 1s, at most two repairs a second apart.
+fn fast_probe_policy() -> ProbePolicy {
+    ProbePolicy {
+        every: 6,
+        after_heal: 2,
+        fresh: Duration::from_secs(45),
+        stuck: Duration::from_secs(30),
+        max_heals: 2,
+        heal_spacing: Duration::from_secs(1),
+    }
+}
+
+fn wire_of(handle: &GateHandle) -> WireHealth {
+    handle.gate.status().wire
+}
+
+fn wait_until(mut done: impl FnMut() -> bool, secs: u64, what: &str) {
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    while !done() {
+        assert!(Instant::now() < deadline, "{what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Waits for the wire to reach `want`; panics at the deadline.
+fn wait_wire(handle: &GateHandle, want: WireState, secs: u64) -> WireHealth {
+    wait_until(
+        || wire_of(handle).state == want,
+        secs,
+        &format!("the wire never reached {want:?}: {:?}", wire_of(handle)),
+    );
+    wire_of(handle)
+}
+
+/// Asserts the wire keeps clear of `unwanted` for `for_`.
+fn wire_stays_out_of(handle: &GateHandle, unwanted: WireState, for_: Duration) {
+    let deadline = Instant::now() + for_;
+    while Instant::now() < deadline {
+        let wire = wire_of(handle);
+        assert_ne!(
+            wire.state, unwanted,
+            "the wire must stay clear of {unwanted:?}: {wire:?}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn teardown(handle: GateHandle, profile: &str, pid_file: &str) {
+    let _ = fs::remove_file(pid_file);
+    drop(handle);
+    fs::remove_dir_all(profile).unwrap();
+}
+
+fn count_of(handle: &GateHandle, key: &str) -> u64 {
+    lock_or_recover(&handle.gate.inner)
+        .counts
+        .get(key)
+        .copied()
+        .unwrap_or(0)
+}
+
+#[test]
+fn ready_needs_the_guest_to_say_so() {
+    // The F-144 shape: every host-side fact is true. That used to be
+    // "ready" — over a guest with no route out.
+    let (profile, config_path) = prepare_profile();
+    let instance_dir = lease_vm_dir(&profile);
+    let handle = open_gate_with_report(&profile, &config_path, "wire-confirm", OPEN_LEASE);
+    let guest = FakeGuest::new(|_| {
+        std::thread::sleep(Duration::from_millis(2500));
+        Ok(ROUTE_LINE)
+    });
+    install_guest(&handle, guest.clone());
+    let (_tunnel, pid_file) = host_wire_ready(&handle, &instance_dir);
+    // A probe is out and the host has nothing left to wait for: not ready,
+    // for as long as the guest has not answered.
+    wait_until(
+        || guest.probes() >= 1,
+        5,
+        "the watchdog never probed the guest",
+    );
+    wire_stays_out_of(&handle, WireState::Ready, Duration::from_millis(1200));
+    let ready = wait_wire(&handle, WireState::Ready, 6);
+    assert!(ready.detail.contains("客体已确认"), "{ready:?}");
+    teardown(handle, &profile, &pid_file);
+}
+
+#[test]
+fn missing_guest_route_is_repaired_from_the_guest_users_own_account() {
+    let (profile, config_path) = prepare_profile();
+    let instance_dir = lease_vm_dir(&profile);
+    let handle = open_gate_with_report(&profile, &config_path, "wire-heal", OPEN_LEASE);
+    let guest = FakeGuest::always(NOROUTE_LINE).healing();
+    install_guest(&handle, guest.clone());
+    lock_or_recover(&handle.gate.probe).policy = fast_probe_policy();
+    let (_tunnel, pid_file) = host_wire_ready(&handle, &instance_dir);
+
+    let degraded = wait_wire(&handle, WireState::Degraded, 6);
+    assert!(degraded.detail.contains("出口路由缺失"), "{degraded:?}");
+    wait_until(
+        || guest.restarts() == 1,
+        4,
+        "the guest core was not restarted",
+    );
+    // The repair is the wire's business alone: the gate stays as it was.
+    assert_eq!(lock_or_recover(&handle.gate.inner).state, GateState::Open);
+    let ready = wait_wire(&handle, WireState::Ready, 10);
+    assert!(ready.detail.contains("客体已确认"), "{ready:?}");
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(
+        guest.restarts(),
+        1,
+        "a route that came back must not be restarted again"
+    );
+    assert!(count_of(&handle, "wire_probe_noroute") >= 1);
+    assert!(count_of(&handle, "wire_probe_route") >= 1);
+    assert_eq!(
+        lock_or_recover(&handle.gate.inner).state,
+        GateState::Open,
+        "the wire never authorizes: a repaired gate is untouched"
+    );
+    teardown(handle, &profile, &pid_file);
+}
+
+#[test]
+fn repair_is_budgeted_per_authorization() {
+    let (profile, config_path) = prepare_profile();
+    let instance_dir = lease_vm_dir(&profile);
+    let handle = open_gate_with_report(&profile, &config_path, "wire-budget", OPEN_LEASE);
+    let guest = FakeGuest::always(NOROUTE_LINE);
+    install_guest(&handle, guest.clone());
+    lock_or_recover(&handle.gate.probe).policy = fast_probe_policy();
+    let (_tunnel, pid_file) = host_wire_ready(&handle, &instance_dir);
+
+    wait_until(
+        || guest.restarts() == 2,
+        10,
+        "the budgeted repairs never ran",
+    );
+    std::thread::sleep(Duration::from_millis(2500));
+    assert_eq!(
+        guest.restarts(),
+        2,
+        "repairs beyond the budget of one authorization must not run"
+    );
+    let exhausted = wire_of(&handle);
+    assert_eq!(exhausted.state, WireState::Degraded);
+    assert!(exhausted.detail.contains("未能恢复"), "{exhausted:?}");
+    // Display only: the gate is as open as before, for as long as its lease.
+    assert_eq!(lock_or_recover(&handle.gate.inner).state, GateState::Open);
+
+    // The next authorization starts with a fresh budget.
+    GateClient::open(&instance_dir)
+        .unwrap()
+        .close("reopen for a fresh repair budget")
+        .unwrap();
+    reauthorize(&handle, OPEN_LEASE, "US", "1.2.3.4");
+    let (_tunnel2, _pid2) = host_wire_ready(&handle, &instance_dir);
+    wait_until(
+        || guest.restarts() == 3,
+        6,
+        "the next authorization got no budget",
+    );
+    teardown(handle, &profile, &pid_file);
+}
+
+#[test]
+fn a_verdict_of_a_closed_authorization_confirms_nothing_for_the_next() {
+    let (profile, config_path) = prepare_profile();
+    let instance_dir = lease_vm_dir(&profile);
+    let handle = open_gate_with_report(&profile, &config_path, "wire-epoch", OPEN_LEASE);
+    // Probes 1 and 2 confirm the first authorization. Probe 3 is launched
+    // under it, takes a while, and reports a missing route — by which time
+    // the gate has closed and reopened.
+    let guest = FakeGuest::new(|n| {
+        if n == 3 {
+            std::thread::sleep(Duration::from_millis(1500));
+            return Ok(NOROUTE_LINE);
+        }
+        Ok(ROUTE_LINE)
+    });
+    install_guest(&handle, guest.clone());
+    lock_or_recover(&handle.gate.probe).policy = fast_probe_policy();
+    let (_tunnel, pid_file) = host_wire_ready(&handle, &instance_dir);
+    wait_wire(&handle, WireState::Ready, 6);
+    wait_until(|| guest.probes() >= 3, 12, "the third probe never launched");
+    let first_epoch = lock_or_recover(&handle.gate.inner).epoch;
+    GateClient::open(&instance_dir)
+        .unwrap()
+        .close("the authorization ends")
+        .unwrap();
+    let epoch = reauthorize(&handle, OPEN_LEASE, "US", "1.2.3.4");
+    assert_eq!(epoch, first_epoch + 1);
+    let (_tunnel2, _pid2) = host_wire_ready(&handle, &instance_dir);
+    // Nothing of the closed authorization may stand in for this one: its
+    // confirmation died with it, and the next tick has not judged yet.
+    assert_eq!(
+        wire_of(&handle).state,
+        WireState::Syncing,
+        "the previous authorization's confirmation is not this one's"
+    );
+    let ready = wait_wire(&handle, WireState::Ready, 8);
+    assert!(ready.detail.contains("客体已确认"), "{ready:?}");
+    // Give the late probe of the closed authorization time to land.
+    std::thread::sleep(Duration::from_millis(2000));
+    assert_eq!(lock_or_recover(&handle.gate.inner).epoch, epoch);
+    assert_eq!(
+        count_of(&handle, "wire_probe_noroute"),
+        0,
+        "a probe of a closed authorization must not be judged"
+    );
+    assert_eq!(
+        guest.restarts(),
+        0,
+        "a probe of a closed authorization must not trigger a repair"
+    );
+    assert_eq!(
+        wire_of(&handle).state,
+        WireState::Ready,
+        "the late probe must not have displaced the current confirmation"
+    );
+    teardown(handle, &profile, &pid_file);
+}
+
+#[test]
+fn a_dead_tunnel_path_is_reported_without_touching_the_guest_core() {
+    let (profile, config_path) = prepare_profile();
+    let instance_dir = lease_vm_dir(&profile);
+    let handle = open_gate_with_report(&profile, &config_path, "wire-coredown", OPEN_LEASE);
+    let guest = FakeGuest::always(COREDOWN_LINE);
+    install_guest(&handle, guest.clone());
+    lock_or_recover(&handle.gate.probe).policy = fast_probe_policy();
+    let (_tunnel, pid_file) = host_wire_ready(&handle, &instance_dir);
+    let degraded = wait_wire(&handle, WireState::Degraded, 6);
+    assert!(degraded.detail.contains("托管核心"), "{degraded:?}");
+    // Several probes come and go; the guest's core is not the suspect.
+    wait_until(|| guest.probes() >= 2, 8, "the watchdog stopped probing");
+    assert_eq!(
+        guest.restarts(),
+        0,
+        "a dead tunnel is not repaired by restarting the guest core"
+    );
+    assert_eq!(lock_or_recover(&handle.gate.inner).state, GateState::Open);
+    teardown(handle, &profile, &pid_file);
+}
+
+#[test]
+fn a_silent_guest_is_unknown_and_never_ready() {
+    let (profile, config_path) = prepare_profile();
+    let instance_dir = lease_vm_dir(&profile);
+    let handle = open_gate_with_report(&profile, &config_path, "wire-silent", OPEN_LEASE);
+    install_guest(
+        &handle,
+        FakeGuest::new(|_| Err("guest exec: no such instance")),
+    );
+    lock_or_recover(&handle.gate.probe).policy = fast_probe_policy();
+    let (_tunnel, pid_file) = host_wire_ready(&handle, &instance_dir);
+    let unknown = wait_wire(&handle, WireState::Unknown, 6);
+    assert!(unknown.detail.contains("没有回应"), "{unknown:?}");
+    wire_stays_out_of(&handle, WireState::Ready, Duration::from_millis(1500));
+    assert_eq!(lock_or_recover(&handle.gate.inner).state, GateState::Open);
+    teardown(handle, &profile, &pid_file);
+}
+
+#[test]
+fn a_confirmation_too_old_to_trust_stops_supporting_ready() {
+    let (profile, config_path) = prepare_profile();
+    let instance_dir = lease_vm_dir(&profile);
+    let handle = open_gate_with_report(&profile, &config_path, "wire-stale", OPEN_LEASE);
+    // The guest confirms once and then takes its time.
+    install_guest(
+        &handle,
+        FakeGuest::new(|n| {
+            if n > 1 {
+                std::thread::sleep(Duration::from_millis(2500));
+            }
+            Ok(ROUTE_LINE)
+        }),
+    );
+    lock_or_recover(&handle.gate.probe).policy = ProbePolicy {
+        every: 4,
+        fresh: Duration::from_secs(1),
+        ..fast_probe_policy()
+    };
+    let (_tunnel, pid_file) = host_wire_ready(&handle, &instance_dir);
+    wait_wire(&handle, WireState::Ready, 6);
+    // Ready rests on that one answer; a second later it is too old.
+    let unknown = wait_wire(&handle, WireState::Unknown, 5);
+    assert!(unknown.detail.contains("超过"), "{unknown:?}");
+    // And comes back on the next answer.
+    wait_wire(&handle, WireState::Ready, 8);
+    teardown(handle, &profile, &pid_file);
+}
+
+#[test]
+fn missing_material_in_the_guest_is_sent_again() {
+    let (profile, config_path) = prepare_profile();
+    let instance_dir = lease_vm_dir(&profile);
+    let handle = open_gate_with_report(&profile, &config_path, "wire-nomaterial", OPEN_LEASE);
+    let guest = FakeGuest::always(NOMATERIAL_LINE);
+    install_guest(&handle, guest.clone());
+    lock_or_recover(&handle.gate.probe).policy = fast_probe_policy();
+    let (_tunnel, pid_file) = host_wire_ready(&handle, &instance_dir);
+    let marker = creance_vm::paths::join(&instance_dir, ".wire-synced");
+    // The marker says "synced" but the guest disagrees: withdraw it so the
+    // material push runs again.
+    wait_until(
+        || !Path::new(&marker).exists(),
+        6,
+        "the marker was not withdrawn",
+    );
+    let wire = wire_of(&handle);
+    assert_eq!(wire.state, WireState::Syncing, "{wire:?}");
+    assert!(wire.detail.contains("通路材料"), "{wire:?}");
+    assert_eq!(
+        guest.restarts(),
+        0,
+        "missing material is not a reason to restart"
+    );
+    teardown(handle, &profile, &pid_file);
+}
+
+#[test]
+fn the_guest_is_probed_only_while_open_and_only_once_the_host_facts_hold() {
+    let (profile, config_path) = prepare_profile();
+    let instance_dir = lease_vm_dir(&profile);
+    let handle = open_gate_with_report(&profile, &config_path, "wire-gated", OPEN_LEASE);
+    let guest = FakeGuest::always(ROUTE_LINE);
+    install_guest(&handle, guest.clone());
+    lock_or_recover(&handle.gate.probe).policy = fast_probe_policy();
+    lock_or_recover(&handle.gate.inner).state = GateState::Checking;
+    let (tunnel, pid_file) = host_wire_ready(&handle, &instance_dir);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(
+        guest.probes(),
+        0,
+        "a Checking window does not probe the guest"
+    );
+    // Open, but the transport is dead: the host side already says why, and
+    // asking the guest would only misattribute it.
+    drop(tunnel);
+    lock_or_recover(&handle.gate.inner).state = GateState::Open;
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(
+        guest.probes(),
+        0,
+        "the guest is not probed while the host's own facts do not hold"
+    );
+    assert_eq!(wire_of(&handle).state, WireState::Degraded);
+    teardown(handle, &profile, &pid_file);
+}
+
+#[test]
+fn wire_verdict_source_pins() {
+    let probe_src = include_str!("probe.rs");
+    let core = include_str!("core.rs");
+    let prod = probe_src.split("#[cfg(test)]").next().unwrap();
+
+    // Exactly one place makes the wire Ready: the arm that judged a Route
+    // verdict of a fresh enough age. Host facts alone never get there.
+    assert_eq!(
+        prod.matches("WireState::Ready").count(),
+        1,
+        "one way to Ready"
+    );
+    let at = prod.find("WireState::Ready").unwrap();
+    assert!(prod[..at].contains("GuestVerdict::Route => health("));
+    for arm in [
+        "GuestVerdict::NoRoute => match f.repair {",
+        "GuestVerdict::CoreDown => health(",
+        "GuestVerdict::NoMaterial => health(WireState::Syncing",
+        "GuestVerdict::Unreachable => health(WireState::Unknown",
+    ] {
+        assert!(prod.contains(arm), "{arm}");
+    }
+    assert!(prod.contains("let Some((verdict, age)) = f.guest else"));
+    assert!(prod.contains("if age > policy.fresh"));
+    // No answer of the closed authorization stands in for the next one.
+    assert!(prod.contains("if self.confirmed_epoch != Some(epoch)"));
+    assert!(prod.contains("observed.epoch == epoch"));
+    assert!(prod.contains("landed.epoch <= observed.epoch"));
+    // The guest is asked only once the host's own facts hold.
+    assert!(prod.contains("if self.ticks >= self.due && free && host_ready {"));
+    // Repairs are budgeted, and only a missing route restarts the core.
+    assert!(prod.contains("self.heals < self.policy.max_heals"));
+    assert!(prod.contains("GuestVerdict::NoRoute => Some(true),"));
+    assert!(prod.contains("GuestVerdict::NoMaterial => Some(false),"));
+    // Both ways into the guest go through the bounded call, twice and only
+    // twice: nothing reaches the guest on the unbounded one from here.
+    assert_eq!(prod.matches("guest_script_within(").count(), 2);
+    assert!(!prod.contains("vm::guest_script("));
+
+    // The watchdog wiring.
+    assert!(core.contains("probe.confirmed_for(status.epoch)"));
+    assert!(core.contains("probe.repair_for(status.epoch)"));
+    assert!(core.contains("probe.tick(epoch, material_ready && transport_ready, Instant::now())"));
+    assert!(core.contains("let _ = guest.restart_egress_core(RESTART_BUDGET);"));
+    // The answer is tagged with the epoch the probe was LAUNCHED under, and
+    // the probe lock is released before the gate's last reference can go.
+    let landed = core
+        .find("let mut probe = lock_or_recover(&g.probe);")
+        .expect("the landing takes the probe lock");
+    let tail = &core[landed..];
+    assert!(tail.starts_with(concat!(
+        "let mut probe = lock_or_recover(&g.probe);\n",
+        "                                probe.land(Observed { epoch, verdict });\n",
+        "                                drop(probe);\n",
+        "                            });"
+    )));
+    assert!(
+        !core.contains("compute_wire_health"),
+        "host facts alone must not decide the wire state"
+    );
+    // The probe block sits inside the Open-only guard, after the fuse.
+    let fuse = core.find("代理核心不可达，自动熔断").unwrap();
+    let probe_block = core.find("客体侧通路确认（F-144）").unwrap();
+    let evidence = core.find("出口证据采样（0.6.6 后半）").unwrap();
+    assert!(fuse < probe_block && probe_block < evidence);
+    let guard = core[probe_block..].find("if open {").unwrap() + probe_block;
+    let first_line = core[guard..].find('\n').unwrap() + guard;
+    assert!(
+        core[first_line..].starts_with(
+            "\n                    let epoch = lock_or_recover(&watchdog.inner).epoch;"
+        )
+    );
+}
+
+#[test]
+fn the_secret_comparison_reads_every_byte() {
+    // F-135: the workbench's token gate uses this comparison too, so what
+    // it must never become is pinned here — a `==`, or a loop that stops at
+    // the first byte that differs, answers how much of the secret was guessed.
+    assert!(constant_time_eq(b"session-token", b"session-token"));
+    assert!(!constant_time_eq(b"session-tokeN", b"session-token"));
+    assert!(!constant_time_eq(b"session-toke", b"session-token"));
+    assert!(!constant_time_eq(b"", b"session-token"));
+    let body = include_str!("mod.rs")
+        .split("pub fn constant_time_eq")
+        .nth(1)
+        .and_then(|rest| rest.split("\n}\n").next())
+        .expect("the comparison's body");
+    assert_eq!(
+        body,
+        "(a: &[u8], b: &[u8]) -> bool {\n    if a.len() != b.len() {\n        return false;\n    }\n    let mut diff = 0u8;\n    for (x, y) in a.iter().zip(b) {\n        diff |= x ^ y;\n    }\n    diff == 0",
+        "{body}"
+    );
 }

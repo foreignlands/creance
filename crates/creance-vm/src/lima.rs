@@ -240,7 +240,10 @@ mod tests {
         );
         // F-054: every network step is time-bounded and the toolchain leg
         // has a hard budget — a network blackhole must never eat the
-        // containment contract. And no bashism under #!/bin/sh (dash).
+        // containment contract. S1 keeps the budget where it was: a leg of
+        // 600s made `limactl start` give up on a real machine (provision's
+        // own tests pin the room it has to leave). And no bashism under
+        // #!/bin/sh (dash).
         assert!(
             script.contains("TOOLCHAIN_BUDGET=300"),
             "hard budget on the toolchain leg"

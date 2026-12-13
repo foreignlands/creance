@@ -454,10 +454,26 @@ pub fn shell(profile: &str, instance: &str, command: &[&str]) -> i32 {
 /// Runs `sh -s` inside the guest with `script` on stdin, capturing stdout —
 /// the escape suite's transport. The child sees the stripped environment.
 pub fn guest_script(profile: &str, instance: &str, script: &str) -> Result<String, String> {
-    use std::io::Write as _;
-    use std::process::{Command, Stdio};
+    feed_script(&mut guest_command(profile, instance)?, script, None)
+}
+
+/// `guest_script` with a deadline. A guest that stops answering must not pin
+/// the caller forever: on expiry the transport process is killed and the
+/// call fails, while the script itself may still be running inside the
+/// guest — callers give their scripts their own timeouts.
+pub fn guest_script_within(
+    profile: &str,
+    instance: &str,
+    script: &str,
+    budget: std::time::Duration,
+) -> Result<String, String> {
+    feed_script(&mut guest_command(profile, instance)?, script, Some(budget))
+}
+
+fn guest_command(profile: &str, instance: &str) -> Result<std::process::Command, String> {
+    use std::process::Command;
     #[cfg(target_os = "macos")]
-    let mut cmd = {
+    let cmd = {
         let mut cmd = Command::new("limactl");
         strip_env(&mut cmd);
         cmd.env("LIMA_HOME", lima_home(profile));
@@ -465,7 +481,7 @@ pub fn guest_script(profile: &str, instance: &str, script: &str) -> Result<Strin
         cmd
     };
     #[cfg(not(target_os = "macos"))]
-    let mut cmd = {
+    let cmd = {
         let target = ssh_target(profile, instance)?;
         let mut cmd = Command::new("ssh");
         apply_ssh_options(&mut cmd, &target)?;
@@ -475,6 +491,18 @@ pub fn guest_script(profile: &str, instance: &str, script: &str) -> Result<Strin
             .args(["sh", "-s"]);
         cmd
     };
+    Ok(cmd)
+}
+
+/// Feeds `script` to a `sh -s` command's stdin and collects its stdout.
+fn feed_script(
+    cmd: &mut std::process::Command,
+    script: &str,
+    budget: Option<std::time::Duration>,
+) -> Result<String, String> {
+    use std::io::Write as _;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -485,10 +513,84 @@ pub fn guest_script(profile: &str, instance: &str, script: &str) -> Result<Strin
         .expect("piped stdin")
         .write_all(script.as_bytes())
         .map_err(|e| format!("guest exec stdin: {e}"))?;
-    let out = child
-        .wait_with_output()
-        .map_err(|e| format!("guest exec wait: {e}"))?;
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    let Some(budget) = budget else {
+        let out = child
+            .wait_with_output()
+            .map_err(|e| format!("guest exec wait: {e}"))?;
+        return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
+    };
+    // With a deadline the stdout pipe is drained on its own thread: waiting
+    // for it to close could hang on a transport that inherited the fd.
+    let mut stdout = child.stdout.take().expect("piped stdout");
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        use std::io::Read as _;
+        let mut buf = Vec::new();
+        let _ = stdout.read_to_end(&mut buf);
+        let _ = tx.send(buf);
+    });
+    let deadline = Instant::now() + budget;
+    let expired = loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break false,
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break true;
+            }
+            Err(e) => return Err(format!("guest exec wait: {e}")),
+        }
+    };
+    let out = rx.recv_timeout(Duration::from_secs(2)).unwrap_or_default();
+    if expired {
+        return Err(format!("guest exec timed out after {}s", budget.as_secs()));
+    }
+    Ok(String::from_utf8_lossy(&out).into_owned())
+}
+
+#[cfg(test)]
+mod guest_script_tests {
+    use super::*;
+
+    #[test]
+    fn bounded_call_returns_the_stdout_of_a_script_that_finishes() {
+        let out = feed_script(
+            &mut {
+                let mut cmd = std::process::Command::new("sh");
+                cmd.args(["-s"]);
+                cmd
+            },
+            "printf 'creance-wire-probe v1 %s\\n' route",
+            Some(std::time::Duration::from_secs(10)),
+        )
+        .unwrap();
+        assert_eq!(out, "creance-wire-probe v1 route\n");
+    }
+
+    #[test]
+    fn bounded_call_gives_up_on_a_script_that_never_finishes() {
+        let started = std::time::Instant::now();
+        let err = feed_script(
+            &mut {
+                let mut cmd = std::process::Command::new("sh");
+                cmd.args(["-s"]);
+                cmd
+            },
+            // exec: the kill below must reach the sleeping process itself,
+            // not a shell that leaves an orphan behind.
+            "echo started; exec sleep 60",
+            Some(std::time::Duration::from_millis(500)),
+        )
+        .unwrap_err();
+        assert!(err.contains("timed out"), "{err}");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "the deadline must end the wait"
+        );
+    }
 }
 
 /// Applies the cage ssh discipline to a Command: our key, pinned host key,

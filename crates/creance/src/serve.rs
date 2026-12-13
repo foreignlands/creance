@@ -222,28 +222,28 @@ fn handle(mut stream: std::net::TcpStream, ctx: ServeCtx) {
         if k.eq_ignore_ascii_case("transfer-encoding") {
             return reply(&mut stream, 400, "chunked bodies are not supported");
         } else if k.eq_ignore_ascii_case("origin") && !v.is_empty() {
-            origin = v.clone();
+            // A request carries one Origin. Should more than one show up, the
+            // one that is not loopback is the one the gates below must see —
+            // a loopback name behind it must not cover for it.
+            if origin.is_empty() || !origin_is_loopback(v) {
+                origin = v.clone();
+            }
         }
     }
     // Host gate (F-132): a browser always sends Host. Only loopback names may
     // reach the control plane; a DNS-rebound page carries the attacker's name
     // in Host and must not be able to read the token-bearing HTML or mutate.
     // No Host is tolerated for HTTP/1.0 CLI GETs (the Tauri status probe);
-    // mutations and WS upgrades require a loopback Host below.
-    let host = fields
+    // mutations and WS upgrades require a loopback Host below. A request
+    // carries one Host: a loopback name in front of another one is refused
+    // like any other, instead of the first one standing for all.
+    let mut hosts = fields
         .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case("host"))
-        .map(|(_, v)| v.as_str())
-        .unwrap_or_default();
-    if !host.is_empty() && !host_is_loopback(host) {
+        .filter(|(k, v)| k.eq_ignore_ascii_case("host") && !v.is_empty())
+        .map(|(_, v)| v.as_str());
+    let host = hosts.next().unwrap_or_default();
+    if hosts.next().is_some() || (!host.is_empty() && !host_is_loopback(host)) {
         return reply(&mut stream, 403, "loopback Host required");
-    }
-    if body_len > 1 << 20 {
-        return reply(&mut stream, 400, "body too large");
-    }
-    let mut body = vec![0u8; body_len];
-    if body_len > 0 && stream.read_exact(&mut body).is_err() {
-        return;
     }
     // 变更请求门禁（STRICT-REVIEW §5.3 第一层 / F-132）：
     // 主门——自定义令牌头。跨域页面读不到令牌（令牌只注入 serve 自己返回
@@ -252,6 +252,10 @@ fn handle(mut stream: std::net::TcpStream, ctx: ServeCtx) {
     // 第二道门——Host 与 Origin 都必须是回环名字。不能再用 Origin==Host：
     // DNS rebinding 后两者都等于攻击者域名，等于没校验。端口可以不同
     //（ssh -L/预览代理），名字必须是 127.0.0.1/localhost/[::1]。
+    // F-136: whether a mutation may proceed is decided by headers alone, so
+    // it is decided before the body is read. Read first, a connection
+    // without a token could hold a slot — and a megabyte — for the whole
+    // read timeout, sixty-four times over.
     let header_token = fields
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case("x-creance-token"))
@@ -261,12 +265,19 @@ fn handle(mut stream: std::net::TcpStream, ctx: ServeCtx) {
         if !host_is_loopback(host) {
             return reply(&mut stream, 403, "loopback Host required");
         }
-        if header_token != ctx.token {
+        if !token_matches(header_token, &ctx.token) {
             return reply(&mut stream, 403, "missing or invalid mutation token");
         }
         if !origin.is_empty() && !origin_is_loopback(&origin) {
             return reply(&mut stream, 403, "cross-origin mutation refused");
         }
+    }
+    if body_len > 1 << 20 {
+        return reply(&mut stream, 400, "body too large");
+    }
+    let mut body = vec![0u8; body_len];
+    if body_len > 0 && stream.read_exact(&mut body).is_err() {
+        return;
     }
     // 预检不应答：带自定义头的跨域请求在浏览器里走不到第二步。
     if method == "OPTIONS" {
@@ -279,25 +290,9 @@ fn handle(mut stream: std::net::TcpStream, ctx: ServeCtx) {
     // ssh -W 标准输入输出隧道 ↔ guest Xvnc:5900。guest 不再有 websockify/
     // Python 面；宿主也不再起 ssh -L 监听端口。与 term 同一门禁。
     if path.starts_with("/api/desktop-ws") && method == "GET" {
-        let qs0 = path.split_once('?').map(|(_, q)| q).unwrap_or("");
-        let ws_token = qs0
-            .split('&')
-            .find_map(|p| {
-                p.split_once('=')
-                    .filter(|(k, _)| *k == "token")
-                    .map(|(_, v)| v.to_owned())
-            })
-            .unwrap_or_default();
-        if ws_token != ctx.token {
-            return;
-        }
-        if !host_is_loopback(host) {
-            return;
-        }
-        if !origin.is_empty() && !origin_is_loopback(&origin) {
-            return;
-        }
-        if let Some(key) = crate::term::handshake_key(&fields)
+        let query = path.split_once('?').map(|(_, q)| q).unwrap_or("");
+        if ws_gate(&ctx, host, &origin, query)
+            && let Some(key) = crate::term::handshake_key(&fields)
             && let Some(raw) = ws_clone
         {
             let _ = crate::desktop::run_bridge(raw, &key, &ctx.profile);
@@ -308,48 +303,24 @@ fn handle(mut stream: std::net::TcpStream, ctx: ServeCtx) {
         // WebSocket 升级与 POST 同门禁。浏览器 WebSocket() 不能设自定义头，
         // 令牌走 query——与 agent/cols/rows 参数同一通道；loopback 服务不记
         // 访问日志，query 不产生额外泄露面。无 Origin=curl/CLI 仍须带令牌。
-        let qs0 = path.split_once('?').map(|(_, q)| q).unwrap_or("");
-        let ws_token = qs0
-            .split('&')
-            .find_map(|p| {
-                p.split_once('=')
-                    .filter(|(k, _)| *k == "token")
-                    .map(|(_, v)| v.to_owned())
-            })
-            .unwrap_or_default();
-        if ws_token != ctx.token {
-            return;
-        }
-        if !host_is_loopback(host) {
-            return;
-        }
-        if !origin.is_empty() && !origin_is_loopback(&origin) {
-            return;
-        }
-        if let Some(key) = crate::term::handshake_key(&fields) {
-            let qs = path.split_once('?').map(|(_, q)| q).unwrap_or("");
-            let get = |name: &str| {
-                qs.split('&').find_map(|p| {
-                    p.split_once('=')
-                        .filter(|(k, _)| *k == name)
-                        .map(|(_, v)| v.to_owned())
-                })
+        let query = path.split_once('?').map(|(_, q)| q).unwrap_or("");
+        if ws_gate(&ctx, host, &origin, query)
+            && let Some(key) = crate::term::handshake_key(&fields)
+            && let Some(agent) = query_param(query, "agent").and_then(|id| crate::agents::find(&id))
+        {
+            let num = |name: &str, def: u16, max: u16| {
+                query_param(query, name)
+                    .and_then(|v| v.parse().ok())
+                    .filter(|&n: &u16| n > 0 && n <= max)
+                    .unwrap_or(def)
             };
-            if let Some(agent) = get("agent").and_then(|id| crate::agents::find(&id)) {
-                let num = |name: &str, def: u16, max: u16| {
-                    get(name)
-                        .and_then(|v| v.parse().ok())
-                        .filter(|&n: &u16| n > 0 && n <= max)
-                        .unwrap_or(def)
-                };
-                let params = crate::term::TermParams {
-                    launch: agent.launch.to_owned(),
-                    cols: num("cols", 80, 500),
-                    rows: num("rows", 24, 200),
-                };
-                if let Some(raw) = ws_clone {
-                    let _ = crate::term::run(raw, &key, &ctx.profile, params);
-                }
+            let params = crate::term::TermParams {
+                launch: agent.launch.to_owned(),
+                cols: num("cols", 80, 500),
+                rows: num("rows", 24, 200),
+            };
+            if let Some(raw) = ws_clone {
+                let _ = crate::term::run(raw, &key, &ctx.profile, params);
             }
         }
         return;
@@ -520,6 +491,32 @@ fn scan_local_configs() -> Vec<api::LocalConfig> {
         }
     }
     out
+}
+
+/// F-135: the token is a secret, and how much of it matched is not for the
+/// caller to time. This is the only place a presented token is compared.
+fn token_matches(given: &str, token: &str) -> bool {
+    creance_gate::gate::constant_time_eq(given.as_bytes(), token.as_bytes())
+}
+
+/// One parameter of a query string, as sent — nothing is decoded; the only
+/// value read this way that is secret is a hex token.
+fn query_param(query: &str, name: &str) -> Option<String> {
+    query.split('&').find_map(|p| {
+        p.split_once('=')
+            .filter(|(k, _)| *k == name)
+            .map(|(_, v)| v.to_owned())
+    })
+}
+
+/// The gate of the two WebSocket channels (F-135: one gate, not a copy per
+/// channel). A browser `WebSocket()` cannot set custom headers, so the token
+/// travels in the query. Host and Origin are held to the POST gate's rule: a
+/// rebinding page carries the attacker's name in both.
+fn ws_gate(ctx: &ServeCtx, host: &str, origin: &str, query: &str) -> bool {
+    query_param(query, "token").is_some_and(|t| token_matches(&t, &ctx.token))
+        && host_is_loopback(host)
+        && (origin.is_empty() || origin_is_loopback(origin))
 }
 
 /// A Host header is loopback only when its hostname is exactly
@@ -909,7 +906,14 @@ fn route(
                 );
             }
             match guest_exec(ctx, &format!("set -eo pipefail; {}", agent.install)) {
-                Ok(out) if out.status.success() => (200, api::json(&api::OkResponse { ok: true })),
+                Ok(out) if out.status.success() => {
+                    // The toolchain record says which agents are installed:
+                    // ask the guest again rather than leave it stale (S1).
+                    if let Ok(instance) = running_instance(&ctx.profile) {
+                        let _ = crate::toolchain::refresh(&ctx.profile, &instance);
+                    }
+                    (200, api::json(&api::OkResponse { ok: true }))
+                }
                 Ok(out) => {
                     let err_tail = String::from_utf8_lossy(&out.stderr);
                     let out_tail = String::from_utf8_lossy(&out.stdout);
@@ -1014,8 +1018,15 @@ fn route(
                 start_core(ctx).map_err(|e| format!("启动代理核心失败：{e}"))?;
                 let bound = bind_exit(ctx).map_err(|e| format!("联网验证失败：{e}"))?;
                 if let Ok(inst) = running_instance(&ctx.profile) {
-                    crate::gateopen::gate_open_flow(&ctx.profile, &inst)
+                    let opened = crate::gateopen::gate_open_flow(&ctx.profile, &inst)
                         .map_err(|e| format!("开闸验证失败：{e}"))?;
+                    // F-144：节点可用、闸已开，不等于环境能出网。
+                    if opened.wire.state != creance_gate::gate::WireState::Ready {
+                        return Err(format!(
+                            "节点可用、闸门已开，但环境里的通路未确认：{}",
+                            opened.wire.detail
+                        ));
+                    }
                 }
                 Ok(bound)
             })();
@@ -1223,14 +1234,32 @@ fn check_core(ctx: &ServeCtx) -> api::CheckResponse {
     // run, checking also performs the real gate-open evidence flow.
     match running_instance(&ctx.profile) {
         Ok(inst) => {
-            if let Err(e) = crate::gateopen::gate_open_flow(&ctx.profile, &inst) {
-                return check_failure(stages, "gate-open", e);
-            }
+            let opened = match crate::gateopen::gate_open_flow(&ctx.profile, &inst) {
+                Ok(opened) => opened,
+                Err(e) => return check_failure(stages, "gate-open", e),
+            };
             stages.push(check_stage(
                 "gate-open",
                 api::CheckStageState::Passed,
                 "闸门证据流通过",
             ));
+            // F-144：闸开着只说明宿主侧的证据过了。环境到底能不能出网，
+            // 由客体自己确认——环境重启后，宿主的三件事实可以全真，而
+            // 客体里没有路由。闸保持开着（状态卡如实显示通路），检查
+            // 本身不报成功。
+            if opened.wire.state == creance_gate::gate::WireState::Ready {
+                stages.push(check_stage(
+                    "guest-route",
+                    api::CheckStageState::Passed,
+                    "客体已确认：请求经托管核心出网",
+                ));
+            } else {
+                return check_failure(
+                    stages,
+                    "guest-route",
+                    format!("闸门已开，但环境里的通路未确认：{}", opened.wire.detail),
+                );
+            }
         }
         Err(_) => stages.push(check_stage(
             "gate-open",
@@ -1667,10 +1696,8 @@ mod tests {
         assert!(events[0].ok);
     }
 
-    fn roundtrip(request: &str) -> String {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let ctx = ServeCtx {
+    fn test_ctx() -> ServeCtx {
+        ServeCtx {
             events: std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
             up_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
             setup_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
@@ -1684,17 +1711,157 @@ mod tests {
                 .into_owned(),
             config_path: "/nonexistent".into(),
             token: "test-mutation-token".into(),
-        };
+        }
+    }
+
+    /// Serves exactly one connection on a port of its own; returns the port.
+    fn serve_once(ctx: ServeCtx) -> u16 {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
         std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
             handle(stream, ctx);
         });
+        port
+    }
+
+    fn roundtrip(request: &str) -> String {
+        let port = serve_once(test_ctx());
         let mut c = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
         c.write_all(request.as_bytes()).unwrap();
         let _ = c.shutdown(std::net::Shutdown::Write);
         let mut buf = String::new();
         let _ = c.read_to_string(&mut buf);
         buf
+    }
+
+    #[test]
+    fn websocket_gate_is_one_gate_for_both_channels() {
+        // F-135: each WebSocket channel used to carry a copy of the gate,
+        // with no test on either. No token, a wrong token, a rebinding Host
+        // and a remote Origin are each refused on their own.
+        let ctx = test_ctx();
+        let right = "token=test-mutation-token";
+        assert!(ws_gate(
+            &ctx,
+            "127.0.0.1:9999",
+            "",
+            &format!("{right}&agent=terminal")
+        ));
+        assert!(ws_gate(
+            &ctx,
+            "localhost:9999",
+            "http://127.0.0.1:61012",
+            &format!("agent=terminal&{right}")
+        ));
+        for query in [
+            "",
+            "token=",
+            "token=wrong",
+            "token=test-mutation-tokeN",
+            "token=test-mutation-tokenx",
+            "atok=test-mutation-token",
+            "token=test-mutation-toke",
+        ] {
+            assert!(!ws_gate(&ctx, "127.0.0.1:9999", "", query), "{query:?}");
+        }
+        for host in ["", "rebind.evil:9999", "127.0.0.1.evil.com:9999"] {
+            assert!(!ws_gate(&ctx, host, "", right), "{host}");
+        }
+        for origin in [
+            "http://rebind.evil:9999",
+            "http://evil.example",
+            "null",
+            "file://",
+        ] {
+            assert!(!ws_gate(&ctx, "127.0.0.1:9999", origin, right), "{origin}");
+        }
+        // Both channels go through this gate, not through a copy of it.
+        let live = include_str!("serve.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
+        assert_eq!(
+            live.matches("ws_gate(&ctx, host, &origin, query)").count(),
+            2,
+            "one gate call per WebSocket channel"
+        );
+    }
+
+    #[test]
+    fn a_presented_token_is_compared_in_one_place() {
+        // F-135: a plain `==` on the token answers at the first byte that
+        // differs; the workbench now compares through the gate's own
+        // constant-time helper, and nowhere else.
+        let ctx = test_ctx();
+        assert!(token_matches("test-mutation-token", &ctx.token));
+        assert!(!token_matches("xest-mutation-token", &ctx.token));
+        assert!(!token_matches("test-mutation-tokeN", &ctx.token));
+        assert!(!token_matches("", &ctx.token));
+        assert!(!token_matches("test-mutation-token\n", &ctx.token));
+        // The live code reads the token only to compare it or to inject it
+        // into its own pages — and compares it at exactly two gates.
+        let live = include_str!("serve.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
+        let reads: Vec<&str> = live.lines().filter(|l| l.contains("ctx.token")).collect();
+        for l in &reads {
+            assert!(
+                l.contains("token_matches(") || l.contains("inject_token("),
+                "the token is read for something else: {l}"
+            );
+        }
+        assert_eq!(
+            reads
+                .iter()
+                .filter(|l| l.contains("token_matches("))
+                .count(),
+            2,
+            "one comparison per gate, POST and WebSocket: {reads:?}"
+        );
+        assert!(
+            live.contains(
+                "creance_gate::gate::constant_time_eq(given.as_bytes(), token.as_bytes())"
+            ),
+            "token_matches is the gate's constant-time comparison and nothing quicker"
+        );
+    }
+
+    #[test]
+    fn a_mutation_is_refused_before_its_body_is_read() {
+        // F-136: the headers announce a megabyte that never arrives. Whether
+        // a mutation may proceed is decided by headers alone, so the refusal
+        // must not wait for the body — it used to hold the connection's slot
+        // until the read timeout, and then close without a word.
+        let port = serve_once(test_ctx());
+        let mut c = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        c.write_all(
+            b"POST /api/proxy/select HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 1048576\r\n\r\n{}",
+        )
+        .unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let started = Instant::now();
+        let mut refused = String::new();
+        let _ = c.read_to_string(&mut refused);
+        assert!(refused.starts_with("HTTP/1.1 403"), "{refused}");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "the refusal waited for the body"
+        );
+        // With the token the body is still read before the request is
+        // routed: the answer here is the route's own.
+        let routed = roundtrip(
+            "POST /api/proxy/select HTTP/1.1\r\nHost: 127.0.0.1\r\nx-creance-token: test-mutation-token\r\nContent-Length: 2\r\n\r\n{}",
+        );
+        assert!(
+            routed.starts_with("HTTP/1.1 ") && !routed.starts_with("HTTP/1.1 403"),
+            "{routed}"
+        );
+        let oversize = roundtrip(
+            "POST /api/proxy/select HTTP/1.1\r\nHost: 127.0.0.1\r\nx-creance-token: test-mutation-token\r\nContent-Length: 1048577\r\n\r\n",
+        );
+        assert!(oversize.starts_with("HTTP/1.1 400"), "{oversize}");
     }
 
     #[test]
@@ -2165,6 +2332,38 @@ mod tests {
             assert!(
                 r.starts_with("HTTP/1.1 403"),
                 "non-loopback Host {host} must be refused: {r}"
+            );
+        }
+        // A request carries one Host and one Origin. A second of either is
+        // refused whichever way round they come: the first Host used to
+        // stand for all of them, and the last Origin for all of them.
+        for names in [
+            "Host: 127.0.0.1:9999\r\nHost: rebind.evil:9999\r\n",
+            "Host: rebind.evil:9999\r\nHost: 127.0.0.1:9999\r\n",
+        ] {
+            let r = roundtrip(&format!(
+                "POST /api/proxy/select HTTP/1.1\r\n{names}x-creance-token: test-mutation-token\r\nOrigin: http://127.0.0.1:9999\r\nContent-Length: 2\r\n\r\n{{}}"
+            ));
+            assert!(
+                r.starts_with("HTTP/1.1 403"),
+                "a second Host must be refused: {r}"
+            );
+            let page = roundtrip(&format!("GET / HTTP/1.1\r\n{names}\r\n"));
+            assert!(
+                page.starts_with("HTTP/1.1 403") && !page.contains("creance-token"),
+                "a second Host must not be served the token-bearing page: {page}"
+            );
+        }
+        for origins in [
+            "Origin: http://127.0.0.1:9999\r\nOrigin: http://rebind.evil:9999\r\n",
+            "Origin: http://rebind.evil:9999\r\nOrigin: http://127.0.0.1:9999\r\n",
+        ] {
+            let r = roundtrip(&format!(
+                "POST /api/proxy/select HTTP/1.1\r\nHost: 127.0.0.1:9999\r\nx-creance-token: test-mutation-token\r\n{origins}Content-Length: 2\r\n\r\n{{}}"
+            ));
+            assert!(
+                r.starts_with("HTTP/1.1 403"),
+                "a second Origin must be refused: {r}"
             );
         }
         // Remote or opaque Origin with a loopback Host.

@@ -35,7 +35,8 @@ pub const POLICY: &str = "session-safety/3";
 /// every 15s (see the watchdog), so the lease tolerates two missed samples.
 const OPEN_LEASE: Duration = Duration::from_secs(60);
 /// One authorization may never live longer than this, however many samples
-/// pass: the owner must re-run the full gate-open flow.
+/// pass: the owner must re-run the full gate-open flow. Held per gate as
+/// `GateInner::open_max` so a test can shorten the one clock CI cannot wait out.
 const OPEN_MAX: Duration = Duration::from_secs(30 * 60);
 /// Exit-evidence sampling cadence; the watchdog ticks every 500ms.
 const EVIDENCE_EVERY_TICKS: u32 = 30;
@@ -45,6 +46,7 @@ mod client;
 mod core;
 mod daemon;
 pub mod plugin;
+mod probe;
 #[cfg(test)]
 mod tests;
 #[cfg(target_os = "linux")]
@@ -63,6 +65,7 @@ mod vsock {
 }
 pub use client::*;
 pub use daemon::*;
+use probe::{GuestExec, ProbeState};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GateRecord {
@@ -93,9 +96,16 @@ pub enum GateState {
 #[serde(rename_all = "snake_case")]
 pub enum WireState {
     Off,
+    /// Material is still on its way to the guest, or the guest has not yet
+    /// confirmed its own route for the authorization being reported.
     Syncing,
+    /// The guest itself confirmed, from inside, that a request leaves
+    /// through the managed core. Host-side facts alone never get here.
     Ready,
+    /// The material is there but the path is down somewhere: transport,
+    /// the guest's own route, or beyond the tunnel.
     Degraded,
+    /// The guest gave no usable answer.
     #[default]
     Unknown,
 }
@@ -136,8 +146,10 @@ pub struct GateStatus {
     pub max_open_s: u64,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub counts: std::collections::BTreeMap<String, u64>,
-    /// Health of the guest wire, computed by the daemon from material sync
-    /// plus transport ownership. Display/evidence only; never authorization.
+    /// Health of the guest wire: host-side material sync and transport
+    /// ownership, plus — for `Ready` — the guest's own confirmation that
+    /// its traffic leaves through the managed core. Display/evidence only;
+    /// never authorization.
     #[serde(default)]
     pub wire: WireHealth,
 }
@@ -209,6 +221,9 @@ struct GateInner {
     /// renewable lease, so a stream of passing samples cannot keep one
     /// authorization alive forever.
     authorized_at: Option<Instant>,
+    /// How long that one-shot authorization may last; `OPEN_MAX` unless a
+    /// test shortens it.
+    open_max: Duration,
     report: Option<SafetyReport>,
     check_id: String,
     counts: std::collections::BTreeMap<String, u64>,
@@ -237,7 +252,7 @@ impl GateInner {
             let hard_cap_remaining = if self.state == GateState::Open
                 && let Some(authorized) = self.authorized_at
             {
-                OPEN_MAX
+                self.open_max
                     .checked_sub(authorized.elapsed())
                     .map(|d| d.as_secs())
                     .unwrap_or(0)
@@ -262,7 +277,7 @@ impl GateInner {
                 .authorized_at
                 .map(|t| t.elapsed().as_secs())
                 .unwrap_or(0),
-            max_open_s: OPEN_MAX.as_secs(),
+            max_open_s: self.open_max.as_secs(),
             counts: self.counts.clone(),
             wire: WireHealth::default(),
         }
@@ -281,11 +296,11 @@ impl GateInner {
     }
 }
 
-/// The longest prefix of `s` that is at most `max` BYTES and ends on a
-/// char boundary. FINDING-008: the previous implementation measured in
-/// chars, so multi-byte text barely truncated at all.
 /// Length-safe constant-time equality for secret comparisons (FINDING-008;
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+/// F-135: the workbench's token gate uses it too). A length mismatch is
+/// answered at once — a token's length says nothing about it — and every
+/// byte pair is read, whatever an early mismatch would already have proven.
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }
@@ -296,6 +311,9 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
+/// The longest prefix of `s` that is at most `max` BYTES and ends on a
+/// char boundary. FINDING-008: the previous implementation measured in
+/// chars, so multi-byte text barely truncated at all.
 fn truncate_utf8(s: &str, max: usize) -> &str {
     if s.len() <= max {
         return s;
@@ -340,6 +358,12 @@ pub struct Gate {
     /// grant-time observation convicts (node flip / subscription
     /// reroute), a failed sample only counts — upstream may flap.
     evidence: Mutex<EvidenceState>,
+    /// The guest-side wire probe (F-144): what the guest confirmed about
+    /// its own route, tagged by authorization epoch, and its repair budget.
+    probe: Mutex<ProbeState>,
+    /// How the probe reaches the guest. `SessionGuest` in production;
+    /// tests install a scripted stand-in, since they have no guest.
+    guest: Mutex<Arc<dyn GuestExec>>,
     /// vsock guest CID from the instance record: >0 switches the
     /// dataplane from `ssh -R` to the AF_VSOCK bridge below. 0 = legacy
     /// instance (or macOS/Lima, which has no vsock device).
@@ -352,16 +376,33 @@ pub struct Gate {
     cbridge: Mutex<Option<vsock::VsockBridge>>,
 }
 
+/// A landed exit sample together with the authorization epoch the sampler
+/// was LAUNCHED under. The tag travels with the result: nothing that happens
+/// after launch (a close, a re-open) can re-label it.
+struct SampledExit {
+    epoch: u64,
+    outcome: Result<(Config, creance_net::trace::ExitSample, bool), String>,
+}
+
+/// Every field is scoped to the authorization epoch it belongs to. The gate's
+/// epoch advances on every close, so evidence of a closed authorization is
+/// stale by construction and nothing here has to be cleared when the gate
+/// closes. The slot used to carry one shared `epoch` that the close path
+/// re-stamped to the NEW epoch, which let a sampler launched before the
+/// close land afterwards as evidence of the next authorization (F-142).
 #[derive(Default)]
 struct EvidenceState {
-    in_flight: bool,
-    result: Option<Result<(Config, creance_net::trace::ExitSample, bool), String>>,
-    /// Consecutive passing samples in the current authorization epoch.
-    /// Renewal needs two, so one lucky relay hop cannot buy a lease.
+    /// Epoch of the sampler thread in flight, if any. A sampler left over
+    /// from a closed authorization does not block a fresh one.
+    in_flight: Option<u64>,
+    /// Landed sample the watchdog tick has not judged yet.
+    result: Option<SampledExit>,
+    /// Consecutive passing samples of authorization `streak_epoch`. Renewal
+    /// needs two, so one lucky relay hop cannot buy a lease.
     streak: u32,
-    /// Epoch the in-flight sample was started under; a sample that lands
-    /// after a close/re-open must never renew the new authorization.
-    epoch: u64,
+    /// The authorization `streak` counts for; a sample of another epoch
+    /// neither adds to it nor resets it.
+    streak_epoch: u64,
     /// 500ms ticks since the last sample start.
     ticks: u32,
 }

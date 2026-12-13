@@ -14,6 +14,7 @@ pub mod gateopen;
 pub mod lifecycle;
 pub mod serve;
 pub mod term;
+pub mod toolchain;
 mod ui_assets;
 pub mod ws;
 
