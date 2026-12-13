@@ -1856,6 +1856,166 @@ fn a_push_of_a_superseded_daemon_leaves_the_marker_alone() {
     fs::remove_dir_all(&profile).unwrap();
 }
 
+/// A guest that really runs what is pushed to it — in a directory of the
+/// test's choosing, under the host's `sh`. It stands in for the gap a
+/// scripted double hides: whether a script ended well is for the guest to
+/// say, and the marker follows that word alone (F-150).
+struct LandingGuest {
+    home: std::path::PathBuf,
+}
+
+impl GuestExec for LandingGuest {
+    fn probe(&self, _budget: Duration) -> Result<String, String> {
+        Err("this guest only takes material".to_owned())
+    }
+
+    fn restart_egress_core(&self, _budget: Duration) -> Result<String, String> {
+        Err("this guest only takes material".to_owned())
+    }
+
+    fn push_material(&self, script: &str, budget: Duration) -> Result<String, String> {
+        use std::process::Stdio;
+        let mut child = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(script)
+            .env("HOME", &self.home)
+            // No `systemctl` on the host: the forwarder steps are guarded
+            // in the script and amount to nothing here.
+            .env("PATH", "/usr/bin:/bin")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        let deadline = Instant::now() + budget;
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    let mut out = String::new();
+                    if let Some(mut stdout) = child.stdout.take() {
+                        use std::io::Read as _;
+                        let _ = stdout.read_to_string(&mut out);
+                    }
+                    return if status.success() {
+                        Ok(out)
+                    } else {
+                        Err(format!("the script ended with {status}"))
+                    };
+                }
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Ok(None) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("out of time".to_owned());
+                }
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+    }
+}
+
+#[test]
+fn the_marker_follows_a_push_the_guest_really_took() {
+    // F-150. The transport used to report a script as soon as it came
+    // back in time, whatever its exit code — and the script exited zero
+    // even when its write had failed, because a forwarder restart that
+    // tolerates failure came after it. With a guest that runs the script:
+    // the marker is written when the material reads back as written and
+    // is not when it does not — and the forwarder step, which is what
+    // used to decide the exit, stays behind the material: it never fires
+    // for a landing that failed.
+    use super::core::PushKind;
+    let (profile, config_path) = prepare_profile();
+    let instance_dir = creance_vm::paths::join(&profile, "qemu/landing-vm");
+    fs::create_dir_all(&instance_dir).unwrap();
+    let handle = Gate::start(&instance_dir, &config_path, &profile, "landing-inst", 9).unwrap();
+    let root = std::env::temp_dir().join(format!("creance-landing-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let home = root.join("home");
+    fs::create_dir_all(&home).unwrap();
+    install_guest(&handle, Arc::new(LandingGuest { home: home.clone() }));
+    // A marker of the test's own — the watchdog writes the real one.
+    let marker = root.join("taken");
+    let fired = home.join(".creance-vsock");
+    let settled = |slot: usize| {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while handle.gate.push_inflight[slot].load(Ordering::SeqCst) {
+            assert!(Instant::now() < deadline, "push {slot} never came back");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    // The watchdog's own first-tick push is in flight; let it land.
+    settled(0);
+    // The forwarder step as the watchdog writes it. It tolerates failure
+    // of its own, which is exactly why it may never decide how a push
+    // ended; whether it ran is read off the file it touches.
+    let restart = "touch \"$HOME/.creance-vsock\"; systemctl --user restart creance-gatewire 2>/dev/null || true";
+    let landing = Gate::landing(
+        "",
+        "$HOME/.creance-gate",
+        "printf '%s\\n%s\\n' '43121' 'tok'",
+        restart,
+    );
+    let push = |recorded: &str| {
+        let _ = fs::remove_file(&fired);
+        handle.gate.push_material(
+            PushKind::Control,
+            landing.clone(),
+            &marker,
+            recorded.to_owned(),
+        );
+        settled(0);
+    };
+
+    // Landed: the marker, the material, and the forwarder step behind it.
+    push("taken");
+    assert_eq!(fs::read_to_string(&marker).unwrap(), "taken");
+    assert_eq!(
+        fs::read_to_string(home.join(".creance-gate")).unwrap(),
+        "43121\ntok\n"
+    );
+    assert!(
+        fired.exists(),
+        "the forwarder step did not run behind a landing that worked"
+    );
+
+    // The material cannot be written: a directory sits where the file
+    // goes. The script prints nothing and comes back at once — it only
+    // fails.
+    fs::remove_file(home.join(".creance-gate")).unwrap();
+    fs::create_dir(home.join(".creance-gate")).unwrap();
+    fs::remove_file(&marker).unwrap();
+    push("taken again");
+    assert!(
+        !marker.exists(),
+        "a push that could not land was recorded as taken"
+    );
+    assert!(
+        !fired.exists(),
+        "the forwarder was fired for material that never landed"
+    );
+
+    // Written and gone: the file is a symlink to /dev/null. The write
+    // succeeds and nothing is there to stay — only reading it back can
+    // tell.
+    fs::remove_dir(home.join(".creance-gate")).unwrap();
+    std::os::unix::fs::symlink("/dev/null", home.join(".creance-gate")).unwrap();
+    push("taken again");
+    assert!(
+        !marker.exists(),
+        "a push whose material did not stay was recorded as taken"
+    );
+    assert!(
+        !fired.exists(),
+        "the forwarder was fired for material that did not stay"
+    );
+    drop(handle);
+    let _ = fs::remove_dir_all(&profile);
+    let _ = fs::remove_dir_all(&root);
+}
+
 #[test]
 fn the_watchdog_thread_makes_no_guest_call_itself() {
     // F-146. The region from the watchdog's first tick to the next function
@@ -3015,12 +3175,19 @@ fn wire_verdict_source_pins() {
     assert!(prod.contains("self.heals < self.policy.max_heals"));
     assert!(prod.contains("GuestVerdict::NoRoute => Some(true),"));
     assert!(prod.contains("GuestVerdict::NoMaterial => Some(false),"));
-    // Every way into the guest from here goes through the bounded call, and
-    // only through it: nothing reaches the guest on the unbounded one.
+    // Every way into the guest from here goes through a bounded call, and
+    // only through one: nothing reaches the guest on the unbounded one.
+    // The probe and the repair read what was printed; the material push
+    // also needs the script to have ended well (F-150).
     assert_eq!(
         prod.matches("guest_script_within(").count(),
-        3,
-        "probe, repair and material push"
+        2,
+        "probe and repair"
+    );
+    assert_eq!(
+        prod.matches("guest_script_ok_within(").count(),
+        1,
+        "the material push is the one call that needs the script to have ended well"
     );
     assert!(!prod.contains("vm::guest_script("));
 

@@ -26,14 +26,18 @@ pub struct AgentEntry {
 
 /// An installer is fetched before it runs, and has to be a script before
 /// bash sees it: on an intercepting network an installer URL answered with
-/// a web page, which the old `curl … | bash` ran word for word (S1). What
-/// an earlier download left behind is removed first, so a download that
-/// fails can never hand bash yesterday's file.
+/// a web page, which the old `curl … | bash` ran word for word (S1). Each
+/// install downloads into a file of its own and takes it away however it
+/// ends. A download that fails can never hand bash yesterday's file, and
+/// a retry cannot cut the file out from under an install that is still
+/// running in the guest: the workbench gives up on a stalled install, the
+/// guest does not (F-154).
 macro_rules! installer {
     ($url:literal) => {
         concat!(
-            "f=\"$HOME/.cache/creance/install.sh\"; rm -f \"$f\"; ",
             "mkdir -p \"$HOME/.cache/creance\" && ",
+            "f=\"$(mktemp \"$HOME/.cache/creance/install.XXXXXXXX\")\" && ",
+            "trap 'rm -f \"$f\"' EXIT && ",
             "curl -fsSL --connect-timeout 30 -m 120 -o \"$f\" ", $url, " && ",
             "{ head -n 1 \"$f\" | grep -q \"^#!\" || ",
             "{ echo \"creance: 安装地址返回的不是脚本，已拒绝执行\" >&2; false; }; } && ",
@@ -189,18 +193,14 @@ mod tests {
         }
     }
 
-    #[test]
-    fn installers_refuse_what_is_not_a_script() {
-        // S1, executed: each fetched installer runs under the workbench's
-        // own prefix, with a `curl` that hands out whatever the network
-        // hands out.
-        let dir = std::env::temp_dir().join(format!("creance-install-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+    /// A stand-in for curl that hands out whatever the test says the
+    /// network answered — and a failure when the test says the download
+    /// failed. Bounded: an installer that does not download to a file gets
+    /// a refusal from it, never a standstill.
+    fn stand_in_for_curl(dir: &std::path::Path) {
+        use std::os::unix::fs::PermissionsExt;
         std::fs::create_dir_all(dir.join("bin")).unwrap();
         let curl = dir.join("bin/curl");
-        // The stand-in for curl is bounded: an installer that does not
-        // download to a file (`curl … | bash`) gets a refusal from it, never
-        // a standstill.
         std::fs::write(
             &curl,
             "#!/bin/sh\nwhile [ $# -gt 0 ] && [ \"$1\" != -o ]; do shift; done\n\
@@ -209,39 +209,69 @@ mod tests {
              printf '%s\\n' \"$CREANCE_TEST_PAYLOAD\" > \"$1\"\n",
         )
         .unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// Starts an install the way the workbench runs one, with the stand-in
+    /// curl first on PATH and `dir` standing for the home directory. The
+    /// command runs under an alarm: one that never returns must not pin
+    /// the suite.
+    fn start_install(dir: &std::path::Path, payload: &str, command: &str) -> std::process::Child {
+        use std::io::Write as _;
+        let mut child = std::process::Command::new("perl")
+            .args(["-e", "alarm shift; exec @ARGV", "30", "bash", "-s"])
+            .env(
+                "PATH",
+                format!(
+                    "{}:{}",
+                    dir.join("bin").display(),
+                    std::env::var("PATH").unwrap()
+                ),
+            )
+            .env("HOME", dir)
+            .env("CREANCE_TEST_PAYLOAD", payload)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(command.as_bytes())
+            .unwrap();
+        child
+    }
+
+    /// What an install has left in the download directory.
+    fn leftovers(dir: &std::path::Path) -> Vec<String> {
+        std::fs::read_dir(dir.join(".cache/creance"))
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn scratch(tag: &str) -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("creance-install-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        stand_in_for_curl(&dir);
+        dir
+    }
+
+    #[test]
+    fn installers_refuse_what_is_not_a_script() {
+        // S1, executed: each fetched installer runs under the workbench's
+        // own prefix, with a `curl` that hands out whatever the network
+        // hands out.
+        let dir = scratch("refuse");
         let marker = dir.join("ran");
-        let fetched = dir.join(".cache/creance/install.sh");
-        let run = |payload: &str, command: &str| {
-            // The command runs under an alarm: one that never returns must
-            // not pin the suite (a first stand-in for curl did exactly that).
-            std::process::Command::new("perl")
-                .args(["-e", "alarm shift; exec @ARGV", "30", "bash", "-s"])
-                .env(
-                    "PATH",
-                    format!(
-                        "{}:{}",
-                        dir.join("bin").display(),
-                        std::env::var("PATH").unwrap()
-                    ),
-                )
-                .env("HOME", &dir)
-                .env("CREANCE_TEST_PAYLOAD", payload)
-                .stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped())
-                .spawn()
-                .and_then(|mut child| {
-                    use std::io::Write as _;
-                    child.stdin.take().unwrap().write_all(command.as_bytes())?;
-                    child.wait_with_output()
-                })
-                .unwrap()
-        };
         let fetched_installers: Vec<&AgentEntry> = REGISTRY
             .iter()
             .filter(|a| a.install.contains("curl"))
@@ -249,7 +279,11 @@ mod tests {
         assert_eq!(fetched_installers.len(), 4, "one per fetched installer");
         for agent in fetched_installers {
             let command = format!("set -eo pipefail; {}", agent.install);
-            let run = |payload: &str| run(payload, &command);
+            let run = |payload: &str| {
+                start_install(&dir, payload, &command)
+                    .wait_with_output()
+                    .unwrap()
+            };
             let _ = std::fs::remove_file(&marker);
             // The walkthrough's network: the URL answers with a web page.
             // It is shaped so that bash would run it — the refusal has to
@@ -270,7 +304,7 @@ mod tests {
                 page.stderr
             );
             assert!(!marker.exists(), "{} ran what it was handed", agent.id);
-            // A script runs.
+            // A script runs...
             let script = run(&format!("#!/bin/sh\ntouch '{}'\n", marker.display()));
             assert!(
                 script.status.success(),
@@ -280,13 +314,80 @@ mod tests {
                 script.stderr
             );
             assert!(marker.exists(), "{}: the script did not run", agent.id);
-            assert!(fetched.exists());
-            // A download that fails leaves nothing behind for the next
-            // attempt to run.
+            // ...and whatever became of an install, its download goes with
+            // it: nothing is left for a later one to run.
+            assert!(
+                leftovers(&dir).is_empty(),
+                "{}: an install kept its download: {:?}",
+                agent.id,
+                leftovers(&dir)
+            );
             let failed = run("FAIL");
             assert!(!failed.status.success(), "{}", agent.id);
-            assert!(!fetched.exists(), "{} kept yesterday's download", agent.id);
+            assert!(
+                leftovers(&dir).is_empty(),
+                "{} kept a download that failed: {:?}",
+                agent.id,
+                leftovers(&dir)
+            );
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn installs_at_once_do_not_share_a_download() {
+        // F-154, executed. The workbench gives up on a stalled install;
+        // the guest goes on running it. A retry used to take down the one
+        // file every install downloaded to and put its own there, and the
+        // first install read on from that. Here the first install waits
+        // inside its script until the second has come and gone, then
+        // checks that what it is running from is still its own.
+        let dir = scratch("at-once");
+        let agent = REGISTRY
+            .iter()
+            .find(|a| a.id == "claude-code")
+            .expect("a fetched installer");
+        let command = format!("set -eo pipefail; {}", agent.install);
+        let (go, inside, verdict, own) = (
+            dir.join("go"),
+            dir.join("inside"),
+            dir.join("verdict"),
+            dir.join("own-copy"),
+        );
+        let first = format!(
+            "#!/bin/sh\ntouch '{}'\nwhile [ ! -f '{}' ]; do sleep 0.05; done\nif cmp -s \"$0\" '{}'; then echo own > '{}'; else echo replaced > '{}'; fi\n",
+            inside.display(),
+            go.display(),
+            own.display(),
+            verdict.display(),
+            verdict.display()
+        );
+        // What the stand-in writes: the payload and the newline printf adds.
+        std::fs::write(&own, format!("{first}\n")).unwrap();
+        let running = start_install(&dir, &first, &command);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !inside.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(
+            inside.exists(),
+            "the first install never reached its script"
+        );
+
+        let second = start_install(&dir, "#!/bin/sh\necho ran\n", &command)
+            .wait_with_output()
+            .unwrap();
+        assert!(second.status.success(), "{:?}", second.stderr);
+
+        std::fs::write(&go, "").unwrap();
+        let first = running.wait_with_output().unwrap();
+        assert!(first.status.success(), "{:?}", first.stderr);
+        assert_eq!(
+            std::fs::read_to_string(&verdict).unwrap(),
+            "own\n",
+            "the first install ran on from a file that was not its own"
+        );
+        assert!(leftovers(&dir).is_empty(), "{:?}", leftovers(&dir));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

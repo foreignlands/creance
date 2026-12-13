@@ -435,8 +435,11 @@ impl GuestExec for SessionGuest {
         creance_vm::vm::guest_script_within(&self.profile, &self.instance, RESTART_SCRIPT, budget)
     }
 
+    /// Lands control or wire material. Succeeds only when the script ended
+    /// with zero inside its budget — and the script says zero only when
+    /// the material read back as written (F-150).
     fn push_material(&self, script: &str, budget: Duration) -> Result<String, String> {
-        creance_vm::vm::guest_script_within(&self.profile, &self.instance, script, budget)
+        creance_vm::vm::guest_script_ok_within(&self.profile, &self.instance, script, budget)
     }
 }
 
