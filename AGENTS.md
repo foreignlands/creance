@@ -25,13 +25,15 @@
 | UI 构建（产物入库） | `cd ui && npm run build`（生成 `ui/dist` 与 `crates/creance/src/ui_assets.rs`） |
 | dist 新鲜度门禁 | `sh scripts/check-ui-dist.sh` |
 | 设计稿 WKWebView 截图（macOS） | `sh scripts/screenshot-wkwebview.sh /tmp/shots` |
+| 视觉方向稿对比集（macOS） | `SKINS=1 sh scripts/screenshot-wkwebview.sh /tmp/skin-shots`（不进基线） |
 | 截图视觉回归（macOS） | `sh scripts/check-visual.sh`（基线在 `docs/design/baseline/`） |
 | 探针清单门禁 | `sh scripts/check-probe-inventory.sh` |
 | 本地 .app（内部 dogfood） | `sh scripts/build-local-app.sh` |
 
-设计稿入口：`design-mock.html?s=<屏>&theme=dark|light[&native=1][&motion=0]`，
-屏名见 `ui/src/design-mock/boot.tsx` 的 `screens` 表。组件陈列：`dev-kit.html`。
-两者只在 `BUILD_DEVKIT=1` 时构建，生产 dist 不带。
+设计稿入口：`design-mock.html?s=<屏>&theme=dark|light[&native=1][&skin=mac|soft][&motion=0]`，
+屏名见 `ui/src/design-mock/boot.tsx` 的 `screens` 表（`s4` 是故障屏；`s4b` 已不存在，
+会回落到就绪屏）。组件陈列：`dev-kit.html`。`skin` 是视觉方向稿皮肤，只存在于
+设计稿与组件总览。两者只在 `BUILD_DEVKIT=1` 时构建，生产 dist 不带。
 
 **网络**：业主机器直连 GitHub / crates.io 时常断（超时、connection reset、
 transfer too slow）；系统代理在 `127.0.0.1:7897`，但 git 和 cargo 默认不走。
@@ -85,6 +87,7 @@ https_proxy=http://127.0.0.1:7897 http_proxy=http://127.0.0.1:7897 cargo test --
 | 前端选型理由 | `docs/ADR-2026-11-29-frontend.md` |
 | 原生界面 spike 数据 | spike 工作树 `docs/SPIKE-2026-11-30-native-ui.md` |
 | 待执行的任务书 | `docs/BRIEF-*.md` |
+| 真实首启走查与卡点清单 | `docs/WALKTHROUGH-2026-12-13.md`（哪些能走通、哪些会卡住人，均在 macOS 实测） |
 | 当前一轮夜审的范围与环境 | `docs/NIGHT-AUDIT-BRIEF-2026-12-13.md`（协议本身在 `harness/OPERATOR-PROMPT.md`） |
 | 全量待完成清单（按代码核实） | `docs/OPEN-ITEMS-2026-12-06.md` |
 
