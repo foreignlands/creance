@@ -1,0 +1,63 @@
+# F-139 re-check at main HEAD aed30ca (local commit; security code identical to 316dd98)
+
+## main repo HEAD (read-only)
+aed30ca fix(ui): typecheck, fail-closed CI gates, noVNC types
+316dd98 fix(security): loopback Host allowlist, noVNC WS subprotocol, per-port token
+origin/main = 316dd98669a7bce3b73943ea833e94c904d3a29d
+main is ahead of origin/main by: 1 commit(s) — aed30ca is NOT pushed
+main worktree status: 0 dirty path(s)
+
+## F-139 fix commit (aed30ca) touches only UI/CI; Rust/security files unchanged vs 316dd98
+  (empty above = no Rust/app changes)
+ scripts/ci.sh                | 19 ++++++++++++-------
+ ui/package-lock.json         | 20 +++++++++++++++++++-
+ ui/package.json              |  6 ++++--
+ ui/src/design-mock/shell.tsx |  2 +-
+ ui/src/vendor/novnc.d.ts     |  4 ++++
+ ui/tsconfig.json             | 11 ++++++++---
+ 6 files changed, 48 insertions(+), 14 deletions(-)
+
+## tsc --noEmit (was red with 9 errors at 316dd98)
+
+> creance-ui@0.10.0 typecheck
+> tsc --noEmit
+
+typecheck rc=0
+
+## UI tests
+
+ Test Files  2 passed (2)
+      Tests  15 passed (15)
+   Start at  22:08:01
+   Duration  220ms (transform 21ms, setup 0ms, collect 25ms, tests 3ms, environment 0ms, prepare 59ms)
+
+
+## ui/dist freshness gate wired into ci.sh and green
+44:sh scripts/check-ui-dist.sh
+check-ui-dist: ui/dist fresh
+check-ui-dist rc=0
+dirty dist/u_assets paths after rebuild: 0
+
+## ci.sh fail-closed branches (committed lines extracted and executed verbatim)
+node-missing: rc=1
+== ui gates ==
+ui gates: node not on PATH — cannot verify; install node before running ci
+node_modules-missing: rc=1
+== ui gates ==
+ui gates: ui/node_modules missing — run (cd ui && npm ci) first
+healthy env: rc=0
+
+check-ui-dist: ui/dist fresh
+
+## round-2 (316dd98) old block behavior on a clean checkout: skip + success rc
+  echo "== ui tests =="
+  # 前端单测（对比度、token 扫描）。node 不在 PATH 时跳过并明示——
+  # 夜审环境无 node 是既定决策，本地与推送前门禁必须跑。
+  if command -v node >/dev/null 2>&1 && [ -d ui/node_modules ]; then
+      (cd ui && npx vitest run)
+  else
+      echo "node or ui/node_modules unavailable — ui tests skipped (install and run locally before pushing)"
+  fi
+old-block: rc=0
+== ui tests ==
+node or ui/node_modules unavailable — ui tests skipped (install and run locally before pushing)

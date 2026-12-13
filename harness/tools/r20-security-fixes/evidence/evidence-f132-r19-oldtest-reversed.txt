@@ -1,0 +1,14 @@
+# Round-2 tool r19-security-layers/test_dns_rebind.py re-run against the 316dd98 binary
+# (that tool asserts the PRE-FIX behavior; FAIL lines are exactly the fixed refusal points)
+PASS normal GET / serves token meta :: status=200 token=found
+FAIL rebound Host read: GET / serves HTML+token :: status=403 token_same_as_normal=False (no Host validation)
+FAIL REBIND POST /api/proxy/import-paste accepted (not 403) :: status=403 body=b'{"error":"loopback Host required"}'
+FAIL host state mutated: /api/status nodes==1 :: status=200 nodes=0
+PASS control: rebound POST without token -> 403 :: status=403 body=b'{"error":"loopback Host required"}'
+PASS control: remote Origin + loopback Host + valid token -> 403 :: status=403
+PASS control: rebound Origin + loopback Host -> 403 (Origin==Host gate) :: status=403
+PASS control: wrong token -> 403 :: status=403
+FAIL token + NO Origin + attacker Host passes gate (404 business, not 403) :: status=403
+
+SUMMARY: 5/9 checks passed
+exit_code=1

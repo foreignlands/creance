@@ -1,0 +1,9 @@
+# Round-2 tool r19-security-layers/test_browser_netlog.sh re-run against the 316dd98 binary
+# (round-2: Chrome reported a Sec-WebSocket-Protocol handshake rejection; expect none now)
+--- desktop.html DOM (status line; token was injected)
+id="desktop-status">正在连接…
+creance-token" content="85e2cf5d07db2bdc6cfdc70492358952518a81b751173ad5
+--- console lines mentioning the WebSocket
+--- netlog handshake error (authoritative: Chrome's own message)
+no WebSocket handshake error found
+exit_code=0

@@ -1,0 +1,244 @@
+=== app/src/main.rs and app/src unchanged between 5d9b129 and ecea357 (only tauri.conf.json CSP changed) ===
+$ git diff --stat 5d9b129..ecea357 -- app/src/
+(empty = unchanged)
+
+=== no single-instance plugin/lock in the app crate ===
+[package]
+name = "creance-app"
+version = "0.9.4"
+edition = "2021"
+description = "creance desktop shell (Tauri) — thin shell over `creance serve`"
+build = "build.rs"
+
+[workspace]
+
+[build-dependencies]
+tauri-build = { version = "2.5", features = [] }
+
+[dependencies]
+tauri = { version = "2.12", features = ["tray-icon"] }
+serde_json = "1"
+creance = { path = "../crates/creance" }
+creance-vm = { path = "../crates/creance-vm" }
+creance-proxy = { path = "../crates/creance-proxy" }
+creance-gate = { path = "../crates/creance-gate" }
+
+=== quit: app.exit(0) without stopping core/VM/desktop/ssh bridges; tray actions call the library directly ===
+    36	
+    37	fn start_core() {
+    38	    let profile = profile();
+    39	    if let Err(e) = creance_proxy::start_managed(&profile, &creance_vm::config::config_path()) {
+    40	        eprintln!("creance: {e}");
+    41	    }
+    42	}
+    43	
+    44	fn stop_core() {
+    45	    let profile = profile();
+    46	    let _ = creance_gate::gate::close_gates(&profile);
+    47	    let _ = creance_proxy::service::stop(&profile);
+    48	}
+   124	                .on_menu_event(|app, event| match event.id().as_ref() {
+   125	                    "show" => {
+   126	                        if let Some(w) = app.get_webview_window("main") {
+   127	                            let _ = w.show();
+   128	                            let _ = w.set_focus();
+   129	                        }
+   130	                    }
+   131	                    "start" => start_core(),
+   132	                    "stop" => stop_core(),
+   133	                    "quit" => app.exit(0),
+   134	                    _ => {}
+   135	                })
+   136	                .build(app)?;
+
+=== window is an external http://127.0.0.1:<ephemeral> URL; no local Tauri page uses tauri:// ===
+    82	    // 进程内起 workbench（端口=系统分配的空闲口），窗口再指过去。
+    83	    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+    84	    let port = listener.local_addr().unwrap().port();
+    85	    drop(listener); // serve 重新绑定同一端口
+    86	    {
+    87	        let (profile, config_path) = (profile.clone(), config_path.clone());
+    88	        std::thread::spawn(move || {
+    89	            if let Err(e) = creance::serve::serve(&profile, &config_path, port) {
+    90	                eprintln!("creance serve stopped: {e}");
+    91	            }
+    92	        });
+    93	    }
+    94	
+    95	    tauri::Builder::default()
+    96	        .setup(move |app| {
+    97	            let url: tauri::Url = format!("http://127.0.0.1:{port}").parse().unwrap();
+    98	            let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
+    99	                .title("creance")
+   100	                .inner_size(1024.0, 720.0)
+   101	                .min_inner_size(720.0, 480.0)
+   102	                .build()?;
+   103	
+
+=== IPC commands bypass CLI preconditions: cmd_up checks fingerprint/stamp/instance + raises gate daemon/tunnel (vm.rs:292-352) ===
+   292	pub(crate) fn cmd_up() -> i32 {
+   293	    let path = config::config_path();
+   294	    let cfg = match config::load(&path) {
+   295	        Ok(c) => c,
+   296	        Err(e) => return fail(e),
+   297	    };
+   298	    let profile = profile();
+   299	    if let Err(e) = running::check_running(&creance_vm::vm::instances_root(&profile), &cfg) {
+   300	        return fail(e);
+   301	    }
+   302	    // F-044/F-052: the stamp records what the guest was provisioned with,
+   303	    // and a bare backend start never re-provisions. Any stamp read
+   304	    // failure (missing, unreadable, a directory) refuses `up` — a missing
+   305	    // stamp used to skip the check, and starting a nonexistent instance
+   306	    // must never end in an unprovisioned VM behind a green exit code.
+   307	    let stamp = creance_vm::paths::join(&creance_vm::vm::state_dir(&profile), "fingerprint.txt");
+   308	    match std::fs::read_to_string(&stamp) {
+   309	        Ok(pinned) if pinned.trim() == cfg.guest_fingerprint() => {}
+   310	        Ok(_) => {
+   311	            return fail(
+   312	                "guest 环境（时区/语言）自创建以来已变更，且启动不会重新供给；请先 creance stop 再 creance setup 重建环境"
+   313	                    .to_owned(),
+   314	            )
+   315	        }
+   316	        Err(_) => {
+   317	            return fail(
+   318	                "fingerprint 戳缺失或不可读（应由 creance setup 写入）；拒绝启动，请先 creance stop 再 creance setup 重建环境"
+   319	                    .to_owned(),
+   320	            )
+   321	        }
+   322	    }
+   323	    let instance = instance();
+   324	    // F-052's template trap: only an instance this profile set up may be
+   325	    // started — a bare start of an unknown name must refuse, not invent.
+   326	    if !Path::new(&creance_vm::vm::instance_marker(&profile, &instance)).exists() {
+   327	        return fail(format!(
+   328	            "实例 {instance} 不存在（未 setup 或已被删除）；拒绝启动，请先 creance setup"
+   329	        ));
+   330	    }
+   331	    let code = creance_vm::vm::up(&profile, &instance);
+   332	    if code == 0 {
+   333	        // 0.4: the gate owns the wire now — Closed gate = tunnel down. Raising
+   334	        // the daemon raises the tunnel with it; only on daemon failure do we
+   335	        // fall back to the unconditional tunnel so the VM stays usable.
+   336	        let port = creance_proxy::load(&profile)
+   337	            .map(|s| s.port)
+   338	            .unwrap_or(creance_proxy::DEFAULT_PORT);
+   339	        let instance_dir =
+   340	            creance_vm::paths::join(&creance_vm::vm::instances_root(&profile), &instance);
+   341	        if let Err(e) = gate::spawn_daemon(&profile, &instance, &path, &instance_dir, port) {
+   342	            eprintln!("warning: gate daemon not raised: {e}");
+   343	            if let Err(e) = creance_vm::tunnel::ensure(&profile, &instance, port) {
+   344	                eprintln!("warning: guest tunnel not established: {e}");
+   345	            }
+   346	        }
+
+=== ... while creance_up/creance_stop call bare vm::up / vm::stop_vm ===
+    50	#[tauri::command]
+    51	fn creance_up() -> i32 {
+    52	    let profile = profile();
+    53	    let instance =
+    54	        creance_vm::vm::instance_name(&profile, &creance_vm::vm::environment_dir(&profile));
+    55	    creance_vm::vm::up(&profile, &instance)
+    56	}
+    57	
+    58	#[tauri::command]
+    59	fn creance_stop() -> i32 {
+    60	    let profile = profile();
+    61	    let instance =
+    62	        creance_vm::vm::instance_name(&profile, &creance_vm::vm::environment_dir(&profile));
+    63	    creance_vm::vm::stop_vm(&profile, &instance)
+    64	}
+    65	
+    66	#[tauri::command]
+    67	fn proxy_start() -> i32 {
+    68	    let profile = profile();
+    69	    match creance_proxy::start_managed(&profile, &creance_vm::config::config_path()) {
+    70	        Ok(()) => 0,
+    71	        Err(e) => {
+    72	            eprintln!("creance: {e}");
+    73	            1
+    74	        }
+    75	    }
+    76	}
+
+=== serve has no shutdown cleanup: loop is infinite; process death leaves guest Xvnc/openbox/chrome (started with setsid) and managed core running ===
+    38	pub fn serve(profile: &str, config_path: &str, port: u16) -> Result<(), String> {
+    39	    let listener = TcpListener::bind(("127.0.0.1", port)).map_err(|e| e.to_string())?;
+    40	    let port = listener.local_addr().map(|a| a.port()).unwrap_or(port);
+    41	    eprintln!("creance workbench on http://127.0.0.1:{port} (profile {profile})");
+    42	    // 每次启动重新生成：令牌不跨进程生命期，泄露面随进程死亡。
+    43	    let token = creance_vm::token();
+    44	    persist_token(profile, &token);
+    45	    let live = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    46	    for stream in listener.incoming().flatten() {
+    47	        // A local process must not be able to thread-flood the workbench.
+    48	        if live.load(std::sync::atomic::Ordering::Relaxed) >= MAX_CONNECTIONS {
+    49	            let mut stream = stream;
+    50	            let _ = stream.write_all(b"HTTP/1.1 503 Busy\r\nContent-Length: 0\r\n\r\n");
+    51	            continue;
+    52	        }
+    53	        live.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    54	        let live = live.clone();
+    55	        let ctx = ServeCtx {
+    56	            profile: profile.to_owned(),
+    57	            config_path: config_path.to_owned(),
+    58	            token: token.clone(),
+    59	        };
+    60	        std::thread::spawn(move || {
+    61	            handle(stream, ctx);
+    62	            live.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    63	        });
+    64	    }
+    65	    Ok(())
+    66	}
+   100	      exit 0
+   101	    fi
+   102	    # setsid: the invoking ssh session ends right after start; background
+   103	    # children must outlive its hangup to keep the channel alive.
+   104	    setsid Xvnc :99 -geometry 1280x800 -depth 24 -rfbport 5900 -localhost -SecurityTypes None >>"$TL" 2>&1 &
+   105	    sleep 1
+   106	    setsid env DISPLAY=:99 openbox-session >>"$TL" 2>&1 &
+   107	    # Timezone-follow: a gate-open observation may have parked the exit
+   108	    # canonical zone in ~/.creance-tz — it wins over the provision-time
+   109	    # SESSION_TZ.
+   110	    CREANCE_TZ="$(cat "${{HOME:-/tmp}}/.creance-tz" 2>/dev/null || echo "$SESSION_TZ")"
+   111	    setsid env TZ="$CREANCE_TZ" DISPLAY=:99 LANG="$SESSION_LOCALE" \
+   112	      /usr/local/bin/creance-browser --no-sandbox --lang="$SESSION_LANGUAGE" \
+   113	      --load-extension=/usr/local/share/creance-fp \
+   114	      --start-maximized about:blank >>"$TL" 2>&1 &
+   115	    # STRICT-REVIEW §5.3 第二层：guest 不再有 websockify/Python 串流面——
+   116	    # Xvnc:5900 由宿主 Rust 桥经 ssh -W 直抵，noVNC 资产宿主内嵌。
+   117	    echo 'oauth channel up (Xvnc :99 rfb 5900, host-bridged)'
+   118	    ;;
+   119	  stop)
+   120	    pkill -f 'creance-chrome' 2>/dev/null
+   121	    pkill -f 'openbox' 2>/dev/null
+   122	    pkill -f 'Xvnc :99' 2>/dev/null
+   123	    echo 'oauth channel down'
+   124	    ;;
+   125	  status)
+   126	    pgrep -f 'Xvnc :99' >/dev/null 2>&1 && echo up || echo down
+   127	    ;;
+   128	esac
+   129	OAUTHCHAN
+   130	# Guest 认证桥调用端（0.7 插件协议）：token/端口不落 provision——
+
+=== token file is per-profile: <profile>/serve-token via paths::join(profile, ...) ===
+    86	/// 令牌落盘（0600）：本地脚本和 CLI 与页面同在 uid 信任边界内，可以读；
+    87	/// 跨域网页够不着文件系统。
+    88	fn persist_token(profile: &str, token: &str) {
+    89	    let path = creance_vm::paths::join(profile, "serve-token");
+    90	    let _ = creance_proxy::write_private(&path, token.as_bytes());
+    91	}
+
+=== /api/status HTTP/1.0 poll from the tray works only because Host is not validated ===
+    26	fn status_get(port: u16) -> Option<serde_json::Value> {
+    27	    let mut s = TcpStream::connect(("127.0.0.1", port)).ok()?;
+    28	    s.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
+    29	    s.write_all(b"GET /api/status HTTP/1.0\r\n\r\n").ok()?;
+    30	    let mut buf = Vec::new();
+    31	    s.read_to_end(&mut buf).ok()?;
+    32	    let text = String::from_utf8_lossy(&buf);
+    33	    let body = text.split("\r\n\r\n").nth(1)?;
+    34	    serde_json::from_str(body).ok()
+    35	}

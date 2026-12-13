@@ -1,0 +1,110 @@
+== Origin probes (scratch curl, exact statuses) ==
+
+== remote origin=http://evil.example ==
+HTTP 403
+{"error":"cross-origin mutation refused"}
+
+== loopback-other-port origin=http://127.0.0.1:6080 ==
+HTTP 200
+{"nodes":1,"ok":true}
+
+== loopback-ipv6 origin=http://[::1]:6080 ==
+HTTP 200
+{"nodes":2,"ok":true}
+
+== loopback-https origin=https://127.0.0.1:6080 ==
+HTTP 200
+{"nodes":3,"ok":true}
+
+== nodes after probes ==
+[{"id":"1aa4da1f44f55c06d60bbd79","name":"CSRF-PROBE","source":"csrf-probe","type":"ss"},{"id":"25ca6bea600b899f721db78a","name":"CSRF-PROBE","source":"csrf-probe","type":"ss"},{"id":"aea25753f2bf0357fdda8769","name":"CSRF-PROBE","source":"csrf-probe","type":"ss"}]
+
+== Browser exploit through forwarded guest port ==
+8 ['BEACON-PROBE', 'CSRF-PROBE', 'FETCH-NOCORS-PROBE', 'FORM-PROBE']
+target=http://127.0.0.1:18753 referrer=
+sent fetch-no-cors-import
+sent beacon-import queued=true
+submitted form-import-paste
+websocket-terminal OPEN
+sequence-complete
+
+== UI HTTP probes ==
+
+== GET / ==
+HTTP/1.1 200 OK
+Content-Type: text/html; charset=utf-8
+Content-Length: 5862
+Connection: close
+
+body_bytes=    5862
+
+== GET /next.html ==
+HTTP/1.1 200 OK
+Content-Type: text/html; charset=utf-8
+Content-Length: 719
+Connection: close
+
+body_bytes=     719
+
+== GET /dev-kit.html ==
+HTTP/1.1 404 Not Found
+Content-Type: text/plain
+Content-Length: 9
+Connection: close
+
+body_bytes=       9
+
+== GET /design-mock.html ==
+HTTP/1.1 404 Not Found
+Content-Type: text/plain
+Content-Length: 9
+Connection: close
+
+body_bytes=       9
+
+== GET /index.html?x=1 ==
+HTTP/1.1 404 Not Found
+Content-Type: text/plain
+Content-Length: 9
+Connection: close
+
+body_bytes=       9
+
+== GET /%2e%2e%2fconfig.json ==
+HTTP/1.1 404 Not Found
+Content-Type: text/plain
+Content-Length: 9
+Connection: close
+
+body_bytes=       9
+
+== GET /assets/main-B7JdX41V.css ==
+HTTP/1.1 200 OK
+Content-Type: text/css; charset=utf-8
+Content-Length: 11870
+Connection: close
+
+body_bytes=   11870
+
+== GET /ASSETS/MAIN-B7JDX41V.CSS ==
+HTTP/1.1 404 Not Found
+Content-Type: text/plain
+Content-Length: 9
+Connection: close
+
+body_bytes=       9
+
+== HEAD / ==
+HTTP/1.1 404 Not Found
+Content-Type: application/json
+Content-Length: 21
+Connection: close
+
+
+== long path ==
+status 404 err 
+
+== Desktop forward evidence ==
+{"ok":true,"port":59086}
+HTTP 200
+{"open":true,"port":59086}

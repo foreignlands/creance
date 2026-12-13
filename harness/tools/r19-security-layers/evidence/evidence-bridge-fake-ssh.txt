@@ -1,0 +1,11 @@
+bridge serve pid=11904 instance=p2-downloads-f67327c5
+PASS bridge WS handshake -> 101 :: HTTP/1.1 101 Switching Protocols
+PASS bridge 101 carries unrequested Sec-WebSocket-Protocol: binary (F-133 browser trap) :: browsers must reject this
+PASS guest->browser pump: fake RFB greeting arrives as WS binary frame :: opcode=2 payload=b'RFB 003.008\n'
+PASS browser->bridge->ssh stdin: client frame echoed back (bidirectional data path) :: opcode=2 payload=b'CLIENT-HELLO'
+PASS bridge adds NO host listening port (serve LISTEN = its own HTTP port only) :: COMMAND   PID     USER   FD   TYPE             DEVICE SIZE/OFF NODE NAME | creance 11904 shenyiyu    3u  IPv4 0xe34b63bec3491bca      0t0  TCP 127.0.0.1:5174 (LISTEN) | 
+PASS fake ssh got `-W 127.0.0.1:5900` and the client bytes :: ARGS -p 65530 -i /tmp/vmhome-501-04637bfe/_config/user -o BatchMode=yes -o IdentitiesOnly=yes -o UserKnownHostsFile=/tmp/vmhome-501-04637bfe/p2-downloads-f67327c5/ssh.known_hosts -o HostKeyAlias=lima-p2-downloads-f67327c5 -o User=dev5521a9e9 -o ControlMaster=no -o ControlPath=non
+PASS bridge killed its ssh child when the browser WS closed (no leftover process) :: pgrep shim/ssh rc=1 out=''
+PASS wrong token -> no 101 :: resp=b''
+
+SUMMARY: 8/8 checks passed

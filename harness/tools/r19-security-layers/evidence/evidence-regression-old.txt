@@ -1,0 +1,5 @@
+old binary: /tmp/creance-old-target/debug/creance (5d9b129; no x-creance-token gate present: 0 marker strings)
+POST, Origin=http://rebind.evil:5173, Host=rebind.evil:5173 -> 403 (old rule: 403; layer-1 rule @ecea357: 200)
+POST, Origin=http://127.0.0.1:6080 (other loopback port)         -> 200  (old rule: 200 = the F-123 hole)
+POST, no Origin (curl/CLI), Host=127.0.0.1:5173                  -> 200
+GET / with Host: rebind.evil:5173                                 -> 200

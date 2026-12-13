@@ -1,0 +1,12 @@
+PASS term WS valid token+agent -> 101 :: HTTP/1.1 101 Switching Protocols
+PASS term WS 101 does NOT select a subprotocol (correct) :: no subprotocol header
+PASS term WS no token -> no 101 :: resp=b''
+PASS term WS wrong token -> no 101 :: resp=b''
+PASS term WS valid token + remote Origin -> no 101 :: resp=b''
+PASS term WS rebound Host+Origin + token -> 101 (rebind reaches guest shell) :: HTTP/1.1 101 Switching Protocols
+PASS desktop WS valid token -> 101 :: resp=b'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ce7/YJUAB7chDyWB7GM8CZr'
+PASS desktop WS 101 selects 'binary' although client offered none (browser handshake trap) :: violates RFC6455 when client offers none
+PASS desktop WS wrong token -> no 101 :: resp=b''
+PASS desktop WS rebound Host+Origin + token -> 101 (rebind reaches guest RFB) :: HTTP/1.1 101 Switching Protocols
+
+SUMMARY: 10/10 checks passed

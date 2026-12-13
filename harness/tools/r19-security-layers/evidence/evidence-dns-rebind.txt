@@ -1,0 +1,11 @@
+PASS normal GET / serves token meta :: status=200 token=found
+PASS rebound Host read: GET / serves HTML+token :: status=200 token_same_as_normal=True (no Host validation)
+PASS REBIND POST /api/proxy/import-paste accepted (not 403) :: status=200 body=b'{"nodes":1,"ok":true}'
+PASS host state mutated: /api/status nodes==1 :: status=200 nodes=1
+PASS control: rebound POST without token -> 403 :: status=403 body=b'{"error":"missing or invalid mutation token"}'
+PASS control: remote Origin + loopback Host + valid token -> 403 :: status=403
+PASS control: rebound Origin + loopback Host -> 403 (Origin==Host gate) :: status=403
+PASS control: wrong token -> 403 :: status=403
+PASS token + NO Origin + attacker Host passes gate (404 business, not 403) :: status=404
+
+SUMMARY: 9/9 checks passed

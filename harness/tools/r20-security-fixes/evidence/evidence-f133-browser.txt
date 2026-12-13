@@ -1,0 +1,11 @@
+PASS desktop viewer page loaded from serve with injected token :: token_meta_len=48
+PASS noVNC completed the RFB handshake: status is 已连接 :: status="已连接"
+PASS browser WebSocket opened (pre-fix: 1006 handshake failure) :: open=true
+PASS client requested NO subprotocol; browser did not reject the handshake :: requestedProtocols=[]
+PASS server selected no subprotocol (F-133 fixed) :: selectedProtocol=""
+PASS browser reported no WebSocket error :: error=undefined
+PASS Chrome stderr has no WebSocket/handshake error lines :: []
+PASS real bridge spawned fake ssh with -W 127.0.0.1:5900 :: ssh_log_bytes=492
+PASS RFB 3.8 exchange reached SERVERINIT through the bridge :: CLIENT_VER + SERVERINIT_SENT
+
+SUMMARY: 9/9 browser checks passed

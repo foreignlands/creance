@@ -1,0 +1,12 @@
+### provenance
+BIN=/tmp/creance-r3-bin/creance-316dd98 sha256=b28c15b7aa53b04e27f66778fb0b7f2b7e410c522a43450c962b7ab9c556bd7b
+BIN size=19310744 bytes
+marker 'loopback Host required' count=1 (expect >=1)
+marker 'serve-token-' count=1 (expect >=1)
+marker 'Cache-Control: no-store' count=1 (expect 1)
+marker 'Sec-WebSocket-Protocol: binary' count=0 (expect 0)
+host=Darwin/arm64 rustc=rustc 1.100.0 (0ef1bc386 2026-11-09) (Homebrew)
+chrome=/Applications/Google Chrome.app/Contents/MacOS/Google Chrome present
+ports: serve1=5193 f134_a=5194 f134_b=5196 bridge_serve=5195 cdp=9333
+### serve1 startup log
+creance workbench on http://127.0.0.1:5193 (profile /tmp/creance-r20.IVRZwX/p1)

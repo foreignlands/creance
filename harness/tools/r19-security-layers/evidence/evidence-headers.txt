@@ -1,0 +1,104 @@
+--- html: GET /
+HTTP/1.1 200 OK
+Content-Type: text/html; charset=utf-8
+Content-Length: 5948
+Connection: close
+X-Content-Type-Options: nosniff
+Referrer-Policy: no-referrer
+Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'
+
+--- desktop: GET /desktop.html
+HTTP/1.1 200 OK
+Content-Type: text/html; charset=utf-8
+Content-Length: 569
+Connection: close
+X-Content-Type-Options: nosniff
+Referrer-Policy: no-referrer
+Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'
+
+--- next: GET /next.html
+HTTP/1.1 200 OK
+Content-Type: text/html; charset=utf-8
+Content-Length: 805
+Connection: close
+X-Content-Type-Options: nosniff
+Referrer-Policy: no-referrer
+Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'
+
+--- js: GET /assets/main-DCR5sVAm.js
+HTTP/1.1 200 OK
+Content-Type: text/javascript; charset=utf-8
+Content-Length: 302553
+Connection: close
+X-Content-Type-Options: nosniff
+Referrer-Policy: no-referrer
+
+--- css: GET /assets/main-Bgi9uvWI.css
+HTTP/1.1 200 OK
+Content-Type: text/css; charset=utf-8
+Content-Length: 11723
+Connection: close
+X-Content-Type-Options: nosniff
+Referrer-Policy: no-referrer
+
+--- json: GET /api/status
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 109
+Connection: close
+X-Content-Type-Options: nosniff
+Referrer-Policy: no-referrer
+
+--- nf: GET /api/nope
+HTTP/1.1 404 Not Found
+Content-Type: application/json
+Content-Length: 21
+Connection: close
+X-Content-Type-Options: nosniff
+Referrer-Policy: no-referrer
+
+--- dk: GET /dev-kit.html
+HTTP/1.1 404 Not Found
+Content-Type: text/plain
+Content-Length: 9
+Connection: close
+X-Content-Type-Options: nosniff
+Referrer-Policy: no-referrer
+
+--- query: GET /index.html?x=1
+HTTP/1.1 404 Not Found
+Content-Type: text/plain
+Content-Length: 9
+Connection: close
+X-Content-Type-Options: nosniff
+Referrer-Policy: no-referrer
+
+--- HEAD /
+HTTP/1.1 404 Not Found
+Content-Type: application/json
+Content-Length: 21
+Connection: close
+X-Content-Type-Options: nosniff
+Referrer-Policy: no-referrer
+
+
+PASS html CSP :: CSP present with frame-ancestors 'self' and transitional 'unsafe-inline'
+PASS html nosniff/referrer :: present
+PASS X-Frame-Options :: absent — clickjacking covered by CSP frame-ancestors only
+WARN Cache-Control html :: absent — token-bearing HTML has no no-store/cache policy (F-138 residual)
+PASS desktop CSP :: present
+PASS next CSP :: present
+PASS js CSP :: no CSP on JS (correct)
+PASS static nosniff :: JS/CSS carry nosniff
+PASS json CSP :: no CSP on JSON (correct)
+PASS json nosniff/referrer :: present
+PASS dev-kit.html :: 404 in production
+PASS query string path :: /index.html?x=1 -> 404 (query not stripped; F-128 residual)
+PASS unknown api :: 404 JSON
+PASS HEAD / :: 404 JSON (HEAD not routed; F-128 residual)
+PASS next.html production :: 200 — half-finished page still served (F-128 residual)
+PASS token injected into HTML :: len=48
+PASS token scope :: token absent from JS/CSS payloads
+PASS Host validation :: GET / with Host: rebind.evil:5173 returns HTML+token
+
+SUMMARY: all header checks passed

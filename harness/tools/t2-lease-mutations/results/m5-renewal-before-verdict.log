@@ -1,0 +1,45 @@
+   Compiling creance-gate v0.9.4 (/private/tmp/creance-m2check/crates/creance-gate)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.47s
+     Running unittests src/lib.rs (/Users/shenyiyu/Documents/devin/creance-audit/target/debug/build/creance-gate/574af05580b54b1d/out/creance_gate-574af05580b54b1d)
+
+running 24 tests
+test gate::tests::evidence_verdict_convicts_country_drift_only ... ok
+test gate::tests::renewal_source_pins ... FAILED
+test gate::tests::truncate_reason_enforces_the_byte_budget ... ok
+test gate::tests::plugin_call_rejects_bad_registry ... ok
+test gate::tests::plugin_call_allowlist_and_args ... ok
+test gate::tests::gate_rejects_missing_auth_and_bad_hosts ... ok
+test gate::tests::unreadable_record_never_degrades_the_bearer_check ... ok
+test gate::tests::watchdog_fuse_source_pins ... ok
+test gate::tests::still_owner_flips_when_the_record_is_renamed_over ... ok
+test gate::tests::disowned_handle_drop_leaves_the_successors_record ... ok
+test gate::tests::stale_records_retire_but_served_ones_stay ... ok
+test gate::tests::sync_proxy_revision_rejects_other_changes ... ok
+test gate::tests::gate_lifecycle_over_the_private_socket ... ok
+test gate::tests::daemon_serving_distinguishes_slow_from_dead ... ok
+test gate::tests::sync_proxy_revision_accepts_revision_change_only ... ok
+test gate::tests::unchanged_sync_is_blind_to_nothing_anchor_drift_closes ... ok
+test gate::tests::convicting_sample_closes_instead_of_renewing ... ok
+test gate::tests::spawn_daemon_waits_out_a_pid_without_a_record ... ok
+test gate::tests::no_baseline_means_no_samples_no_renewal ... ok
+test gate::tests::failed_sample_does_not_renew_lease ... ok
+test gate::tests::watchdog_fused_gate_cuts_the_wire ... ok
+test gate::tests::watchdog_does_not_fuse_during_checking ... ok
+test gate::tests::passing_sample_renews_open_lease ... ok
+test gate::tests::watchdog_fuses_open_gate_when_core_unreachable ... ok
+
+failures:
+
+---- gate::tests::renewal_source_pins stdout ----
+
+thread 'gate::tests::renewal_source_pins' (18652094) panicked at crates/creance-gate/src/gate/tests.rs:932:10:
+renewal line
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    gate::tests::renewal_source_pins
+
+test result: FAILED. 23 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.51s
+
+error: test failed, to rerun pass `-p creance-gate --lib`

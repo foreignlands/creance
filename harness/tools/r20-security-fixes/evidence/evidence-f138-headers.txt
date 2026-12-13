@@ -1,0 +1,33 @@
+--- GET / response headers
+HTTP/1.1 200 OK
+Content-Type: text/html; charset=utf-8
+Content-Length: 5948
+Connection: close
+X-Content-Type-Options: nosniff
+Referrer-Policy: no-referrer
+Cache-Control: no-store
+Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'
+
+PASS HTML CSP :: CSP present with frame-ancestors 'self', base-uri 'none', form-action 'self'
+RESIDUAL CSP unsafe-inline :: still required by the legacy inline onclick/style UI (F-138 residual)
+PASS HTML nosniff :: present
+PASS HTML Referrer-Policy :: present
+PASS HTML Cache-Control :: no-store present (round-2 F-138 residual fixed)
+PASS X-Frame-Options :: absent — clickjacking covered by CSP frame-ancestors
+PASS desktop HTML :: CSP + Cache-Control: no-store
+PASS next HTML :: CSP + Cache-Control: no-store
+PASS JS CSP :: no CSP on JS (correct)
+PASS JS nosniff :: present
+PASS CSS nosniff :: present
+PASS JSON CSP :: no CSP on JSON (correct)
+PASS JSON nosniff/referrer :: present
+PASS dev-kit.html :: 404 in production
+PASS unknown API :: 404
+RESIDUAL /index.html?x=1 :: still 404 (query not stripped; F-138 residual)
+RESIDUAL HEAD / :: still 404 (HEAD not routed; F-138 residual)
+RESIDUAL next.html production :: still served 200 — half-finished page (F-138 residual)
+PASS token injected into HTML :: len=48
+PASS token scope :: token absent from JS/CSS payloads
+PASS Host gate on GET / :: Host: rebind.evil:5193 -> 403, no token
+
+SUMMARY: fixed header checks passed; F-138 residuals listed above

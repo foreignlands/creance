@@ -1,0 +1,21 @@
+PASS token shape 48 hex :: len=48
+PASS token NOT in JSON payload :: /api/status
+PASS token NOT in main JS asset :: main JS (token injected only into HTML)
+PASS token NOT in CSS asset :: main CSS
+PASS token injected into /next.html :: status=200
+PASS token injected into /desktop.html :: status=200
+PASS token NOT in serve stdout/stderr :: log=b'creance workbench on http://127.0.0.1:5173 (profile /tmp/creance-r19.Q6NnYr/p1)\n'
+PASS serve-token content == injected token :: file=1a96f3c4...
+PASS serve-token mode is 0600 :: mode=600
+PASS profile dir mode is 0700 :: mode=700
+PASS pre-auth oversized body rejected before body read (400 fast) :: 0ms b'HTTP/1.1 400 Bad Request\r\nContent-Type: applicatio'
+PASS pre-auth 1 MiB body is accepted+read, then 403 :: status=403 1ms
+PASS partial pre-auth body occupies one worker; other connections still served :: second conn status=200
+PASS server blocked reading unauthenticated body (no response within 1s) :: read timeout
+PASS 65th pre-auth connection gets 503 Busy (64-slot exhaustion) :: HTTP/1.1 503 Busy
+Content-Length: 0
+
+
+PASS server recovers after exhaustion :: status=200
+
+SUMMARY: 16/16 checks passed

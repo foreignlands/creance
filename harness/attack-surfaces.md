@@ -89,6 +89,22 @@
 | H6 | 进程内核心监督（Linux 侧 service.rs）：relay 分离进程组+env_clear 后靠 pidfile（记的是 relay 的 pid）+控制 socket 活性双判；孤儿收割 `reap_orphan_cores` 的签名匹配（`<dir>/mihomo -d <dir>`）与 ppid==1 判定的误杀/漏杀面（2026-11-21 新代码，理应被审） | creance-proxy/src/service.rs `launch_supervised`/`stop_local`/`reap_orphan_cores` | 已覆盖（R13 实机+静态）：签名 ERE → **F-056 S4**（四场景实锤：漏杀/跨目录误杀/regcomp 静默吞）；ppid==1 → **F-057 S4**（systemd subreaper 恒假，Linux 主战场失效）；裸 pid 无 token TOCTOU 记档（F-056 未验证想法节）；launch_supervised/stop_local 的 token 纪律本体 ✓ |
 | H7 | 镜像供给链：ensure_base_image 从 cloud-images.ubuntu.com 拉 img+SHA256SUMS 校验——SUMS 文件本身的来源信任（同 HTTPS 通道）、部分下载残尸的原子性、release_dir 拼写的路径注入 | qemu/image.rs `ensure_base_image`/`parse_sum`/`fetch` | 已覆盖（R13 静态）：**F-061 S4**（SUMS 同通道取回、.gpg 不拉不验、"signed-by-construction" 注释名不符实；对照 fetch-proxy-core 仓库自录哈希=更强信任根）；残尸原子性 ✓（.part 中转+失败即删+两段 rename）；parse_sum 单字段行整体拒绝=fail-closed ✓；缓存镜像永不复验=自伤面记档 |
 
+## I. 0.10 serve/UI/桌面壳（2026-11-29 夜审新增）
+
+| # | 条目 | 入口 | 状态 |
+|---|---|---|---|
+| A9 | serve 变更端点 + 桌面/noVNC 转发通道的回环 Origin CSRF | crates/creance/src/serve.rs；ui/index.html desktop iframe | **已覆盖（T1/T3）→ FINDING-123 S2、FINDING-126 S2**：guest 控制 6080 后经转发端口以 loopback Origin 打宿主 serve；fetch(no-cors)/sendBeacon/text-plain form 三类实证写 store，终端 WS OPEN；13 个 POST 后果矩阵已枚举。注意：本行使 E3/F2 旧结论「Origin 精确匹配正确」失效 |
+| A10 | 静态 UI 管线：嵌入表、headers/cache、dev/next 资产、CI token 测试 | crates/creance/src/serve.rs；ui/dist；scripts/ci.sh | **已覆盖（T4）→ FINDING-128 S4、FINDING-129 S5**：无 CSP/安全头/cache；next.html 生产 200；query 不剥离；干净 CI 跳过 vitest，真实 vitest token 扫描红 |
+| A11 | Tauri 壳 IPC capability、external URL、单实例、托盘退出生命周期 | app/src/main.rs；app/tauri.conf.json | **已覆盖（T5）→ FINDING-130 S4**：external origin + 空 capabilities 使自定义 IPC 实际拒绝/死代码；CSP 不进 serve 响应；无 single-instance；quit 不清理核心/转发 |
+| A12 | DNS rebinding：Host 未校验 + 第二道门是 Origin==Host + 令牌注入页面 meta | crates/creance/src/serve.rs:80-84,136-153,410-421；默认端口 main.rs:252-255 | **R19 新立 FINDING-132 S2（REGRESSION vs 5d9b129）**：`Host: rebind.evil:5173` 读到 meta 令牌；同 Host+Origin 的 POST 通过两道门（13 POST 已实测写 store）；`/api/term?agent=terminal` 与 `/api/desktop-ws`（Xvnc `-SecurityTypes None`）同门。旧二进制 5d9b129 对同一请求 403。工具 `harness/tools/r19-security-layers/` |
+| A13 | 桌面 WS 握手/子协议、Rust WS↔ssh -W 桥、Xvnc 供给 | crates/creance/src/desktop.rs；ui/src/desktop.ts；provision.rs:95-130,389 | **R19 新立 FINDING-133 S3 / FINDING-137 S4**：服务端无条件下发 `Sec-WebSocket-Protocol: binary`，Chrome netlog 实证握手失败→浏览器桌面 100% 连不上；桥数据通路（假 ssh/RFB）双向成立、无宿主监听端口；真实 Xvnc 端到端未验证（apt `|| true` + toolchain-done） |
+| A14 | 令牌文件/多 serve/single-instance | serve.rs:42-44,88-91；app/src/main.rs:83-92 | **R19 新立 FINDING-134 S4**：第二个 serve 覆盖 `<profile>/serve-token`，先启动的 serve 不认文件令牌（CLI/脚本 403），退出后陈旧令牌留在盘上；与 F-130 无单实例叠加 |
+| A15 | 预认证 body/连接槽位、令牌生命周期 | serve.rs:18,46-53,94,109-153；tests/workbench.rs:61-74 | **R19 新立 FINDING-135/136 S5**：POST 门禁在 body 读取之后（1 MiB 先读入；64 半开 pre-auth 连接→第 65 条 503）；`!=` 非常量时间；POST/term/desktop 共用终身令牌；0600 与 WS 门无测试 |
+
+> 2026-11-29 重审标记：E3/F2 的「CSRF Origin 精确匹配」、G3/G4/F-047/STATE-r8 的「renew 零调用者/≤90s lease 封顶」均已被 a9093b5/36622ca 改变；详见 FINDING-131。
+
 > 状态由审查员更新（本文件是 harness 中唯一允许审查员写的非 findings 文件）。
 
 > R18（2026-11-22）：E2 新立 F-068/F-069；harness 声明面计数/H 标题陈旧立 F-070。
+
+> R19（2026-11-30 round-2，ecea357）：E3/F2 的旧结论再次被推翻——`git archive 5d9b129` 旧二进制实测对攻击者 Origin 403，而 ecea357 因 Origin==Host 放行 DNS rebinding；F2 的「1MiB body 上限全部正确」需改为「预认证先读 1MiB」；详见 F-132/F-136/F-131。

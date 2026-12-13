@@ -1,0 +1,46 @@
+PASS loopback GET / -> 200 + token meta :: status=200 token_len=48
+PASS loopback GET / -> Cache-Control: no-store (F-138 partial fix) :: Cache-Control='no-store'
+PASS rebound GET / -> 403, no token :: status=403 token_in_body=False
+PASS rebound GET /desktop.html -> 403, no token :: status=403 token_in_body=False
+PASS rebound GET /next.html -> 403, no token :: status=403 token_in_body=False
+PASS rebound GET /api/status -> 403 (control plane unreadable after rebind) :: status=403
+PASS HTTP/1.0 no-Host GET /api/status -> 200 (documented CLI compatibility) :: HTTP/1.1 200 OK
+NOTE empty Host: GET / -> HTTP/1.1 200 OK token=True (browser cannot send an empty Host; not a web path)
+PASS REBIND POST import-paste (Host+Origin attacker, stolen token) -> 403 :: status=403 body=b'{"error":"loopback Host required"}'
+PASS store unchanged after rebound mutation attempt :: nodes 0 -> 0
+PASS REBIND POST with NO Origin -> 403 (Host gate alone refuses) :: status=403
+PASS POST non-loopback Host rebind.evil:5193 -> 403 :: status=403
+PASS POST non-loopback Host 127.0.0.1.evil.com:5193 -> 403 :: status=403
+PASS POST non-loopback Host localhost.evil.com:5193 -> 403 :: status=403
+PASS POST non-loopback Host 0.0.0.0:5193 -> 403 :: status=403
+PASS POST non-loopback Host [::ffff:127.0.0.1]:5193 -> 403 :: status=403
+PASS POST loopback shape Host=127.0.0.1:5193 Origin=http://127.0.0.1:5193 passes gate (business 404) :: status=404 body=b'{"error":"unknown agent"}'
+PASS POST loopback shape Host=127.0.0.1:5193 Origin=http://127.0.0.1:5200 passes gate (business 404) :: status=404 body=b'{"error":"unknown agent"}'
+PASS POST loopback shape Host=localhost:5193 Origin=http://localhost:5200 passes gate (business 404) :: status=404 body=b'{"error":"unknown agent"}'
+PASS POST loopback shape Host=[::1]:5193 Origin=http://[::1]:5193 passes gate (business 404) :: status=404 body=b'{"error":"unknown agent"}'
+PASS POST loopback Host + no Origin + token passes gate (CLI shape) :: status=404
+PASS POST loopback Host + Origin http://evil.example -> 403 :: status=403
+PASS POST loopback Host + Origin null -> 403 :: status=403
+PASS POST loopback Host + Origin file:// -> 403 :: status=403
+PASS POST loopback Host + Origin http://127.0.0.1.evil.example:5193 -> 403 :: status=403
+PASS POST loopback shape + wrong token -> 403 (token stays primary gate) :: status=403
+PASS POST with no Host at all -> 403 (mutations require loopback Host) :: HTTP/1.1 403 Forbidden
+PASS legitimate loopback mutation still works (200, nodes +1) :: status=200 nodes 0 -> 1
+PASS term WS loopback Host+Origin+token -> 101 :: HTTP/1.1 101 Switching Protocols
+PASS term WS 101 selects NO subprotocol (correct RFC6455 behavior) :: no subprotocol header
+PASS term WS loopback + OTHER loopback port Origin -> 101 (ssh -L shape) :: HTTP/1.1 101 Switching Protocols
+PASS term rebind Host+Origin -> no 101 :: HTTP/1.1 403 Forbidden
+PASS term rebind Host only -> no 101 :: HTTP/1.1 403 Forbidden
+PASS term remote Origin -> no 101 :: <connection closed with no response>
+PASS term null Origin -> no 101 :: <connection closed with no response>
+PASS term wrong token -> no 101 :: <connection closed with no response>
+PASS desktop rebind Host+Origin -> no 101 :: HTTP/1.1 403 Forbidden
+PASS desktop rebind Host only -> no 101 :: HTTP/1.1 403 Forbidden
+PASS desktop remote Origin -> no 101 :: <connection closed with no response>
+PASS desktop null Origin -> no 101 :: <connection closed with no response>
+PASS desktop wrong token -> no 101 :: <connection closed with no response>
+PASS desktop WS loopback Host+Origin+token -> 101 :: HTTP/1.1 101 Switching Protocols
+PASS desktop WS 101 selects NO subprotocol (F-133 fix on the bridge handshake) :: no subprotocol header
+PASS desktop WS loopback + OTHER loopback port Origin -> 101 (ssh -L shape) :: HTTP/1.1 101 Switching Protocols
+
+SUMMARY: 43/43 checks passed

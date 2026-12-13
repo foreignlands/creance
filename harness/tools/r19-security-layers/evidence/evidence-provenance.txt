@@ -1,0 +1,9 @@
+### provenance
+BIN=/tmp/creance-r2-target/debug/creance sha256=b7af32645b98cc06f4a87b1595671b31837e03291bfac37c6c1b24dde599cd36
+BIN token-gate marker count=1 (1 = layer 1 present)
+BIN CSP marker count=1 (1 = layer 3 present)
+host=Darwin/arm64 rustc=rustc 1.100.0 (0ef1bc386 2026-11-09) (Homebrew)
+ports: serve1=5173 serve2=5174 old=5181
+
+### serve1 startup log
+creance workbench on http://127.0.0.1:5173 (profile /tmp/creance-r19.Q6NnYr/p1)
