@@ -268,6 +268,10 @@ cat > /etc/systemd/system/creance-sshwire.service <<'SSHWIREUNIT'
 [Unit]
 Description=creance ssh control forwarder
 ConditionPathExists=/dev/vsock
+# The Lima guest agent listens on the same vsock port, and on a Lima guest
+# this forwarder has no job: the control channel is `limactl shell`. Lima
+# guests always carry the agent binary.
+ConditionPathExists=!/usr/local/bin/lima-guestagent
 
 [Service]
 ExecStart=/usr/bin/socat VSOCK-LISTEN:2222,reuseaddr,fork TCP:127.0.0.1:22
@@ -283,6 +287,22 @@ NoNewPrivileges=true
 WantedBy=multi-user.target
 SSHWIREUNIT
 systemctl enable creance-sshwire.service >/dev/null
+# Lima/vz has a /dev/vsock too, so the condition above used to pass there and
+# the forwarder raced the guest agent for port 2222. The forwarder won: the
+# agent failed for good, `limactl start` came back degraded and `creance up`
+# returned 1 over a running VM. The agent won: the forwarder crash-looped
+# every three seconds. A disk whose unit still carries the old condition may
+# have started the forwarder over the agent earlier in THIS boot: give the
+# port back, and only on a Lima guest, where the forwarder has no job.
+if [ -x /usr/local/bin/lima-guestagent ]; then
+  systemctl disable creance-sshwire.service >/dev/null 2>&1 || true
+  systemctl stop creance-sshwire.service >/dev/null 2>&1 || true
+  # socat leaves on SIGTERM with status 143; without this the stopped unit
+  # sits in the failed-units list for the rest of the boot and reads as a fault.
+  systemctl reset-failed creance-sshwire.service >/dev/null 2>&1 || true
+  systemctl reset-failed lima-guestagent.service >/dev/null 2>&1 || true
+  systemctl start lima-guestagent.service >/dev/null 2>&1 || true
+fi
 # Ubuntu needrestart otherwise restarts libc-linked services after unattended
 # upgrades. Restarting this forwarder kills the whole cgroup — including the
 # forked socat carrying the control session — so defer it until the next
@@ -730,6 +750,67 @@ mod tests {
     }
 
     #[test]
+    fn sshwire_stays_off_the_lima_guest_agents_port() {
+        // The forwarder listens on guest vsock port 2222, which is also the
+        // port of the Lima guest agent. On a Lima guest it must not run at
+        // all, and a disk that still carries the old unit must give the
+        // port back during the first replay with the new one.
+        let s = script();
+        let sshwire = s.split("SSHWIREUNIT").nth(1).expect("sshwire unit heredoc");
+        assert!(
+            sshwire.contains("ConditionPathExists=!/usr/local/bin/lima-guestagent"),
+            "the unit must not start on a Lima guest: {sshwire}"
+        );
+        // The migration is gated on the Lima marker, and does four things
+        // in order: disable, stop, reset the agent, start the agent.
+        let guard = s
+            .find("if [ -x /usr/local/bin/lima-guestagent ]; then\n")
+            .expect("Lima-gated migration block");
+        let block = s[guard..].split("\nfi\n").next().unwrap();
+        let calls: Vec<&str> = block
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("systemctl "))
+            .map(|c| c.split(" >/dev/null").next().unwrap())
+            .collect();
+        assert_eq!(
+            calls,
+            [
+                "disable creance-sshwire.service",
+                "stop creance-sshwire.service",
+                "reset-failed creance-sshwire.service",
+                "reset-failed lima-guestagent.service",
+                "start lima-guestagent.service",
+            ],
+            "{block}"
+        );
+        // Nothing outside the guard touches the Lima agent, and the
+        // forwarder is never started by hand anywhere.
+        assert_eq!(s.matches("lima-guestagent.service").count(), 2, "{s}");
+        assert_eq!(
+            s.matches("systemctl reset-failed creance-sshwire.service")
+                .count(),
+            1,
+            "{s}"
+        );
+        assert_eq!(
+            s.matches("systemctl start creance-sshwire.service").count(),
+            0,
+            "{s}"
+        );
+        assert_eq!(
+            s.matches("systemctl stop creance-sshwire.service").count(),
+            1,
+            "{s}"
+        );
+        // Every replay writes the unit, enables it, then undoes that on
+        // Lima — in that order.
+        let enabled = s
+            .find("systemctl enable creance-sshwire.service >/dev/null\n")
+            .unwrap();
+        assert!(enabled < guard, "{s}");
+    }
+
+    #[test]
     fn lockdown_leg_is_last_and_unskippable() {
         let s = script();
         let toolchain = s.find("TOOLCHAIN_BUDGET").expect("toolchain leg");
@@ -880,6 +961,11 @@ mod tests {
             "systemctl daemon-reload",
             "systemctl restart egress-lock.service",
             "systemctl try-restart creance-egress.service >/dev/null 2>&1 || true",
+            "systemctl disable creance-sshwire.service >/dev/null 2>&1 || true",
+            "systemctl stop creance-sshwire.service >/dev/null 2>&1 || true",
+            "systemctl reset-failed creance-sshwire.service >/dev/null 2>&1 || true",
+            "systemctl reset-failed lima-guestagent.service >/dev/null 2>&1 || true",
+            "systemctl start lima-guestagent.service >/dev/null 2>&1 || true",
         ] {
             let li = line_idx(needle);
             assert!(
@@ -969,7 +1055,12 @@ mod tests {
                         "systemctl enable --now creance-egress.path >/dev/null",
                         "systemctl restart systemd-networkd",
                         "systemctl restart systemd-resolved",
-                        "systemctl try-restart creance-egress.service >/dev/null 2>&1 || true"
+                        "systemctl try-restart creance-egress.service >/dev/null 2>&1 || true",
+                        "systemctl disable creance-sshwire.service >/dev/null 2>&1 || true",
+                        "systemctl stop creance-sshwire.service >/dev/null 2>&1 || true",
+                        "systemctl reset-failed creance-sshwire.service >/dev/null 2>&1 || true",
+                        "systemctl reset-failed lima-guestagent.service >/dev/null 2>&1 || true",
+                        "systemctl start lima-guestagent.service >/dev/null 2>&1 || true"
                     ]
                     .contains(&ln.as_str()),
                     "unexpected systemctl line: {l}"
@@ -1360,12 +1451,13 @@ mod tests {
         let sshwire = s.split("SSHWIREUNIT").nth(1).expect("sshwire unit heredoc");
         assert!(
             sshwire.contains("ConditionPathExists=/dev/vsock")
+                && sshwire.contains("ConditionPathExists=!/usr/local/bin/lima-guestagent")
                 && sshwire.contains("VSOCK-LISTEN:2222")
                 && sshwire.contains("TCP:127.0.0.1:22")
                 && sshwire.contains("WantedBy=multi-user.target")
                 && sshwire.contains("User=dev0123abcd")
                 && sshwire.contains("NoNewPrivileges=true"),
-            "sshwire must only expose sshd over vsock: {sshwire}"
+            "sshwire must only expose sshd over vsock, and never on a Lima guest: {sshwire}"
         );
         assert!(
             s.contains("/etc/systemd/resolved.conf.d/creance-dns.conf") && s.contains("Domains=~."),

@@ -9,6 +9,43 @@ use creance_vm::config;
 /// after it is asked to, and the next probe follows.
 const WIRE_WAIT: std::time::Duration = std::time::Duration::from_secs(25);
 
+/// How long a freshly spawned gate daemon gets to publish its record.
+/// Starting up takes tens of milliseconds; a loaded machine takes longer.
+const GATE_RECORD_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Polls `probe` until it answers, or `budget` runs out.
+pub fn wait_for<T>(mut probe: impl FnMut() -> Option<T>, budget: std::time::Duration) -> Option<T> {
+    let deadline = std::time::Instant::now() + budget;
+    loop {
+        if let Some(found) = probe() {
+            return Some(found);
+        }
+        if std::time::Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+/// Waits until the gate daemon answers over its record. `spawn_daemon`
+/// returns once the process exists; the record the control protocol reads is
+/// written a moment later by the daemon itself. The first gate-open with no
+/// daemon alive — after a boot, or after `close_and_remove` retired it — is
+/// exactly that case, and reading the record too early failed the whole flow
+/// with a bare "No such file or directory (os error 2)". `up` hides this by
+/// raising the daemon seconds before anything reads it.
+fn wait_for_gate_record(instance_dir: &str) -> bool {
+    wait_for(
+        || {
+            gate::GateClient::open(instance_dir)
+                .and_then(|c| c.status())
+                .ok()
+        },
+        GATE_RECORD_WAIT,
+    )
+    .is_some()
+}
+
 /// What a successful gate-open leaves behind: the gate's own line, and what
 /// the wire looked like once the guest had its say. The two are reported
 /// apart on purpose — an open gate means the HOST's evidence passed; whether
@@ -171,6 +208,9 @@ pub fn gate_open_flow(profile: &str, instance: &str) -> Result<GateOpened, Strin
         port,
     )
     .map_err(|e| format!("gate daemon 恢复失败：{e}"))?;
+    if !wait_for_gate_record(&instance_dir) {
+        return Err("闸门守护进程没有及时就绪，请重试；仍然不行请先执行 creance up".to_owned());
+    }
     let s = gate::open(
         &instance_dir,
         &crate::evidence::grant_checks_with(&location, corroborated),
@@ -325,5 +365,51 @@ mod tests {
         assert!(flow.contains("let wire = wait_for_wire("));
         assert!(flow.contains("gate::GateClient::open(&instance_dir)"));
         assert!(flow.contains(".and_then(|c| c.status())"));
+    }
+
+    #[test]
+    fn wait_for_returns_the_first_answer_and_gives_up_on_a_budget() {
+        assert_eq!(wait_for(|| Some(7), std::time::Duration::ZERO), Some(7));
+        // Polled again and again until the answer comes.
+        let mut polls = 0;
+        let found = wait_for(
+            || {
+                polls += 1;
+                (polls >= 3).then_some(polls)
+            },
+            std::time::Duration::from_secs(5),
+        );
+        assert_eq!(found, Some(3));
+        // Nothing comes: the budget ends it, and the budget is honoured.
+        let started = std::time::Instant::now();
+        assert_eq!(
+            wait_for(|| None::<u8>, std::time::Duration::from_millis(200)),
+            None
+        );
+        assert!(
+            started.elapsed() >= std::time::Duration::from_millis(200)
+                && started.elapsed() < std::time::Duration::from_secs(5),
+            "waited {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn the_flow_waits_for_the_daemons_record_before_reading_it() {
+        // A freshly spawned daemon publishes its record a moment after
+        // spawn_daemon returns; reading it before that was a bare ENOENT.
+        let flow = include_str!("gateopen.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
+        let spawned = flow.find("gate::spawn_daemon(").unwrap();
+        let waited = flow
+            .find("if !wait_for_gate_record(&instance_dir) {")
+            .expect("the flow must wait for the record");
+        let opened = flow.rfind("let s = gate::open(").unwrap();
+        assert!(
+            spawned < waited && waited < opened,
+            "spawn, then wait for the record, then open"
+        );
     }
 }
