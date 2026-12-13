@@ -5,10 +5,25 @@
 //!
 //! 安全纪律：install/launch 命令在 guest 内执行（经 ssh 通道），
 //! 永远不在 host 执行；命令模板是编译期常量不是用户输入，无注入面。
+//!
+//! 对齐客体实况（F-153）：安装脚本把命令放在会话用户的主目录下
+//! （`~/.local/bin`、`~/.opencode/bin`），而客体里没有哪种 shell 的 PATH
+//! 带这些目录。检测和启动都先把它们放到 PATH 前面，否则装完了面板照样
+//! 说「未安装」。客体里也没有 npm、pip、pipx，靠它们安装的几条不提供安装，
+//! 如实写着为什么。
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+/// Under the session user's home, in front of the PATH: where every
+/// installer here puts its command except opencode, which has a directory
+/// of its own.
+const LOCAL_BIN: &[&str] = &[creance_vm::toolchain::AGENT_HOME_BIN];
+const OPENCODE_BIN: &str = ".opencode/bin";
+/// Every directory an installer here uses: what the bare terminal is
+/// given, so what the panel installed can be typed there too.
+const EVERY_HOME_BIN: &[&str] = &[creance_vm::toolchain::AGENT_HOME_BIN, OPENCODE_BIN];
+
+#[derive(Clone, Debug, Serialize)]
 pub struct AgentEntry {
     pub id: &'static str,
     pub name: &'static str,
@@ -22,6 +37,44 @@ pub struct AgentEntry {
     pub launch: &'static str,
     /// 接入依据（开源/官方 linux 版），UI 存疑时给用户看
     pub note: &'static str,
+    /// 安装脚本把命令放在 `$HOME` 下的哪些目录。面板的检测和工作台终端的
+    /// 启动都把它们依次排在系统 PATH 前面——跟 Ubuntu 的 `~/.profile` 一个
+    /// 次序。空的 = 只用通道给的 PATH。
+    pub home_bins: &'static [&'static str],
+}
+
+impl AgentEntry {
+    /// `PATH="…:$PATH"`：`home_bins` 依次排在通道给的 PATH 前面。给 sh
+    /// 当前缀、给 env 当参数都行。没有 `home_bins` 的项是 `None`。
+    pub fn path_assignment(&self) -> Option<String> {
+        (!self.home_bins.is_empty()).then(|| {
+            let dirs = self
+                .home_bins
+                .iter()
+                .map(|dir| format!("$HOME/{dir}"))
+                .collect::<Vec<_>>()
+                .join(":");
+            format!("PATH=\"{dirs}:$PATH\"")
+        })
+    }
+
+    /// 面板问客体「装了没有」用的脚本：这一项自己的检查，跑在上面那条
+    /// PATH 上。
+    pub fn detect_script(&self) -> String {
+        match self.path_assignment() {
+            Some(path) => format!("{path}; {}", self.detect),
+            None => self.detect.to_owned(),
+        }
+    }
+
+    /// 工作台终端最后执行的那一段（sh 源码）：在同一条 PATH 上找到命令，
+    /// 然后 `exec`——shell 被替换掉，关掉终端就是结束它，后面不留东西。
+    pub fn start(&self) -> String {
+        match self.path_assignment() {
+            Some(path) => format!("{path}; exec {}", self.launch),
+            None => format!("exec {}", self.launch),
+        }
+    }
 }
 
 /// An installer is fetched before it runs, and has to be a script before
@@ -57,15 +110,18 @@ pub const REGISTRY: &[AgentEntry] = &[
         install: installer!("https://claude.ai/install.sh"),
         launch: "claude",
         note: "官方 CLI；OAuth 授权走内置浏览器通道",
+        home_bins: LOCAL_BIN,
     },
     AgentEntry {
         id: "codex",
         name: "Codex CLI",
         kind: "cli",
         detect: "which codex",
-        install: "npm install -g @openai/codex",
+        // The guest has node but no npm: this command could only fail.
+        install: "",
         launch: "codex",
-        note: "开源（openai/codex）",
+        note: "开源（openai/codex）。环境里没有 npm，面板装不了",
+        home_bins: LOCAL_BIN,
     },
     AgentEntry {
         id: "opencode",
@@ -75,33 +131,42 @@ pub const REGISTRY: &[AgentEntry] = &[
         install: installer!("https://opencode.ai/install"),
         launch: "opencode",
         note: "开源（sst/opencode）",
+        home_bins: &[OPENCODE_BIN, creance_vm::toolchain::AGENT_HOME_BIN],
     },
     AgentEntry {
         id: "gemini-cli",
         name: "Gemini CLI",
         kind: "cli",
         detect: "which gemini",
-        install: "npm install -g @google/gemini-cli",
+        install: "",
         launch: "gemini",
-        note: "开源（google-gemini/gemini-cli）",
+        note: "开源（google-gemini/gemini-cli）。只经 npm 发行，环境里没有 npm——装不了",
+        home_bins: LOCAL_BIN,
     },
     AgentEntry {
         id: "aider",
         name: "aider",
         kind: "cli",
         detect: "which aider",
-        install: "pip install aider-chat || pipx install aider-chat",
+        // Neither pip nor pipx is in the guest.
+        install: "",
         launch: "aider",
-        note: "开源（paul-gauthier/aider）",
+        note: "开源（paul-gauthier/aider）。要 pip 或 pipx，环境里都没有——装不了",
+        home_bins: LOCAL_BIN,
     },
     AgentEntry {
         id: "goose",
         name: "goose",
         kind: "cli",
         detect: "which goose",
-        install: installer!("https://github.com/block/goose/releases/latest/download/install.sh"),
+        // The repository moved, and its releases no longer carry
+        // install.sh (2026-12-14: a 404 where the panel pointed).
+        install: installer!(
+            "https://github.com/aaif-goose/goose/releases/latest/download/download_cli.sh"
+        ),
         launch: "goose",
-        note: "开源（block/goose）",
+        note: "开源（aaif-goose/goose，原 block/goose）",
+        home_bins: LOCAL_BIN,
     },
     AgentEntry {
         id: "antigravity",
@@ -111,6 +176,7 @@ pub const REGISTRY: &[AgentEntry] = &[
         install: "",
         launch: "antigravity",
         note: "官方 Linux 桌面版；需手工装一次。若提示未装而实际已装，可能是老 provision 缺桌面资产——重建环境",
+        home_bins: &[],
     },
     AgentEntry {
         id: "browser",
@@ -124,6 +190,7 @@ pub const REGISTRY: &[AgentEntry] = &[
         install: "",
         launch: "chromium",
         note: "内置浏览器通道——OAuth 授权与网页访问",
+        home_bins: &[],
     },
     AgentEntry {
         id: "terminal",
@@ -133,6 +200,7 @@ pub const REGISTRY: &[AgentEntry] = &[
         install: "",
         launch: "bash",
         note: "guest 内的裸 shell",
+        home_bins: EVERY_HOME_BIN,
     },
     AgentEntry {
         id: "kiro",
@@ -142,6 +210,7 @@ pub const REGISTRY: &[AgentEntry] = &[
         install: installer!("https://cli.kiro.dev/install"),
         launch: "kiro-cli",
         note: "亚马逊官方 CLI；Linux glibc 2.34+ / musl 有官方安装器（2026-12 核实）",
+        home_bins: LOCAL_BIN,
     },
 ];
 
@@ -173,7 +242,318 @@ mod tests {
             assert!(matches!(a.kind, "cli" | "desktop" | "web"));
             assert!(!a.launch.is_empty());
             assert!(!a.detect.is_empty());
+            // F-153: every directory is spelled relative to `$HOME` — it
+            // goes in front of the PATH as `$HOME/<dir>`.
+            for dir in a.home_bins {
+                assert!(
+                    !dir.is_empty()
+                        && !dir.starts_with('/')
+                        && !dir.split('/').any(|part| part.is_empty() || part == ".."),
+                    "{}: {dir:?} is not a directory under $HOME",
+                    a.id
+                );
+            }
         }
+    }
+
+    #[test]
+    fn an_installable_agent_is_looked_for_where_its_installer_puts_it() {
+        // F-153. The installers put the command under the session user's
+        // home, on no shell's PATH. An entry the panel can install and
+        // never looks for there is installed for nothing.
+        for a in REGISTRY.iter().filter(|a| !a.install.is_empty()) {
+            assert_eq!(a.kind, "cli", "{}", a.id);
+            assert!(
+                a.home_bins.contains(&creance_vm::toolchain::AGENT_HOME_BIN),
+                "{}: installed, but not looked for under the home directory",
+                a.id
+            );
+            // The check names the command that is started.
+            assert!(a.detect.contains(a.launch), "{}", a.id);
+        }
+        // opencode's installer has a directory of its own.
+        assert_eq!(
+            find("opencode").unwrap().home_bins.first(),
+            Some(&".opencode/bin")
+        );
+        // The audit names one agent by its command; the panel looks for it
+        // where the audit does.
+        let audited = REGISTRY
+            .iter()
+            .find(|a| a.launch == creance_vm::toolchain::AGENT)
+            .expect("the audited agent is in the registry");
+        assert!(
+            audited
+                .home_bins
+                .contains(&creance_vm::toolchain::AGENT_HOME_BIN)
+        );
+    }
+
+    #[test]
+    fn nothing_the_guest_cannot_install_is_offered_for_install() {
+        // F-153: the guest has node but no npm, and no pip, pipx or uv
+        // (2026-12-14, on a real guest), and after provisioning there is no
+        // administrator to add them. An install that needs one of them can
+        // only fail; the panel says so instead of offering it.
+        for a in REGISTRY {
+            for needs in ["npm ", "npx ", "pip ", "pipx ", "uv "] {
+                assert!(
+                    !a.install.contains(needs),
+                    "{}: the install needs {needs:?}, which the guest does not have",
+                    a.id
+                );
+            }
+        }
+        for not_installable in ["codex", "gemini-cli", "aider"] {
+            let a = find(not_installable).unwrap();
+            assert!(a.install.is_empty(), "{}", a.id);
+            assert!(a.note.contains("装不了"), "{}: {}", a.id, a.note);
+        }
+    }
+
+    #[test]
+    fn the_panel_and_the_terminal_go_through_the_registry() {
+        // Where the two are wired: a handler that reads the bare fields
+        // looks on the channel's PATH again (F-153).
+        let production = |source: &str| source.split("#[cfg(test)]").next().unwrap().to_owned();
+        let serve = production(include_str!("serve.rs"));
+        assert!(serve.contains("launch: agent.start(),"));
+        assert!(!serve.contains("agent.launch.to_owned()"));
+        assert!(serve.contains("guest_exec(ctx, &agent.detect_script(), GUEST_EXEC_BUDGET)"));
+        assert!(!serve.contains("guest_exec(ctx, agent.detect,"));
+        let term = production(include_str!("term.rs"));
+        assert!(term.contains("stty rows {} cols {} 2>/dev/null; {}\","));
+        // The statement brings its own `exec`; a second one in front of it
+        // would make the PATH assignment the command.
+        assert!(!term.contains("2>/dev/null; exec {}\","));
+    }
+
+    /// The PATH the tests look things up on: the administrator's, and
+    /// nothing the machine running the tests may have installed for its
+    /// user — `which` and `bash` are needed, an agent that happens to be
+    /// here is not.
+    fn a_path_with_no_agent_on_it() -> std::ffi::OsString {
+        "/usr/bin:/bin".into()
+    }
+
+    fn executable(path: &std::path::Path, text: &str) {
+        std::fs::write(path, text).unwrap();
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn said(output: &std::process::Output) -> String {
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    }
+
+    fn scratch_home(tag: &str) -> std::path::PathBuf {
+        let home =
+            std::env::temp_dir().join(format!("creance-agents-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        home
+    }
+
+    /// Asks what the panel asks, the way the workbench does: `bash --norc
+    /// -s`, `home` standing for the session user's.
+    fn asked(script: &str, home: &std::path::Path, path: &std::ffi::OsStr) -> std::process::Output {
+        use std::io::Write as _;
+        let mut child = std::process::Command::new("/bin/bash")
+            .args(["--norc", "-s"])
+            .env("PATH", path)
+            .env("HOME", home)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(script.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    }
+
+    /// Runs what the terminal is given last, under `sh -c` as sshd runs it.
+    fn started(
+        statement: &str,
+        home: &std::path::Path,
+        path: &std::ffi::OsStr,
+        typed: &str,
+    ) -> std::process::Output {
+        use std::io::Write as _;
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", statement])
+            .env("PATH", path)
+            .env("HOME", home)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(typed.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    }
+
+    #[test]
+    fn a_command_under_the_home_directory_is_found_and_started() {
+        // F-153, executed with every entry that has directories of its own:
+        // the command the installer put under the home directory, on no
+        // PATH, is found by the panel's check and by what the terminal
+        // runs. Each directory is tried on its own, with a command of the
+        // same name on the PATH after it: the user's own install is the
+        // one that runs.
+        let home = scratch_home("lookup");
+        let decoys = home.join("decoys");
+        std::fs::create_dir_all(&decoys).unwrap();
+        let bare = a_path_with_no_agent_on_it();
+        let with_decoys: std::ffi::OsString = {
+            let mut path: std::ffi::OsString = decoys.clone().into();
+            path.push(":");
+            path.push(&bare);
+            path
+        };
+        let entries: Vec<&AgentEntry> = REGISTRY
+            .iter()
+            .filter(|a| !a.home_bins.is_empty())
+            .collect();
+        assert!(
+            entries.len() >= 8,
+            "{} entries have directories of their own",
+            entries.len()
+        );
+        for a in &entries {
+            // Nothing anywhere: an agent is not found and has nothing to
+            // run. (The bare terminal always has a shell to start.)
+            if a.id != "terminal" {
+                let absent = asked(&a.detect_script(), &home, &bare);
+                assert!(!absent.status.success(), "{}: installed?", a.id);
+                let nothing = started(&a.start(), &home, &bare, "");
+                assert!(!nothing.status.success(), "{}: started?", a.id);
+                executable(&decoys.join(a.launch), "#!/bin/sh\necho \"ran $0\"\n");
+            }
+            for dir in a.home_bins {
+                for other in a.home_bins {
+                    let _ = std::fs::remove_dir_all(home.join(other));
+                }
+                std::fs::create_dir_all(home.join(dir)).unwrap();
+                executable(
+                    &home.join(dir).join(a.launch),
+                    "#!/bin/sh\necho \"ran $0\"\n",
+                );
+
+                // Asked with nothing of that name on the PATH: the answer
+                // has to be the command under the home directory's.
+                let present = asked(&a.detect_script(), &home, &bare);
+                assert!(
+                    present.status.success(),
+                    "{} not found in {dir}: {:?}",
+                    a.id,
+                    present.stderr
+                );
+                let ran = started(&a.start(), &home, &with_decoys, "");
+                assert!(ran.status.success(), "{}: {:?}", a.id, ran.stderr);
+                let ran = said(&ran);
+                assert!(
+                    ran.contains(&format!("/{dir}/{}", a.launch)),
+                    "{}: started something other than the command in {dir}: {ran:?}",
+                    a.id
+                );
+                assert!(
+                    !ran.contains("decoys"),
+                    "{}: a command on the PATH ran in front of the user's: {ran:?}",
+                    a.id
+                );
+            }
+        }
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn each_installer_s_directory_is_one_the_panel_looks_in() {
+        // F-153, executed: where each installer puts its command, read from
+        // the installers themselves (2026-12-14). The command is put in that
+        // one directory and nowhere else, and the panel has to find it —
+        // an entry that lists a directory of its own and not this one is
+        // found in the test above and still missed in the guest.
+        let installers: &[(&str, &str)] = &[
+            ("claude-code", ".local/bin"),
+            ("opencode", ".opencode/bin"),
+            ("goose", ".local/bin"),
+            ("kiro", ".local/bin"),
+        ];
+        let home = scratch_home("installers");
+        let bare = a_path_with_no_agent_on_it();
+        for (id, dir) in installers {
+            let a = find(id).expect("an entry the panel can install");
+            assert!(
+                a.home_bins.contains(dir),
+                "{id}: its installer puts the command in {dir}, and the panel does not look there"
+            );
+            std::fs::create_dir_all(home.join(dir)).unwrap();
+            executable(
+                &home.join(dir).join(a.launch),
+                "#!/bin/sh\necho \"ran $0\"\n",
+            );
+            let present = asked(&a.detect_script(), &home, &bare);
+            assert!(
+                present.status.success(),
+                "{id} not found where its installer puts it ({dir}): {:?}",
+                present.stderr
+            );
+            let ran = said(&started(&a.start(), &home, &bare, ""));
+            assert!(
+                ran.contains(&format!("/{dir}/{}", a.launch)),
+                "{id}: {:?}",
+                ran
+            );
+            let _ = std::fs::remove_dir_all(home.join(dir));
+        }
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn the_bare_terminal_finds_what_the_panel_installed() {
+        // The bare terminal starts no agent of its own: what the user types
+        // in it is looked up where the panel installs (F-153), with the
+        // real shell the guest starts.
+        let home = scratch_home("terminal");
+        let mut installed = Vec::new();
+        for a in REGISTRY.iter().filter(|a| !a.install.is_empty()) {
+            let dir = a.home_bins[0];
+            std::fs::create_dir_all(home.join(dir)).unwrap();
+            executable(
+                &home.join(dir).join(a.launch),
+                "#!/bin/sh\necho \"ran $0\"\n",
+            );
+            installed.push((a.launch, dir));
+        }
+        let typed: String = installed
+            .iter()
+            .map(|(launch, _)| format!("{launch}\n"))
+            .chain(std::iter::once("exit\n".to_owned()))
+            .collect();
+        let ran = started(
+            &find("terminal").unwrap().start(),
+            &home,
+            &a_path_with_no_agent_on_it(),
+            &typed,
+        );
+        let said = said(&ran);
+        for (launch, dir) in &installed {
+            assert!(
+                said.contains(&format!("ran {}/{dir}/{launch}", home.display())),
+                "{launch} was not found in {dir}: {said:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]

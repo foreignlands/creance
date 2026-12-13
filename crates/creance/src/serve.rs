@@ -324,7 +324,8 @@ fn handle(mut stream: std::net::TcpStream, ctx: ServeCtx) {
                     .unwrap_or(def)
             };
             let params = crate::term::TermParams {
-                launch: agent.launch.to_owned(),
+                // Found where the panel looked for it (F-153).
+                launch: agent.start(),
                 cols: num("cols", 80, 500),
                 rows: num("rows", 24, 200),
             };
@@ -1013,7 +1014,7 @@ fn route(
             let Some(agent) = crate::agents::find(&v.id) else {
                 return (404, api::error_json("unknown agent"));
             };
-            match guest_exec(ctx, agent.detect, GUEST_EXEC_BUDGET) {
+            match guest_exec(ctx, &agent.detect_script(), GUEST_EXEC_BUDGET) {
                 Ok(out) => (
                     200,
                     api::json(&api::AgentDetectResponse {
