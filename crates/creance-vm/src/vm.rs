@@ -11,6 +11,7 @@ use crate::paths;
 #[cfg(target_os = "macos")]
 use sha2::{Digest, Sha256};
 use std::path::Path;
+use std::time::Duration;
 
 /// The state directory of a profile: VM markers, instance home, per-VM records.
 pub fn state_dir(profile: &str) -> String {
@@ -479,10 +480,16 @@ pub fn shell(profile: &str, instance: &str, command: &[&str]) -> i32 {
     }
 }
 
+/// How long a guest command may take when its caller names no budget.
+/// No caller needs a guest that stopped answering to pin it (F-146).
+pub const GUEST_SCRIPT_BUDGET: Duration = Duration::from_secs(30);
+
 /// Runs `sh -s` inside the guest with `script` on stdin, capturing stdout —
 /// the escape suite's transport. The child sees the stripped environment.
+/// It waits no longer than [`GUEST_SCRIPT_BUDGET`]; a script that honestly
+/// needs longer says so through [`guest_script_within`].
 pub fn guest_script(profile: &str, instance: &str, script: &str) -> Result<String, String> {
-    feed_script(&mut guest_command(profile, instance)?, script, None)
+    guest_script_within(profile, instance, script, GUEST_SCRIPT_BUDGET)
 }
 
 /// `guest_script` with a deadline. A guest that stops answering must not pin
@@ -493,9 +500,9 @@ pub fn guest_script_within(
     profile: &str,
     instance: &str,
     script: &str,
-    budget: std::time::Duration,
+    budget: Duration,
 ) -> Result<String, String> {
-    feed_script(&mut guest_command(profile, instance)?, script, Some(budget))
+    feed_script(&mut guest_command(profile, instance)?, script, budget)
 }
 
 fn guest_command(profile: &str, instance: &str) -> Result<std::process::Command, String> {
@@ -523,14 +530,15 @@ fn guest_command(profile: &str, instance: &str) -> Result<std::process::Command,
 }
 
 /// Feeds `script` to a `sh -s` command's stdin and collects its stdout.
+/// There is no way to wait without a deadline: every guest call names one.
 fn feed_script(
     cmd: &mut std::process::Command,
     script: &str,
-    budget: Option<std::time::Duration>,
+    budget: Duration,
 ) -> Result<String, String> {
     use std::io::Write as _;
     use std::process::Stdio;
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -541,14 +549,8 @@ fn feed_script(
         .expect("piped stdin")
         .write_all(script.as_bytes())
         .map_err(|e| format!("guest exec stdin: {e}"))?;
-    let Some(budget) = budget else {
-        let out = child
-            .wait_with_output()
-            .map_err(|e| format!("guest exec wait: {e}"))?;
-        return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
-    };
-    // With a deadline the stdout pipe is drained on its own thread: waiting
-    // for it to close could hang on a transport that inherited the fd.
+    // The stdout pipe is drained on its own thread: waiting for it to close
+    // could hang on a transport that inherited the fd.
     let mut stdout = child.stdout.take().expect("piped stdout");
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -592,7 +594,7 @@ mod guest_script_tests {
                 cmd
             },
             "printf 'creance-wire-probe v1 %s\\n' route",
-            Some(std::time::Duration::from_secs(10)),
+            Duration::from_secs(10),
         )
         .unwrap();
         assert_eq!(out, "creance-wire-probe v1 route\n");
@@ -610,13 +612,45 @@ mod guest_script_tests {
             // exec: the kill below must reach the sleeping process itself,
             // not a shell that leaves an orphan behind.
             "echo started; exec sleep 60",
-            Some(std::time::Duration::from_millis(500)),
+            Duration::from_millis(500),
         )
         .unwrap_err();
         assert!(err.contains("timed out"), "{err}");
         assert!(
-            started.elapsed() < std::time::Duration::from_secs(5),
+            started.elapsed() < Duration::from_secs(5),
             "the deadline must end the wait"
+        );
+    }
+
+    #[test]
+    fn a_guest_call_waits_no_longer_than_the_caller_was_told() {
+        // F-146, the whole family: `feed_script` takes a deadline and
+        // nothing else, so no caller can wait for a guest that stopped
+        // answering. The calls that name no budget share one that is
+        // short enough to be an answer in itself.
+        let src = include_str!("vm.rs");
+        let prod = src.split("\n#[cfg(test)]").next().unwrap();
+        let wait = &src[src.find("fn feed_script(").unwrap()..];
+        let wait = &wait[..wait.find("-> Result<String, String>").unwrap()];
+        assert!(wait.contains("budget: Duration,"), "{wait}");
+        assert!(
+            !wait.contains("Option<"),
+            "a call without a deadline is back"
+        );
+        assert!(!wait.contains("wait_with_output()"), "{wait}");
+        assert!(
+            !prod.contains(".wait_with_output()"),
+            "an untimed wait on the guest transport is back"
+        );
+        let call = &src[src.find("pub fn guest_script(").unwrap()..];
+        let call = &call[..call.find("\n}").unwrap()];
+        assert!(
+            call.contains("guest_script_within(profile, instance, script, GUEST_SCRIPT_BUDGET)"),
+            "{call}"
+        );
+        assert!(
+            GUEST_SCRIPT_BUDGET <= Duration::from_secs(60),
+            "{GUEST_SCRIPT_BUDGET:?}"
         );
     }
 }

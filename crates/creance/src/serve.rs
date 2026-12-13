@@ -377,7 +377,20 @@ fn guest_exec(
         // bash 而非 sh：安装命令含管道，pipefail 是 bash 特性——
         // `curl|bash` 中 curl 失败必须使整体失败（dash 无 pipefail，
         // 空输入的 bash 返回 0 造成"假成功"，0.8.5 实测踩中）。
-        .args(["bash", "-s"]);
+        // N8：这个 bash 不读任何启动文件。Ubuntu 的 bash 会为 ssh 起的
+        // 非交互命令读 ~/.bashrc——那是会话用户的文件，安装命令送进去
+        // 之前它就能跑任何东西。--norc 关掉这一条；bash 判断「是不是
+        // ssh 起的」用的两个变量也一并拿掉。
+        .args([
+            "env",
+            "-u",
+            "SSH_CLIENT",
+            "-u",
+            "SSH2_CLIENT",
+            "/bin/bash",
+            "--norc",
+            "-s",
+        ]);
     cmd.stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         // stderr 必须保留——DNS/网络错误全在那里，丢弃=错误无痕
@@ -1902,6 +1915,30 @@ mod tests {
         );
         assert!(prod.contains("AGENT_INSTALL_BUDGET,"));
         assert!(prod.contains("let _ = child.kill();"));
+    }
+
+    #[test]
+    fn the_shell_the_workbench_runs_commands_in_reads_no_startup_file() {
+        // N8: the workbench needs bash for its install commands (pipefail),
+        // and Ubuntu's bash reads the session user's ~/.bashrc for a
+        // command ssh started. So that bash is started without rc files and
+        // without the two variables it tells ssh by.
+        let src = include_str!("serve.rs");
+        let prod = src.split("\n#[cfg(test)]\nmod tests {").next().unwrap();
+        let start = prod.find("fn guest_exec(").unwrap();
+        let call = &prod[start..];
+        let call = &call[..call.find("\nfn ").unwrap()];
+        let invocation = &call[call.find(".args([").unwrap()..];
+        let invocation = invocation.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            invocation.contains(
+                "\"env\", \"-u\", \"SSH_CLIENT\", \"-u\", \"SSH2_CLIENT\", \"/bin/bash\", \"--norc\", \"-s\","
+            ),
+            "{invocation}"
+        );
+        // Nothing else in the workbench starts a bare bash in the guest.
+        // (The terminal is the user's own interactive shell.)
+        assert_eq!(prod.matches("\"bash\"").count(), 0, "a bare bash is back");
     }
 
     #[test]
