@@ -2726,3 +2726,24 @@ fn wire_verdict_source_pins() {
         )
     );
 }
+
+#[test]
+fn the_secret_comparison_reads_every_byte() {
+    // F-135: the workbench's token gate uses this comparison too, so what
+    // it must never become is pinned here — a `==`, or a loop that stops at
+    // the first byte that differs, answers how much of the secret was guessed.
+    assert!(constant_time_eq(b"session-token", b"session-token"));
+    assert!(!constant_time_eq(b"session-tokeN", b"session-token"));
+    assert!(!constant_time_eq(b"session-toke", b"session-token"));
+    assert!(!constant_time_eq(b"", b"session-token"));
+    let body = include_str!("mod.rs")
+        .split("pub fn constant_time_eq")
+        .nth(1)
+        .and_then(|rest| rest.split("\n}\n").next())
+        .expect("the comparison's body");
+    assert_eq!(
+        body,
+        "(a: &[u8], b: &[u8]) -> bool {\n    if a.len() != b.len() {\n        return false;\n    }\n    let mut diff = 0u8;\n    for (x, y) in a.iter().zip(b) {\n        diff |= x ^ y;\n    }\n    diff == 0",
+        "{body}"
+    );
+}

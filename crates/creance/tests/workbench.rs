@@ -61,10 +61,22 @@ fn raw(port: u16, request: &str) -> (String, String) {
 /// 变更令牌（STRICT-REVIEW §5.3 / F-140）：serve 启动即持久化到
 /// <profile>/serve-token-<port>；调用方必须按端口读，不存在共享文件。
 fn mutation_token(profile: &str, port: u16) -> String {
+    let path = format!("{profile}/serve-token-{port}");
     for _ in 0..100 {
-        if let Ok(t) = std::fs::read_to_string(format!("{profile}/serve-token-{port}")) {
+        if let Ok(t) = std::fs::read_to_string(&path) {
             let t = t.trim().to_owned();
             if !t.is_empty() {
+                // F-135: the token is for this uid alone. The code said the
+                // file is written 0600; this reads the mode off the disk.
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    assert_eq!(
+                        std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                        0o600,
+                        "the token file must not be readable beyond its owner"
+                    );
+                }
                 return t;
             }
         }

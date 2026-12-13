@@ -296,11 +296,11 @@ impl GateInner {
     }
 }
 
-/// The longest prefix of `s` that is at most `max` BYTES and ends on a
-/// char boundary. FINDING-008: the previous implementation measured in
-/// chars, so multi-byte text barely truncated at all.
 /// Length-safe constant-time equality for secret comparisons (FINDING-008;
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+/// F-135: the workbench's token gate uses it too). A length mismatch is
+/// answered at once — a token's length says nothing about it — and every
+/// byte pair is read, whatever an early mismatch would already have proven.
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }
@@ -311,6 +311,9 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
+/// The longest prefix of `s` that is at most `max` BYTES and ends on a
+/// char boundary. FINDING-008: the previous implementation measured in
+/// chars, so multi-byte text barely truncated at all.
 fn truncate_utf8(s: &str, max: usize) -> &str {
     if s.len() <= max {
         return s;
