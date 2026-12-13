@@ -4,7 +4,7 @@
   "tokenMetaLength": 48,
   "wslog": [
     {
-      "url": "ws://127.0.0.1:5195/api/desktop-ws?token=c5a48cb0e710d058e571e8d7ea82002c03cce6c6d4982e1a",
+      "url": "ws://127.0.0.1:5195/api/desktop-ws?token=REDACTED",
       "requestedProtocols": [],
       "open": true,
       "selectedProtocol": "",
