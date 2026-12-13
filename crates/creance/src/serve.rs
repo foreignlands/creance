@@ -1014,8 +1014,15 @@ fn route(
                 start_core(ctx).map_err(|e| format!("启动代理核心失败：{e}"))?;
                 let bound = bind_exit(ctx).map_err(|e| format!("联网验证失败：{e}"))?;
                 if let Ok(inst) = running_instance(&ctx.profile) {
-                    crate::gateopen::gate_open_flow(&ctx.profile, &inst)
+                    let opened = crate::gateopen::gate_open_flow(&ctx.profile, &inst)
                         .map_err(|e| format!("开闸验证失败：{e}"))?;
+                    // F-144：节点可用、闸已开，不等于环境能出网。
+                    if opened.wire.state != creance_gate::gate::WireState::Ready {
+                        return Err(format!(
+                            "节点可用、闸门已开，但环境里的通路未确认：{}",
+                            opened.wire.detail
+                        ));
+                    }
                 }
                 Ok(bound)
             })();
@@ -1223,14 +1230,32 @@ fn check_core(ctx: &ServeCtx) -> api::CheckResponse {
     // run, checking also performs the real gate-open evidence flow.
     match running_instance(&ctx.profile) {
         Ok(inst) => {
-            if let Err(e) = crate::gateopen::gate_open_flow(&ctx.profile, &inst) {
-                return check_failure(stages, "gate-open", e);
-            }
+            let opened = match crate::gateopen::gate_open_flow(&ctx.profile, &inst) {
+                Ok(opened) => opened,
+                Err(e) => return check_failure(stages, "gate-open", e),
+            };
             stages.push(check_stage(
                 "gate-open",
                 api::CheckStageState::Passed,
                 "闸门证据流通过",
             ));
+            // F-144：闸开着只说明宿主侧的证据过了。环境到底能不能出网，
+            // 由客体自己确认——环境重启后，宿主的三件事实可以全真，而
+            // 客体里没有路由。闸保持开着（状态卡如实显示通路），检查
+            // 本身不报成功。
+            if opened.wire.state == creance_gate::gate::WireState::Ready {
+                stages.push(check_stage(
+                    "guest-route",
+                    api::CheckStageState::Passed,
+                    "客体已确认：请求经托管核心出网",
+                ));
+            } else {
+                return check_failure(
+                    stages,
+                    "guest-route",
+                    format!("闸门已开，但环境里的通路未确认：{}", opened.wire.detail),
+                );
+            }
         }
         Err(_) => stages.push(check_stage(
             "gate-open",

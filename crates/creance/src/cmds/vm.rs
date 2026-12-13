@@ -85,16 +85,23 @@ pub fn cmd_gate(open: bool) -> i32 {
     let instance = instance();
     let instance_dir =
         creance_vm::paths::join(&creance_vm::vm::instances_root(&profile), &instance);
-    let outcome = if open {
-        crate::gateopen::gate_open_flow(&profile, &instance)
-    } else {
-        gate::close_and_remove(&profile, &instance_dir, proxy_store_port(&profile))
-            .map(|_| "closed".to_owned())
-    };
-    match outcome {
-        Ok(msg) => {
-            println!("gate: {msg}");
-            0
+    if !open {
+        return match gate::close_and_remove(&profile, &instance_dir, proxy_store_port(&profile)) {
+            Ok(()) => {
+                println!("gate: closed");
+                0
+            }
+            Err(e) => fail(e),
+        };
+    }
+    // F-144: an open gate only says the HOST's evidence passed. The wire
+    // line says what the guest itself confirmed, and the exit is 0 only
+    // when the guest confirmed its own route out.
+    match crate::gateopen::gate_open_flow(&profile, &instance) {
+        Ok(opened) => {
+            println!("gate: {}", opened.message);
+            println!("{}", opened.wire_line());
+            i32::from(opened.wire.state != gate::WireState::Ready)
         }
         Err(e) => fail(e),
     }

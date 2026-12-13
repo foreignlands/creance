@@ -1,3 +1,7 @@
+use super::probe::{
+    GuestVerdict, Observed, PROBE_BUDGET, RESTART_BUDGET, SessionGuest, WireFacts, parse_verdict,
+    wire_health,
+};
 use super::*;
 
 fn status_json(s: &GateStatus) -> Vec<u8> {
@@ -10,6 +14,8 @@ impl Gate {
     /// is scoped by epoch, so this path must NOT touch the evidence slot.
     /// Re-stamping or clearing it here is what let a late sample pass as
     /// current (F-142), and it also raced the tick that holds the slot.
+    /// The same goes for the probe state: a closed authorization's guest
+    /// verdict is stale by its epoch.
     fn close_with(&self, inner: &mut GateInner, reason: &str) {
         inner.close(reason);
     }
@@ -19,18 +25,10 @@ impl Gate {
         self.close_with(&mut inner, reason);
     }
 
-    fn attach_wire(&self, status: GateStatus) -> GateStatus {
-        let wire = self.compute_wire_health(status.state == GateState::Closed);
-        GateStatus { wire, ..status }
-    }
-
-    fn compute_wire_health(&self, closed: bool) -> WireHealth {
-        if closed {
-            return WireHealth {
-                state: WireState::Off,
-                detail: "gate closed".to_owned(),
-            };
-        }
+    /// The host's own facts about the wire: whether the material marker says
+    /// the guest holds the current material, whether the transport is alive,
+    /// and whether that transport is the vsock bridge.
+    fn host_facts(&self) -> (bool, bool, bool) {
         let vsock_active = lock_or_recover(&self.vbridge).is_some();
         let tunnel_pid = creance_vm::pidfile::proxy_pid_file(&self.profile_dir, "tunnel.pid");
         let transport_ready = if self.hw_cid != 0 && vsock_active {
@@ -50,26 +48,40 @@ impl Gate {
             .and_then(|m| std::fs::read_to_string(m).ok())
             .map(|m| m.trim() == expected)
             .unwrap_or(false);
-        if !material_ready {
-            WireHealth {
-                state: WireState::Syncing,
-                detail: "wire material has not reached the guest yet".to_owned(),
-            }
-        } else if !transport_ready {
-            WireHealth {
-                state: WireState::Degraded,
-                detail: "wire material is synced but the transport is not alive".to_owned(),
-            }
-        } else {
-            WireHealth {
-                state: WireState::Ready,
-                detail: if self.hw_cid != 0 && vsock_active {
-                    "vsock wire transport is owned by the gate daemon".to_owned()
-                } else {
-                    "ssh reverse tunnel is owned and alive".to_owned()
-                },
-            }
-        }
+        (
+            material_ready,
+            transport_ready,
+            self.hw_cid != 0 && vsock_active,
+        )
+    }
+
+    /// Attaches the wire health to a status snapshot. Host facts come from
+    /// disk and process state, the guest's word from the probe state — but
+    /// only a verdict of the authorization this snapshot reports
+    /// (`status.epoch`). Lock order is inner → probe: the watchdog never
+    /// holds the probe lock while it takes the inner one.
+    fn attach_wire(&self, status: GateStatus) -> GateStatus {
+        let (material_ready, transport_ready, vsock) = self.host_facts();
+        let (policy, guest, repair) = {
+            let probe = lock_or_recover(&self.probe);
+            (
+                probe.policy,
+                probe.confirmed_for(status.epoch),
+                probe.repair_for(status.epoch),
+            )
+        };
+        let wire = wire_health(
+            &WireFacts {
+                closed: status.state == GateState::Closed,
+                material_ready,
+                transport_ready,
+                vsock,
+                guest,
+                repair,
+            },
+            &policy,
+        );
+        GateStatus { wire, ..status }
     }
     /// Starts a gate: creates the record in `instance_dir` (socket path,
     /// token, run id) and spawns the control server. The returned handle
@@ -154,6 +166,11 @@ impl Gate {
             tcp_listener: Mutex::new(Some(tcp)),
             tcp_port,
             evidence: Mutex::new(EvidenceState::default()),
+            probe: Mutex::new(ProbeState::default()),
+            guest: Mutex::new(Arc::new(SessionGuest {
+                profile: profile_dir.to_owned(),
+                instance: instance.to_owned(),
+            })),
             hw_cid,
             vbridge: Mutex::new(None),
             cbridge: Mutex::new(None),
@@ -438,6 +455,72 @@ impl Gate {
                         if core_down_ticks >= 3 {
                             watchdog.close_locked("代理核心不可达，自动熔断");
                             core_down_ticks = 0;
+                        }
+                    }
+                }
+                // 客体侧通路确认（F-144）：宿主的三件事实（材料标记、隧道
+                // pidfile、核心监听）在环境重启后可以全部为真，而客体的
+                // 出口路由已经不在——供给重放重启 networkd，清掉了已经起身
+                // 的 TUN 核心的规则，之后无人再建。所以「就绪」必须由客体
+                // 自己说：闸开着时在客体里实测，结论按授权代际记录。客体
+                // 报告「路由缺失」时，以客体会话用户自己的身份结束出口核心
+                // 进程，由 systemd 重起它——客体里没有特权可用，也不需要。
+                // 只影响呈现与自愈，不参与授权。锁序：绝不持有 probe 再取
+                // inner（serve 路径是 inner → probe）。
+                if open {
+                    let epoch = lock_or_recover(&watchdog.inner).epoch;
+                    let (material_ready, transport_ready, _) = watchdog.host_facts();
+                    let tick = {
+                        let mut probe = lock_or_recover(&watchdog.probe);
+                        probe.tick(epoch, material_ready && transport_ready, Instant::now())
+                    };
+                    if let Some(verdict) = tick.judged {
+                        let mut inner = lock_or_recover(&watchdog.inner);
+                        *inner
+                            .counts
+                            .entry(verdict.count_key().to_owned())
+                            .or_default() += 1;
+                    }
+                    if tick.repush {
+                        // 撤掉「已同步」标记：上面的下发逻辑会重新推材料，
+                        // 客体的 path 单元随之把核心带起来。
+                        let marker = Path::new(&watchdog.record_path)
+                            .parent()
+                            .map(|p| p.join(".wire-synced"));
+                        if let Some(marker) = marker {
+                            let _ = std::fs::remove_file(marker);
+                        }
+                        wire_sync_ticks = 19;
+                    }
+                    if tick.restart || tick.launch {
+                        let weak = Arc::downgrade(&watchdog);
+                        let guest = lock_or_recover(&watchdog.guest).clone();
+                        if tick.restart {
+                            let (weak, guest) = (weak.clone(), guest.clone());
+                            std::thread::spawn(move || {
+                                // The gate may be gone by the time this runs.
+                                if weak.upgrade().is_some() {
+                                    let _ = guest.restart_egress_core(RESTART_BUDGET);
+                                }
+                            });
+                        }
+                        if tick.launch {
+                            std::thread::spawn(move || {
+                                let Some(g) = weak.upgrade() else {
+                                    return;
+                                };
+                                let verdict = guest
+                                    .probe(PROBE_BUDGET)
+                                    .map(|out| parse_verdict(&out))
+                                    .unwrap_or(GuestVerdict::Unreachable);
+                                // Tagged with the epoch the probe was LAUNCHED
+                                // under. The guard is bound and dropped here,
+                                // before `g`: a tail-expression temporary
+                                // would outlive the last reference to the gate.
+                                let mut probe = lock_or_recover(&g.probe);
+                                probe.land(Observed { epoch, verdict });
+                                drop(probe);
+                            });
                         }
                     }
                 }

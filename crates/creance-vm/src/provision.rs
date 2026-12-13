@@ -583,6 +583,13 @@ systemctl daemon-reload
 systemctl enable --now creance-egress.path >/dev/null
 
 systemctl restart egress-lock.service
+# F-144: on a restart the egress core is already running when this replay
+# begins — creance-egress.path fires at boot because ~/.creance-wire
+# survives the session — and the networkd restart above has just wiped the
+# TUN rules it built, with nothing left to rebuild them. Restart it once
+# more here so its rules land after the replay. On a first boot there is no
+# material and no running core: try-restart does nothing.
+systemctl try-restart creance-egress.service >/dev/null 2>&1 || true
 
 # 020 PRIVILEGE RETIREMENT — cloud-init unconditionally grants the guest
 # user sudo (NOPASSWD, or a random password parked in ~/password when
@@ -684,6 +691,42 @@ mod tests {
             !s.contains("iptables-save -f"),
             "no capture-based persistence into rules.v4 (LIMADNS contamination)"
         );
+    }
+
+    #[test]
+    fn replay_restarts_the_egress_core_after_the_networkd_restart() {
+        // F-144: a restart boots with the egress core already running (the
+        // path unit fires on the wire material that survived the session)
+        // and the replay's networkd restart wipes the TUN rules it built.
+        // The replay must restart the core after that — and must not START
+        // it: a first boot has no material, and `restart` would put the
+        // unit into its five-second start loop before anything asked for it.
+        let s = script();
+        let networkd = s.find("systemctl restart systemd-networkd").unwrap();
+        let lockdown = s.find("systemctl restart egress-lock.service").unwrap();
+        let line = "systemctl try-restart creance-egress.service >/dev/null 2>&1 || true\n";
+        let core = s
+            .find(line)
+            .expect("the replay must restart the egress core");
+        assert!(
+            networkd < lockdown && lockdown < core,
+            "the core restart must come after the networkd restart: {s}"
+        );
+        assert_eq!(
+            s.matches("systemctl try-restart creance-egress.service")
+                .count(),
+            1,
+            "{s}"
+        );
+        for never in [
+            "systemctl restart creance-egress.service",
+            "systemctl start creance-egress.service",
+            "systemctl enable creance-egress.service",
+        ] {
+            assert!(!s.contains(never), "{never}: {s}");
+        }
+        // Nothing touches systemd after it: the rules it builds stay.
+        assert!(!s[core + line.len()..].contains("systemctl "), "{s}");
     }
 
     #[test]
@@ -836,6 +879,7 @@ mod tests {
             "systemctl enable egress-lock.service >/dev/null",
             "systemctl daemon-reload",
             "systemctl restart egress-lock.service",
+            "systemctl try-restart creance-egress.service >/dev/null 2>&1 || true",
         ] {
             let li = line_idx(needle);
             assert!(
@@ -924,7 +968,8 @@ mod tests {
                         "systemctl enable creance-sshwire.service >/dev/null",
                         "systemctl enable --now creance-egress.path >/dev/null",
                         "systemctl restart systemd-networkd",
-                        "systemctl restart systemd-resolved"
+                        "systemctl restart systemd-resolved",
+                        "systemctl try-restart creance-egress.service >/dev/null 2>&1 || true"
                     ]
                     .contains(&ln.as_str()),
                     "unexpected systemctl line: {l}"
@@ -1032,6 +1077,13 @@ mod tests {
         let apply = s.find("systemctl restart egress-lock.service").unwrap();
         let expected_tail = concat!(
             "systemctl restart egress-lock.service\n",
+            "# F-144: on a restart the egress core is already running when this replay\n",
+            "# begins — creance-egress.path fires at boot because ~/.creance-wire\n",
+            "# survives the session — and the networkd restart above has just wiped the\n",
+            "# TUN rules it built, with nothing left to rebuild them. Restart it once\n",
+            "# more here so its rules land after the replay. On a first boot there is no\n",
+            "# material and no running core: try-restart does nothing.\n",
+            "systemctl try-restart creance-egress.service >/dev/null 2>&1 || true\n",
             "\n",
             "# 020 PRIVILEGE RETIREMENT — cloud-init unconditionally grants the guest\n",
             "# user sudo (NOPASSWD, or a random password parked in ~/password when\n",
@@ -1228,7 +1280,8 @@ mod tests {
                 "restart systemd-resolved",
                 "daemon-reload",
                 "enable --now creance-egress.path",
-                "restart egress-lock.service"
+                "restart egress-lock.service",
+                "try-restart creance-egress.service"
             ],
             "systemctl calls: {calls}"
         );

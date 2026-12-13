@@ -46,6 +46,7 @@ mod client;
 mod core;
 mod daemon;
 pub mod plugin;
+mod probe;
 #[cfg(test)]
 mod tests;
 #[cfg(target_os = "linux")]
@@ -64,6 +65,7 @@ mod vsock {
 }
 pub use client::*;
 pub use daemon::*;
+use probe::{GuestExec, ProbeState};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GateRecord {
@@ -94,9 +96,16 @@ pub enum GateState {
 #[serde(rename_all = "snake_case")]
 pub enum WireState {
     Off,
+    /// Material is still on its way to the guest, or the guest has not yet
+    /// confirmed its own route for the authorization being reported.
     Syncing,
+    /// The guest itself confirmed, from inside, that a request leaves
+    /// through the managed core. Host-side facts alone never get here.
     Ready,
+    /// The material is there but the path is down somewhere: transport,
+    /// the guest's own route, or beyond the tunnel.
     Degraded,
+    /// The guest gave no usable answer.
     #[default]
     Unknown,
 }
@@ -137,8 +146,10 @@ pub struct GateStatus {
     pub max_open_s: u64,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub counts: std::collections::BTreeMap<String, u64>,
-    /// Health of the guest wire, computed by the daemon from material sync
-    /// plus transport ownership. Display/evidence only; never authorization.
+    /// Health of the guest wire: host-side material sync and transport
+    /// ownership, plus — for `Ready` — the guest's own confirmation that
+    /// its traffic leaves through the managed core. Display/evidence only;
+    /// never authorization.
     #[serde(default)]
     pub wire: WireHealth,
 }
@@ -344,6 +355,12 @@ pub struct Gate {
     /// grant-time observation convicts (node flip / subscription
     /// reroute), a failed sample only counts — upstream may flap.
     evidence: Mutex<EvidenceState>,
+    /// The guest-side wire probe (F-144): what the guest confirmed about
+    /// its own route, tagged by authorization epoch, and its repair budget.
+    probe: Mutex<ProbeState>,
+    /// How the probe reaches the guest. `SessionGuest` in production;
+    /// tests install a scripted stand-in, since they have no guest.
+    guest: Mutex<Arc<dyn GuestExec>>,
     /// vsock guest CID from the instance record: >0 switches the
     /// dataplane from `ssh -R` to the AF_VSOCK bridge below. 0 = legacy
     /// instance (or macOS/Lima, which has no vsock device).
