@@ -1,0 +1,14 @@
+== probe start 06:44:19
+serve pid 33917, token file after 2 rounds
+-- GET /api/security-check without token (expect 403):
+403
+-- GET /api/status without token — the security field it serves:
+security field present: True
+items: 3
+  detail: /Users/someone/.creance-profiles/demo 目录权限非 0700
+  detail: leaked into child env: [ANTHROPIC_API_KEY, OPENAI_API_KEY]
+  detail: stray-token.txt: deadbeef01…
+-- GET /api/status with a WRONG token (still 200, it is a GET):
+200
+harness/tools/r29-delta-4ba31ed/status-leak-probe.sh: line 46: 33917 Terminated: 15          LIMA_HOME="$D/lima" CREANCE_CONFIG="$D/config.json" "$B" serve --port "$PORT" > "$D/serve.log" 2>&1
+== probe end 06:44:20

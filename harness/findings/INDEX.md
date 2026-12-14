@@ -3,6 +3,7 @@
 | # | 严重度 | 标题 | 攻击面 | 状态 |
 |---|---|---|---|---|
 <!-- NNN | S? | 一句话 | A? | 待修复/已修复(commit)/误报 -->
+| 183 | S5 | F-181 修复可绕过：GET /api/status 免令牌携带同一份安全检查报告全文（status_json.security 自 94f0aa6 起嵌 load_report 的 items[].detail）；实机探针 403/200 双证。伴生：inject_token 把活令牌注入免令牌 HTML（两步绕过，F-132 机制重放）；events/doctor 不在泄漏面 | B/serve 状态端点 | 新发现（r12；实机探针+静态） |
 | 182 | S5 | gate 测试收尾 remove_dir_all 与未 join 的看门狗线程竞速：并发构建负载下 ENOTEMPTY 假红（本轮 mut-clean 实况，单独重跑/全量重跑/ci-r28 全绿）；Gate::shutdown 只置旗不 join——F-164 同族第三形 | C3/gate 测试面 | 新发现（r11；实况+机制） |
 | 181 | S5 | GET /api/security-check 免令牌回报告全文：detail 可含 profile 路径、环境变量名、未知令牌形秘密前 8 字符——回环无 uid 检查，本机任意进程可读 0600 报告文件的内容 | B/8163b22 + escape 报告 | 新发现（r11；静态内容核对） |
 | 180 | S5 | slow 文案「探测要等二十秒左右才走通」把 (5,25]s 的量测说成 ~20s：实机博弈真实等待 ~6-9s（长步一放开就通）；方向夸大严重度。文案其余核对：N 是实时读数、两段话 198/211B 无截断、WIRE_GIVE_UP_CORE 138B<200 | C3/F-173 修复面 | 新发现（r11；静态+主会话日志） |

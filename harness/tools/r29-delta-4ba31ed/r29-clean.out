@@ -1,0 +1,72 @@
+   Compiling creance-net v0.10.0 (/private/tmp/r29-mut/ws/crates/creance-net)
+   Compiling creance-vm v0.10.0 (/private/tmp/r29-mut/ws/crates/creance-vm)
+   Compiling creance-proxy v0.10.0 (/private/tmp/r29-mut/ws/crates/creance-proxy)
+   Compiling creance-gate v0.10.0 (/private/tmp/r29-mut/ws/crates/creance-gate)
+   Compiling creance v0.10.0 (/private/tmp/r29-mut/ws/crates/creance)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.34s
+     Running unittests src/lib.rs (/tmp/r29-mut/target/debug/build/creance/17ce5fdcae2a2459/out/creance-17ce5fdcae2a2459)
+
+running 46 tests
+test serve::tests::a_command_that_ran_out_of_its_budget_is_an_error_not_an_output ... ok
+test serve::tests::a_running_check_is_waited_for_by_rebuilding_starting_and_stopping ... ok
+test serve::tests::a_network_error_is_said_next_to_what_the_network_is ... ok
+test serve::tests::an_installer_that_died_inside_tar_is_not_blamed_on_the_network ... ok
+test serve::tests::a_progress_bar_is_not_an_installer_s_last_words ... ok
+test serve::tests::check_returns_structured_stage_failure_before_network_io ... ok
+test serve::tests::each_lifecycle_request_asks_what_to_wait_for_before_it_begins ... ok
+test serve::tests::finishing_up_publishes_terminal_event_and_clears_in_flight ... ok
+test serve::tests::exit_drift_is_scoped_to_the_daemon_and_never_guessed ... ok
+test serve::tests::a_presented_token_is_compared_in_one_place ... ok
+test serve::tests::half_a_specification_is_no_specification ... ok
+test serve::tests::job_state_deduplicates_and_terminal_event_releases_exact_run ... ok
+test serve::tests::a_node_says_the_region_its_name_claims_and_nothing_else ... ok
+test serve::tests::loopback_gate_unit ... ok
+test serve::tests::every_guest_call_from_the_workbench_waits_within_a_budget ... ok
+test serve::tests::a_mutation_is_refused_before_its_body_is_read ... ok
+test serve::tests::network_verify_rejects_empty_node_before_mutating ... ok
+test serve::tests::mutation_token_gate ... ok
+test serve::tests::options_preflight_is_not_answered ... ok
+test serve::tests::exit_evidence_roundtrips_through_private_state ... ok
+test serve::tests::a_refresh_answers_per_source ... ok
+test serve::tests::setup_progress_endpoint_reads_the_profile_marker ... ok
+test serve::tests::the_shell_the_workbench_runs_commands_in_reads_no_startup_file ... ok
+test serve::tests::runtime_status_reports_only_a_matching_valid_boot_contract ... ok
+test serve::tests::a_source_leaves_with_its_nodes_but_not_while_the_route_runs_through_it ... ok
+test serve::tests::transfer_encoding_is_rejected ... ok
+test serve::tests::verified_bound_policy_rejects_mainland_and_unbound_observations ... ok
+test serve::tests::websocket_gate_is_one_gate_for_both_channels ... ok
+test serve::tests::what_is_already_complete_gets_no_hint ... ok
+test serve::tests::workbench_calls_only_real_routes ... ok
+test serve::tests::workbench_escapes_subscription_controlled_fields ... ok
+test serve::tests::no_gate_daemon_is_a_closed_gate ... ok
+test serve::tests::a_talkative_guest_command_keeps_only_the_head_of_its_output ... ok
+test serve::tests::running_instance_requires_a_live_instance_marker ... ok
+test serve::tests::security_report_roundtrips_into_status ... ok
+test serve::tests::html_responses_carry_security_headers ... ok
+test serve::tests::the_security_checks_report_is_asked_for_with_a_token ... ok
+test serve::tests::token_bearing_html_requires_loopback_host ... ok
+test serve::tests::config_reset_backs_up_malformed_json_and_restores_default ... ok
+test serve::tests::a_guest_command_that_never_answers_is_given_up_at_its_budget ... ok
+test serve::tests::a_security_check_runs_once_at_a_time_and_its_report_is_asked_for ... ok
+test serve::tests::the_status_carries_a_verdict_next_to_the_onboarding_marker ... ok
+test serve::tests::first_run_routing_is_ready_based_and_init_is_idempotent ... ok
+test serve::tests::a_straggler_holding_the_pipes_does_not_hold_the_caller ... ok
+test serve::tests::a_check_does_not_begin_while_the_lifecycle_lock_is_held ... ok
+test serve::tests::the_status_says_what_the_environment_is_and_invents_nothing ... ok
+
+test result: ok. 46 passed; 0 failed; 0 ignored; 0 measured; 78 filtered out; finished in 0.53s
+
+   Compiling creance-net v0.10.0 (/private/tmp/r29-mut/ws/crates/creance-net)
+   Compiling creance-vm v0.10.0 (/private/tmp/r29-mut/ws/crates/creance-vm)
+   Compiling creance-proxy v0.10.0 (/private/tmp/r29-mut/ws/crates/creance-proxy)
+   Compiling creance-gate v0.10.0 (/private/tmp/r29-mut/ws/crates/creance-gate)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.86s
+     Running unittests src/lib.rs (/tmp/r29-mut/target/debug/build/creance-gate/4d5406eb96c8d0e1/out/creance_gate-4d5406eb96c8d0e1)
+
+running 3 tests
+test gate::probe::tests::a_fault_that_keeps_coming_back_as_slow_is_counted_and_then_said ... ok
+test gate::tests::wire_verdict_source_pins ... ok
+test gate::tests::a_squeezed_path_is_neither_raised_again_nor_given_up_on ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 84 filtered out; finished in 22.34s
+

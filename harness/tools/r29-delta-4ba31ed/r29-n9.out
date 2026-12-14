@@ -1,0 +1,29 @@
+   Compiling creance-net v0.10.0 (/private/tmp/r29-mut/ws/crates/creance-net)
+   Compiling creance-vm v0.10.0 (/private/tmp/r29-mut/ws/crates/creance-vm)
+   Compiling creance-proxy v0.10.0 (/private/tmp/r29-mut/ws/crates/creance-proxy)
+   Compiling creance-gate v0.10.0 (/private/tmp/r29-mut/ws/crates/creance-gate)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.92s
+     Running unittests src/lib.rs (/tmp/r29-mut/target/debug/build/creance-gate/4d5406eb96c8d0e1/out/creance_gate-4d5406eb96c8d0e1)
+
+running 3 tests
+test gate::probe::tests::a_fault_that_keeps_coming_back_as_slow_is_counted_and_then_said ... FAILED
+test gate::tests::wire_verdict_source_pins ... ok
+test gate::tests::a_squeezed_path_is_neither_raised_again_nor_given_up_on ... ok
+
+failures:
+
+---- gate::probe::tests::a_fault_that_keeps_coming_back_as_slow_is_counted_and_then_said stdout ----
+
+thread 'gate::probe::tests::a_fault_that_keeps_coming_back_as_slow_is_counted_and_then_said' (8429638) panicked at crates/creance-gate/src/gate/probe.rs:1221:9:
+assertion `left == right` failed: no fault, no round
+  left: 5
+ right: 3
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    gate::probe::tests::a_fault_that_keeps_coming_back_as_slow_is_counted_and_then_said
+
+test result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 84 filtered out; finished in 22.26s
+
+error: test failed, to rerun pass `-p creance-gate --lib`
