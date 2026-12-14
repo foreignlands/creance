@@ -476,6 +476,48 @@ pub struct LocalConfig {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct RemoveSourceRequest {
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct RemovedResponse {
+    pub ok: bool,
+    pub name: String,
+    /// How many nodes left with the source.
+    pub nodes: usize,
+    /// A core was running and was restarted without those nodes; one that
+    /// was stopped is left stopped.
+    pub core_restarted: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct SourceFailure {
+    pub name: String,
+    pub error: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct RefreshResponse {
+    /// The request ran; whether every source came back is in `failed`.
+    pub ok: bool,
+    pub refreshed: usize,
+    pub failed: Vec<SourceFailure>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct SecurityCheckStateResponse {
+    /// A check is running: `POST /api/security-check` attaches to it.
+    pub running: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub run_id: Option<u64>,
+    /// The last finished check, kept since the previous serve process too;
+    /// `ran_at` says when. `null` until one has run.
+    pub report: Option<SecurityCheckReport>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
 pub struct ScanLocalResponse {
     pub found: Vec<LocalConfig>,
 }
@@ -612,6 +654,11 @@ pub fn typescript_declarations() -> String {
     decl::<LocalConfig>(&mut out, &cfg);
     decl::<ScanLocalResponse>(&mut out, &cfg);
     decl::<SelectRequest>(&mut out, &cfg);
+    decl::<RemoveSourceRequest>(&mut out, &cfg);
+    decl::<RemovedResponse>(&mut out, &cfg);
+    decl::<SourceFailure>(&mut out, &cfg);
+    decl::<RefreshResponse>(&mut out, &cfg);
+    decl::<SecurityCheckStateResponse>(&mut out, &cfg);
     decl::<NetworkVerifyRequest>(&mut out, &cfg);
     decl::<NetworkVerifyResponse>(&mut out, &cfg);
     decl::<ExitBindResponse>(&mut out, &cfg);

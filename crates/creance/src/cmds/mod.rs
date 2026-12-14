@@ -23,8 +23,13 @@ pub fn profile() -> String {
 }
 
 pub fn instance() -> String {
-    let profile = profile();
-    creance_vm::vm::instance_name(&profile, &creance_vm::vm::environment_dir(&profile))
+    instance_of(&profile())
+}
+
+/// The environment's instance name for a profile given explicitly, the same
+/// way the CLI derives it from its own.
+pub fn instance_of(profile: &str) -> String {
+    creance_vm::vm::instance_name(profile, &creance_vm::vm::environment_dir(profile))
 }
 
 pub fn fail(err: String) -> i32 {

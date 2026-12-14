@@ -93,6 +93,7 @@ pub fn serve(profile: &str, config_path: &str, port: u16) -> Result<(), String> 
     let events = std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new()));
     let up_state = std::sync::Arc::new(std::sync::Mutex::new(UpState::default()));
     let setup_state = std::sync::Arc::new(std::sync::Mutex::new(UpState::default()));
+    let check_state = std::sync::Arc::new(std::sync::Mutex::new(UpState::default()));
     let lifecycle_lock = std::sync::Arc::new(std::sync::Mutex::new(()));
     push_event(&events, "serve", 0, serde_json::Value::Null, None);
     for stream in listener.incoming().flatten() {
@@ -110,6 +111,7 @@ pub fn serve(profile: &str, config_path: &str, port: u16) -> Result<(), String> 
             events: events.clone(),
             up_state: up_state.clone(),
             setup_state: setup_state.clone(),
+            check_state: check_state.clone(),
             lifecycle_lock: lifecycle_lock.clone(),
             token: token.clone(),
         };
@@ -152,6 +154,9 @@ struct ServeCtx {
     /// the same boot instead of racing two backend setup/start paths.
     up_state: std::sync::Arc<std::sync::Mutex<UpState>>,
     setup_state: std::sync::Arc<std::sync::Mutex<UpState>>,
+    /// A security check takes up to its guest budget; concurrent
+    /// /api/security-check callers attach to the same check.
+    check_state: std::sync::Arc<std::sync::Mutex<UpState>>,
     /// Serializes the check+begin pair for setup/up. Separate job states alone
     /// still allow each side to pass its "other job" check before either marks
     /// itself in-flight.
@@ -1130,6 +1135,139 @@ fn route(
                 Ok(()) => (200, api::json(&api::OkResponse { ok: true })),
                 Err(e) => (409, api::error_json(e)),
             })
+        }
+        ("POST", "/api/proxy/remove") => typed_action::<api::RemoveSourceRequest>(body, |v| {
+            let name = v.name.trim();
+            if name.is_empty() {
+                return (400, api::error_json("name required"));
+            }
+            match cmds::remove_source(&ctx.profile, &ctx.config_path, name) {
+                Ok(removed) => (
+                    200,
+                    api::json(&api::RemovedResponse {
+                        ok: true,
+                        name: name.to_owned(),
+                        nodes: removed.nodes,
+                        core_restarted: removed.core_restarted,
+                    }),
+                ),
+                Err(e) => (409, api::error_json(e)),
+            }
+        }),
+        ("POST", "/api/proxy/refresh") => {
+            // The body carries nothing; the outcome is per source.
+            let reply = match cmds::refresh_sources(&ctx.profile, &ctx.config_path) {
+                Ok(outcome) => (
+                    200,
+                    api::json(&api::RefreshResponse {
+                        ok: true,
+                        refreshed: outcome.refreshed,
+                        failed: outcome
+                            .failed
+                            .into_iter()
+                            .map(|(name, error)| api::SourceFailure { name, error })
+                            .collect(),
+                    }),
+                ),
+                Err(e) => (409, api::error_json(e)),
+            };
+            (
+                reply.0,
+                "application/json",
+                reply.1.to_string().into_bytes(),
+            )
+        }
+        ("GET", "/api/security-check") => {
+            let state = ctx.check_state.lock().unwrap_or_else(|e| e.into_inner());
+            let reply = api::SecurityCheckStateResponse {
+                running: state.in_flight,
+                run_id: if state.in_flight {
+                    state.active_run_id
+                } else {
+                    None
+                },
+                report: crate::escape::load_report(&ctx.profile),
+            };
+            api_bytes(200, &reply)
+        }
+        ("POST", "/api/security-check") => {
+            if up_in_flight(ctx) || setup_in_flight(ctx) {
+                return api_bytes(
+                    409,
+                    &api::ErrorResponse {
+                        error: "环境正在创建或启动；等它完成后再做安全检查".into(),
+                    },
+                );
+            }
+            // The check takes up to its guest budget; accept and report
+            // through events, the way /api/up does. A reload attaches to the
+            // same run.
+            let (run_id, already_running) = begin_job(&ctx.check_state);
+            if already_running {
+                return api_bytes(
+                    202,
+                    &api::AcceptedResponse {
+                        accepted: true,
+                        already_running: Some(true),
+                        run_id: Some(run_id),
+                    },
+                );
+            }
+            let events = ctx.events.clone();
+            let check_state = ctx.check_state.clone();
+            let profile = ctx.profile.clone();
+            let config_path = ctx.config_path.clone();
+            let instance = cmds::instance_of(&profile);
+            let spawned = std::thread::Builder::new()
+                .name(format!("creance-security-check-{run_id}"))
+                .spawn(move || {
+                    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        cmds::run_security_check(&profile, &config_path, &instance)
+                    }));
+                    // The report is read back from the profile, not passed
+                    // around: what was persisted is what is answered.
+                    let (status, value) = match outcome {
+                        Ok(code) => (
+                            code,
+                            crate::escape::load_report(&profile)
+                                .map(|report| api::json(&report))
+                                .unwrap_or(serde_json::Value::Null),
+                        ),
+                        Err(_) => (
+                            1,
+                            api::error_json("安全检查线程异常退出；详情见 workbench 日志"),
+                        ),
+                    };
+                    finish_job_run(
+                        &events,
+                        &check_state,
+                        "security-check",
+                        run_id,
+                        status,
+                        value,
+                    );
+                });
+            if let Err(e) = spawned {
+                let mut state = ctx.check_state.lock().unwrap_or_else(|e| e.into_inner());
+                if state.active_run_id == Some(run_id) {
+                    state.in_flight = false;
+                    state.active_run_id = None;
+                }
+                return api_bytes(
+                    409,
+                    &api::ErrorResponse {
+                        error: format!("无法创建安全检查线程：{e}"),
+                    },
+                );
+            }
+            api_bytes(
+                202,
+                &api::AcceptedResponse {
+                    accepted: true,
+                    already_running: None,
+                    run_id: Some(run_id),
+                },
+            )
         }
         ("POST", "/api/network-verify") => typed_action::<api::NetworkVerifyRequest>(body, |v| {
             let result: Result<api::ExitBindResponse, String> = (|| {
@@ -2176,6 +2314,7 @@ mod tests {
             events: std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
             up_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
             setup_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
+            check_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
             lifecycle_lock: std::sync::Arc::new(std::sync::Mutex::new(())),
             // A relative profile would resolve against the crate dir —
             // route handlers that touch the profile (gate close on
@@ -2359,6 +2498,7 @@ mod tests {
             events: std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
             up_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
             setup_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
+            check_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
             lifecycle_lock: std::sync::Arc::new(std::sync::Mutex::new(())),
             token: "test-mutation-token".into(),
         };
@@ -2411,6 +2551,7 @@ mod tests {
             events: std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
             up_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
             setup_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
+            check_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
             lifecycle_lock: std::sync::Arc::new(std::sync::Mutex::new(())),
             token: "test-mutation-token".into(),
         };
@@ -2556,6 +2697,7 @@ mod tests {
             events: std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
             up_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
             setup_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
+            check_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
             lifecycle_lock: std::sync::Arc::new(std::sync::Mutex::new(())),
             token: "test-mutation-token".into(),
         };
@@ -2599,6 +2741,221 @@ mod tests {
         assert_eq!(v["readiness"]["label"], "环境已停止");
         assert_eq!(v["readiness"]["action"]["id"], "start_environment");
         assert_eq!(v["readiness"]["rows"][0]["id"], "environment");
+        std::fs::remove_dir_all(&profile).unwrap();
+    }
+
+    /// A profile with a config and a store of two sources — "Main" holding
+    /// the exit, "Spare" two loose nodes — and a serve context on it.
+    fn two_sources(tag: &str) -> (String, ServeCtx) {
+        let dir = std::env::temp_dir().join(format!("creance-{tag}-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let profile = dir.to_string_lossy().into_owned();
+        let config_path = creance_vm::paths::join(&profile, "config.json");
+        std::fs::write(
+            &config_path,
+            serde_json::to_vec(&config::default_config()).unwrap(),
+        )
+        .unwrap();
+        let node = |id: &str| creance_proxy::Node {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            node_type: "ss".to_owned(),
+            config: serde_json::Map::new(),
+        };
+        let source = |id: &str, name: &str, ids: &[&str]| creance_proxy::Source {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            url: String::new(),
+            interval_hours: 0,
+            updated_at: String::new(),
+            attempted_at: String::new(),
+            error: String::new(),
+            usage: String::new(),
+            nodes: ids.iter().map(|n| node(n)).collect(),
+            skipped: Vec::new(),
+        };
+        let store = creance_proxy::Store {
+            version: 1,
+            port: 17896,
+            auth: creance_vm::token(),
+            revision: "rev-1".to_owned(),
+            selected: "exit".to_owned(),
+            sources: vec![
+                source("main", "Main", &["exit"]),
+                source("spare", "Spare", &["a", "b"]),
+            ],
+            chain: Vec::new(),
+        };
+        creance_proxy::save(&profile, &store).unwrap();
+        let ctx = ServeCtx {
+            profile: profile.clone(),
+            config_path,
+            events: std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
+            up_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
+            setup_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
+            check_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
+            lifecycle_lock: std::sync::Arc::new(std::sync::Mutex::new(())),
+            token: "test-mutation-token".into(),
+        };
+        (profile, ctx)
+    }
+
+    fn posted(ctx: &ServeCtx, path: &str, body: &str) -> (u16, serde_json::Value) {
+        let (code, _, out) = route(ctx, "POST", path, body.as_bytes(), None);
+        (
+            code,
+            serde_json::from_slice(&out).unwrap_or(serde_json::Value::Null),
+        )
+    }
+
+    #[test]
+    fn a_source_leaves_with_its_nodes_but_not_while_the_route_runs_through_it() {
+        let (profile, ctx) = two_sources("remove-source");
+        // No name: nothing happens.
+        let (code, v) = posted(&ctx, "/api/proxy/remove", r#"{"name":"  "}"#);
+        assert_eq!(code, 400);
+        assert!(v["error"].as_str().unwrap().contains("name required"));
+        // The exit's source: refused, and the store is as it was.
+        let (code, v) = posted(&ctx, "/api/proxy/remove", r#"{"name":"Main"}"#);
+        assert_eq!(code, 409);
+        assert!(
+            v["error"].as_str().unwrap().contains("请先应用其他节点"),
+            "{}",
+            v["error"]
+        );
+        let after = creance_proxy::load(&profile).unwrap();
+        assert_eq!(after.sources.len(), 2);
+        assert_eq!(after.revision, "rev-1");
+        // A name nothing has is refused too.
+        let (code, _) = posted(&ctx, "/api/proxy/remove", r#"{"name":"No Such"}"#);
+        assert_eq!(code, 409);
+        // The spare one goes with its nodes; the selection stays and the
+        // revision turns up in the config.
+        let (code, v) = posted(&ctx, "/api/proxy/remove", r#"{"name":"Spare"}"#);
+        assert_eq!(code, 200);
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["name"], "Spare");
+        assert_eq!(v["nodes"], 2);
+        assert_eq!(v["core_restarted"], false, "no core was running");
+        let after = creance_proxy::load(&profile).unwrap();
+        assert_eq!(after.sources.len(), 1);
+        assert_eq!(after.sources[0].name, "Main");
+        assert_eq!(after.selected, "exit");
+        assert_ne!(after.revision, "rev-1");
+        let cfg = config::load(&ctx.config_path).unwrap();
+        assert_eq!(cfg.proxy_revision, after.revision);
+        // A body that is not a request: 400, nothing done.
+        let (code, _, _) = route(&ctx, "POST", "/api/proxy/remove", b"{", None);
+        assert_eq!(code, 400);
+        std::fs::remove_dir_all(&profile).unwrap();
+    }
+
+    #[test]
+    fn a_refresh_answers_per_source() {
+        let (profile, ctx) = two_sources("refresh");
+        // Nothing carries a URL: nothing to do, and that is not a failure.
+        let (code, v) = posted(&ctx, "/api/proxy/refresh", "{}");
+        assert_eq!(code, 200, "{v}");
+        assert_eq!(v["refreshed"], 0);
+        assert_eq!(v["failed"].as_array().unwrap().len(), 0);
+        // A source that cannot be fetched is named with why; the store keeps
+        // what it had.
+        let mut store = creance_proxy::load(&profile).unwrap();
+        store.sources[1].url = "https://127.0.0.1:9/subscription".to_owned();
+        creance_proxy::save(&profile, &store).unwrap();
+        let (code, v) = posted(&ctx, "/api/proxy/refresh", "");
+        assert_eq!(code, 200, "{v}");
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["refreshed"], 0);
+        let failed = v["failed"].as_array().unwrap();
+        assert_eq!(failed.len(), 1);
+        assert_eq!(failed[0]["name"], "Spare");
+        assert!(!failed[0]["error"].as_str().unwrap().is_empty());
+        let after = creance_proxy::load(&profile).unwrap();
+        assert_eq!(after.sources.len(), 2);
+        assert_eq!(after.sources[1].nodes.len(), 2, "old nodes stay");
+        std::fs::remove_dir_all(&profile).unwrap();
+    }
+
+    #[test]
+    fn a_security_check_runs_once_at_a_time_and_its_report_is_asked_for() {
+        let (profile, ctx) = two_sources("security-check");
+        let asked = |ctx: &ServeCtx| -> serde_json::Value {
+            let (code, _, body) = route(ctx, "GET", "/api/security-check", b"", None);
+            assert_eq!(code, 200);
+            serde_json::from_slice(&body).unwrap()
+        };
+        // Nothing has run: not running, no report.
+        let v = asked(&ctx);
+        assert_eq!(v["running"], false);
+        assert!(v.get("run_id").is_none(), "no run to name");
+        assert!(v["report"].is_null());
+        // While the environment is being created or started: refused.
+        ctx.up_state.lock().unwrap().in_flight = true;
+        let (code, v) = posted(&ctx, "/api/security-check", "");
+        assert_eq!(code, 409);
+        assert!(v["error"].as_str().unwrap().contains("正在创建或启动"));
+        ctx.up_state.lock().unwrap().in_flight = false;
+        // A check already running is attached to, not doubled.
+        {
+            let mut state = ctx.check_state.lock().unwrap();
+            state.in_flight = true;
+            state.active_run_id = Some(7);
+        }
+        let (code, v) = posted(&ctx, "/api/security-check", "");
+        assert_eq!(code, 202);
+        assert_eq!(v["already_running"], true);
+        assert_eq!(v["run_id"], 7);
+        ctx.check_state.lock().unwrap().in_flight = false;
+        ctx.check_state.lock().unwrap().active_run_id = None;
+        // One run, on its own thread; the request answers at once.
+        let (code, v) = posted(&ctx, "/api/security-check", "");
+        assert_eq!(code, 202, "{v}");
+        assert_eq!(v["accepted"], true);
+        let run_id = v["run_id"].as_u64().unwrap();
+        // It ends by itself: an event of that run, the state let go, and the
+        // report both on disk and in the answer.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            let done = ctx
+                .events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| e.action == "security-check" && e.run_id == Some(run_id));
+            if done || std::time::Instant::now() > deadline {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let event = {
+            let events = ctx.events.lock().unwrap();
+            events
+                .iter()
+                .find(|e| e.action == "security-check" && e.run_id == Some(run_id))
+                .map(|e| e.ok)
+        };
+        assert_eq!(
+            event,
+            Some(false),
+            "no environment, so the guest probes are not enforced"
+        );
+        assert!(!ctx.check_state.lock().unwrap().in_flight);
+        assert!(crate::escape::load_report(&profile).is_some());
+        let v = asked(&ctx);
+        assert_eq!(v["running"], false);
+        assert!(v.get("run_id").is_none());
+        assert!(v["report"]["total"].as_u64().unwrap() > 0);
+        assert!(
+            v["report"]["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["id"] == "guest-probes" && item["outcome"] == "not_enforced"),
+            "{}",
+            v["report"]["items"]
+        );
         std::fs::remove_dir_all(&profile).unwrap();
     }
 
@@ -2653,6 +3010,7 @@ mod tests {
             events: std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
             up_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
             setup_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
+            check_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
             lifecycle_lock: std::sync::Arc::new(std::sync::Mutex::new(())),
             token: "test-mutation-token".into(),
         };
@@ -2676,6 +3034,7 @@ mod tests {
             events: std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
             up_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
             setup_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
+            check_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
             lifecycle_lock: std::sync::Arc::new(std::sync::Mutex::new(())),
             token: "test-mutation-token".into(),
         };
@@ -2711,6 +3070,7 @@ mod tests {
             events: std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
             up_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
             setup_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
+            check_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
             lifecycle_lock: std::sync::Arc::new(std::sync::Mutex::new(())),
             token: "test-mutation-token".into(),
         };
@@ -2813,6 +3173,7 @@ mod tests {
             events: std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
             up_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
             setup_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
+            check_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
             lifecycle_lock: std::sync::Arc::new(std::sync::Mutex::new(())),
             token: "test-mutation-token".into(),
         };
@@ -2857,6 +3218,7 @@ mod tests {
             events: std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
             up_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
             setup_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
+            check_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
             lifecycle_lock: std::sync::Arc::new(std::sync::Mutex::new(())),
             token: "test-mutation-token".into(),
         };
