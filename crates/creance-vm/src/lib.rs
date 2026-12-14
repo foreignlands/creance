@@ -19,6 +19,7 @@ pub mod paths;
 pub mod pidfile;
 pub mod private;
 pub mod provision;
+pub mod pty;
 #[cfg(target_os = "linux")]
 pub mod qemu;
 pub mod running;

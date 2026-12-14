@@ -94,6 +94,7 @@ pub fn serve(profile: &str, config_path: &str, port: u16) -> Result<(), String> 
     let up_state = std::sync::Arc::new(std::sync::Mutex::new(UpState::default()));
     let setup_state = std::sync::Arc::new(std::sync::Mutex::new(UpState::default()));
     let check_state = std::sync::Arc::new(std::sync::Mutex::new(UpState::default()));
+    let stop_state = std::sync::Arc::new(std::sync::Mutex::new(UpState::default()));
     let lifecycle_lock = std::sync::Arc::new(std::sync::Mutex::new(()));
     push_event(&events, "serve", 0, serde_json::Value::Null, None);
     for stream in listener.incoming().flatten() {
@@ -112,6 +113,7 @@ pub fn serve(profile: &str, config_path: &str, port: u16) -> Result<(), String> 
             up_state: up_state.clone(),
             setup_state: setup_state.clone(),
             check_state: check_state.clone(),
+            stop_state: stop_state.clone(),
             lifecycle_lock: lifecycle_lock.clone(),
             token: token.clone(),
         };
@@ -158,9 +160,15 @@ struct ServeCtx {
     /// A security check takes up to its guest budget; concurrent
     /// /api/security-check callers attach to the same check.
     check_state: std::sync::Arc<std::sync::Mutex<UpState>>,
-    /// Serializes the check+begin pair for setup/up and the security check
-    /// (F-178). Separate job states alone still allow each side to pass its
-    /// "other job" check before either marks itself in-flight.
+    /// A stop runs inside its request, for as long as the backend takes to
+    /// stop; while it does, nothing else of the lifecycle begins. A check
+    /// that began under a stop (the twelfth audit's gap) could not reach the
+    /// guest, and what it wrote over the real report was a transport
+    /// escape. A second stop attaches.
+    stop_state: std::sync::Arc<std::sync::Mutex<UpState>>,
+    /// Held by `lifecycle_begin` from the asking to the marking (F-178): job
+    /// states alone still allow each side to pass its "other job" check
+    /// before either marks itself in-flight.
     lifecycle_lock: std::sync::Arc<std::sync::Mutex<()>>,
     /// 变更请求令牌：serve 启动时生成的随机值，只注入它自己返回的页面。
     /// 跨域调用方读不到；带自定义头的跨域请求需预检，serve 不响应预检。
@@ -332,8 +340,9 @@ fn handle(mut stream: std::net::TcpStream, ctx: ServeCtx) {
             let params = crate::term::TermParams {
                 // Found where the panel looked for it (F-153).
                 launch: agent.start(),
-                cols: num("cols", 80, 500),
-                rows: num("rows", 24, 200),
+                // The same bounds as the resize frames sent later on.
+                cols: num("cols", crate::term::DEFAULT_COLS, crate::term::MAX_COLS),
+                rows: num("rows", crate::term::DEFAULT_ROWS, crate::term::MAX_ROWS),
             };
             if let Some(raw) = ws_clone {
                 let _ = crate::term::run(raw, &key, &ctx.profile, params);
@@ -794,121 +803,134 @@ fn route(
             }
         }
         ("POST", "/api/setup") => typed_action::<api::SetupRequest>(body, |v| {
-            let _lifecycle = ctx.lifecycle_lock.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(said) = lifecycle_wait(ctx, Lifecycle::Setup) {
-                return (409, api::error_json(said));
-            }
-            let (run_id, already_running) = begin_job(&ctx.setup_state);
-            if already_running {
-                return (
+            lifecycle_begin(ctx, Lifecycle::Setup, || {
+                let (run_id, already_running) = begin_job(&ctx.setup_state);
+                if already_running {
+                    return (
+                        202,
+                        api::json(&api::AcceptedResponse {
+                            accepted: true,
+                            already_running: Some(true),
+                            run_id: Some(run_id),
+                        }),
+                    );
+                }
+                let memory = v.memory;
+                let cpus = v.cpus;
+                let events = ctx.events.clone();
+                let setup_state = ctx.setup_state.clone();
+                let spawned = std::thread::Builder::new()
+                    .name(format!("creance-setup-{run_id}"))
+                    .spawn(move || {
+                        let outcome =
+                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                cmds::cmd_setup(memory, cpus)
+                            }));
+                        let (status, value) = match outcome {
+                            Ok(code) => (code, serde_json::Value::Null),
+                            Err(_) => (
+                                1,
+                                api::error_json("创建线程异常退出；详情见 workbench 日志"),
+                            ),
+                        };
+                        finish_job_run(&events, &setup_state, "setup", run_id, status, value);
+                    });
+                if let Err(e) = spawned {
+                    let mut state = ctx.setup_state.lock().unwrap_or_else(|e| e.into_inner());
+                    if state.active_run_id == Some(run_id) {
+                        state.in_flight = false;
+                        state.active_run_id = None;
+                    }
+                    return (409, api::error_json(format!("无法创建环境创建线程：{e}")));
+                }
+                (
                     202,
                     api::json(&api::AcceptedResponse {
                         accepted: true,
-                        already_running: Some(true),
+                        already_running: None,
                         run_id: Some(run_id),
                     }),
-                );
-            }
-            let memory = v.memory;
-            let cpus = v.cpus;
-            let events = ctx.events.clone();
-            let setup_state = ctx.setup_state.clone();
-            let spawned = std::thread::Builder::new()
-                .name(format!("creance-setup-{run_id}"))
-                .spawn(move || {
-                    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        cmds::cmd_setup(memory, cpus)
-                    }));
-                    let (status, value) = match outcome {
-                        Ok(code) => (code, serde_json::Value::Null),
-                        Err(_) => (
-                            1,
-                            api::error_json("创建线程异常退出；详情见 workbench 日志"),
-                        ),
-                    };
-                    finish_job_run(&events, &setup_state, "setup", run_id, status, value);
-                });
-            if let Err(e) = spawned {
-                let mut state = ctx.setup_state.lock().unwrap_or_else(|e| e.into_inner());
-                if state.active_run_id == Some(run_id) {
-                    state.in_flight = false;
-                    state.active_run_id = None;
-                }
-                return (409, api::error_json(format!("无法创建环境创建线程：{e}")));
-            }
-            (
-                202,
-                api::json(&api::AcceptedResponse {
-                    accepted: true,
-                    already_running: None,
-                    run_id: Some(run_id),
-                }),
-            )
+                )
+            })
+            .unwrap_or_else(|said| (409, api::error_json(said)))
         }),
         ("POST", "/api/up") => {
-            let _lifecycle = ctx.lifecycle_lock.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(said) = lifecycle_wait(ctx, Lifecycle::Up) {
-                return api_bytes(409, &api::ErrorResponse { error: said.into() });
-            }
-            // VM start blocks for minutes; accept and report through events.
-            // A reload/double-click attaches to the same run_id instead of
-            // reading whatever historical up event happens to be in the ring.
-            let (run_id, already_running) = begin_job(&ctx.up_state);
-            if already_running {
-                return api_bytes(
+            lifecycle_begin(ctx, Lifecycle::Up, || {
+                // VM start blocks for minutes; accept and report through events.
+                // A reload/double-click attaches to the same run_id instead of
+                // reading whatever historical up event happens to be in the ring.
+                let (run_id, already_running) = begin_job(&ctx.up_state);
+                if already_running {
+                    return api_bytes(
+                        202,
+                        &api::AcceptedResponse {
+                            accepted: true,
+                            already_running: Some(true),
+                            run_id: Some(run_id),
+                        },
+                    );
+                }
+                let events = ctx.events.clone();
+                let up_state = ctx.up_state.clone();
+                let spawned = std::thread::Builder::new()
+                    .name(format!("creance-up-{run_id}"))
+                    .spawn(move || {
+                        let outcome =
+                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(cmds::cmd_up));
+                        let (status, value) = match outcome {
+                            Ok(code) => (code, serde_json::Value::Null),
+                            Err(_) => (
+                                1,
+                                api::error_json("启动线程异常退出；详情见 workbench 日志"),
+                            ),
+                        };
+                        finish_up_run(&events, &up_state, run_id, status, value);
+                    });
+                if let Err(e) = spawned {
+                    let mut state = ctx.up_state.lock().unwrap_or_else(|e| e.into_inner());
+                    if state.active_run_id == Some(run_id) {
+                        state.in_flight = false;
+                        state.active_run_id = None;
+                    }
+                    return api_bytes(
+                        409,
+                        &api::ErrorResponse {
+                            error: format!("无法创建启动线程：{e}"),
+                        },
+                    );
+                }
+                api_bytes(
                     202,
                     &api::AcceptedResponse {
                         accepted: true,
-                        already_running: Some(true),
+                        already_running: None,
                         run_id: Some(run_id),
                     },
-                );
-            }
-            let events = ctx.events.clone();
-            let up_state = ctx.up_state.clone();
-            let spawned = std::thread::Builder::new()
-                .name(format!("creance-up-{run_id}"))
-                .spawn(move || {
-                    let outcome =
-                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(cmds::cmd_up));
-                    let (status, value) = match outcome {
-                        Ok(code) => (code, serde_json::Value::Null),
-                        Err(_) => (
-                            1,
-                            api::error_json("启动线程异常退出；详情见 workbench 日志"),
-                        ),
-                    };
-                    finish_up_run(&events, &up_state, run_id, status, value);
-                });
-            if let Err(e) = spawned {
-                let mut state = ctx.up_state.lock().unwrap_or_else(|e| e.into_inner());
-                if state.active_run_id == Some(run_id) {
-                    state.in_flight = false;
-                    state.active_run_id = None;
-                }
-                return api_bytes(
-                    409,
-                    &api::ErrorResponse {
-                        error: format!("无法创建启动线程：{e}"),
-                    },
-                );
-            }
-            api_bytes(
-                202,
-                &api::AcceptedResponse {
-                    accepted: true,
-                    already_running: None,
-                    run_id: Some(run_id),
-                },
-            )
+                )
+            })
+            .unwrap_or_else(lifecycle_refused)
         }
         ("POST", "/api/stop") => {
-            if let Some(said) = lifecycle_wait(ctx, Lifecycle::Stop) {
-                return api_bytes(409, &api::ErrorResponse { error: said.into() });
-            }
-            let (status, value) = cli_json(|| cmds::cmd_stop(false));
-            ctx.push_event("stop", status, &value);
-            (status, "application/json", value.to_string().into_bytes())
+            // The stop runs in this request. It is marked in flight under
+            // the lock, with nothing else of the lifecycle in flight: a
+            // second stop attaches to it and answers at once; the rest are
+            // refused until it has ended.
+            let begun = lifecycle_begin(ctx, Lifecycle::Stop, || begin_job(&ctx.stop_state));
+            let run_id = match begun {
+                Err(said) => return lifecycle_refused(said),
+                Ok((run_id, true)) => {
+                    return api_bytes(
+                        202,
+                        &api::AcceptedResponse {
+                            accepted: true,
+                            already_running: Some(true),
+                            run_id: Some(run_id),
+                        },
+                    );
+                }
+                Ok((run_id, false)) => run_id,
+            };
+            run_stop(ctx, run_id, || cli_json(|| cmds::cmd_stop(false)))
         }
         ("GET", "/api/setup-progress") => api_bytes(
             200,
@@ -1187,87 +1209,79 @@ fn route(
             api_bytes(200, &reply)
         }
         ("POST", "/api/security-check") => {
-            // Creating or starting the environment asks whether a check is
-            // running under this same lock (F-178): each side sees the other
-            // before either begins.
-            let _lifecycle = ctx.lifecycle_lock.lock().unwrap_or_else(|e| e.into_inner());
-            if up_in_flight(ctx) || setup_in_flight(ctx) {
-                return api_bytes(
-                    409,
-                    &api::ErrorResponse {
-                        error: "环境正在创建或启动；等它完成后再做安全检查".into(),
-                    },
-                );
-            }
-            // The check takes up to its guest budget; accept and report
-            // through events, the way /api/up does. A reload attaches to the
-            // same run.
-            let (run_id, already_running) = begin_job(&ctx.check_state);
-            if already_running {
-                return api_bytes(
+            lifecycle_begin(ctx, Lifecycle::Check, || {
+                // The check takes up to its guest budget; accept and report
+                // through events, the way /api/up does. A reload attaches to the
+                // same run.
+                let (run_id, already_running) = begin_job(&ctx.check_state);
+                if already_running {
+                    return api_bytes(
+                        202,
+                        &api::AcceptedResponse {
+                            accepted: true,
+                            already_running: Some(true),
+                            run_id: Some(run_id),
+                        },
+                    );
+                }
+                let events = ctx.events.clone();
+                let check_state = ctx.check_state.clone();
+                let profile = ctx.profile.clone();
+                let config_path = ctx.config_path.clone();
+                let instance = cmds::instance_of(&profile);
+                let spawned = std::thread::Builder::new()
+                    .name(format!("creance-security-check-{run_id}"))
+                    .spawn(move || {
+                        let outcome =
+                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                cmds::run_security_check(&profile, &config_path, &instance)
+                            }));
+                        // The report is read back from the profile, not passed
+                        // around: what was persisted is what is answered.
+                        let (status, value) = match outcome {
+                            Ok(code) => (
+                                code,
+                                crate::escape::load_report(&profile)
+                                    .map(|report| api::json(&report))
+                                    .unwrap_or(serde_json::Value::Null),
+                            ),
+                            Err(_) => (
+                                1,
+                                api::error_json("安全检查线程异常退出；详情见 workbench 日志"),
+                            ),
+                        };
+                        finish_job_run(
+                            &events,
+                            &check_state,
+                            "security-check",
+                            run_id,
+                            status,
+                            value,
+                        );
+                    });
+                if let Err(e) = spawned {
+                    let mut state = ctx.check_state.lock().unwrap_or_else(|e| e.into_inner());
+                    if state.active_run_id == Some(run_id) {
+                        state.in_flight = false;
+                        state.active_run_id = None;
+                    }
+                    return api_bytes(
+                        409,
+                        &api::ErrorResponse {
+                            error: format!("无法创建安全检查线程：{e}"),
+                        },
+                    );
+                }
+                api_bytes(
                     202,
                     &api::AcceptedResponse {
                         accepted: true,
-                        already_running: Some(true),
+                        already_running: None,
                         run_id: Some(run_id),
                     },
-                );
-            }
-            let events = ctx.events.clone();
-            let check_state = ctx.check_state.clone();
-            let profile = ctx.profile.clone();
-            let config_path = ctx.config_path.clone();
-            let instance = cmds::instance_of(&profile);
-            let spawned = std::thread::Builder::new()
-                .name(format!("creance-security-check-{run_id}"))
-                .spawn(move || {
-                    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        cmds::run_security_check(&profile, &config_path, &instance)
-                    }));
-                    // The report is read back from the profile, not passed
-                    // around: what was persisted is what is answered.
-                    let (status, value) = match outcome {
-                        Ok(code) => (
-                            code,
-                            crate::escape::load_report(&profile)
-                                .map(|report| api::json(&report))
-                                .unwrap_or(serde_json::Value::Null),
-                        ),
-                        Err(_) => (
-                            1,
-                            api::error_json("安全检查线程异常退出；详情见 workbench 日志"),
-                        ),
-                    };
-                    finish_job_run(
-                        &events,
-                        &check_state,
-                        "security-check",
-                        run_id,
-                        status,
-                        value,
-                    );
-                });
-            if let Err(e) = spawned {
-                let mut state = ctx.check_state.lock().unwrap_or_else(|e| e.into_inner());
-                if state.active_run_id == Some(run_id) {
-                    state.in_flight = false;
-                    state.active_run_id = None;
-                }
-                return api_bytes(
-                    409,
-                    &api::ErrorResponse {
-                        error: format!("无法创建安全检查线程：{e}"),
-                    },
-                );
-            }
-            api_bytes(
-                202,
-                &api::AcceptedResponse {
-                    accepted: true,
-                    already_running: None,
-                    run_id: Some(run_id),
-                },
-            )
+                )
+            })
+            .unwrap_or_else(lifecycle_refused)
         }
         ("POST", "/api/network-verify") => typed_action::<api::NetworkVerifyRequest>(body, |v| {
             let result: Result<api::ExitBindResponse, String> = (|| {
@@ -1648,42 +1662,122 @@ fn check_in_flight(ctx: &ServeCtx) -> bool {
         .in_flight
 }
 
-/// What a request asks for in `route`: the environment created, started
-/// or stopped.
+fn stop_in_flight(ctx: &ServeCtx) -> bool {
+    ctx.stop_state
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .in_flight
+}
+
+/// What a request asks for in `route`: the environment created, started,
+/// stopped, or checked.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Lifecycle {
     Setup,
     Up,
     Stop,
+    Check,
 }
 
-/// Why such a request has to wait, if it does. One thing it waits for is a
-/// security check (F-178): the guard used to work one way only — a check
-/// gave way to an environment being created or started, while the
-/// environment could be rebuilt or started under a running check, whose
-/// guest probes then could not run and were written down as escapes.
-fn lifecycle_wait(ctx: &ServeCtx, action: Lifecycle) -> Option<&'static str> {
-    let (busy, said, check) = match action {
-        Lifecycle::Setup => (
-            up_in_flight(ctx),
-            "环境正在启动；等待本次启动完成后再重建",
-            "安全检查正在跑；等它完成（通常几秒）再重建环境",
-        ),
-        Lifecycle::Up => (
-            setup_in_flight(ctx),
-            "环境正在创建；等待创建完成后再启动",
-            "安全检查正在跑；等它完成（通常几秒）再启动环境",
-        ),
-        Lifecycle::Stop => (
-            up_in_flight(ctx) || setup_in_flight(ctx),
-            "环境正在创建或启动；等待完成后再停止",
-            "安全检查正在跑；等它完成（通常几秒）再停止环境",
-        ),
-    };
-    if busy {
-        return Some(said);
+impl Lifecycle {
+    /// Whether a request of this kind is in flight.
+    fn in_flight(self, ctx: &ServeCtx) -> bool {
+        match self {
+            Self::Setup => setup_in_flight(ctx),
+            Self::Up => up_in_flight(ctx),
+            Self::Stop => stop_in_flight(ctx),
+            Self::Check => check_in_flight(ctx),
+        }
     }
-    check_in_flight(ctx).then_some(check)
+
+    /// The other kinds, each with the words that name it when it is what
+    /// this request waits for, in the order they are looked at.
+    fn waits_for(self) -> [(Lifecycle, &'static str); 3] {
+        use Lifecycle::*;
+        match self {
+            Setup => [
+                (Up, "环境正在启动；等待本次启动完成后再重建"),
+                (Stop, "环境正在停止；等它完成后再重建环境"),
+                (Check, "安全检查正在跑；等它完成（通常几秒）再重建环境"),
+            ],
+            Up => [
+                (Setup, "环境正在创建；等待创建完成后再启动"),
+                (Stop, "环境正在停止；等它完成后再启动环境"),
+                (Check, "安全检查正在跑；等它完成（通常几秒）再启动环境"),
+            ],
+            Stop => [
+                (Setup, "环境正在创建或启动；等待完成后再停止"),
+                (Up, "环境正在创建或启动；等待完成后再停止"),
+                (Check, "安全检查正在跑；等它完成（通常几秒）再停止环境"),
+            ],
+            Check => [
+                (Setup, "环境正在创建或启动；等它完成后再做安全检查"),
+                (Up, "环境正在创建或启动；等它完成后再做安全检查"),
+                (Stop, "环境正在停止；等它完成再做安全检查"),
+            ],
+        }
+    }
+}
+
+/// Why such a request has to wait, if it does: the first other kind that is
+/// in flight, in the order `Lifecycle::waits_for` gives. A second request of
+/// a kind already in flight is not refused — it attaches to that run.
+///
+/// F-178: the guard used to work one way only — a check gave way to an
+/// environment being created or started, while the environment could be
+/// rebuilt or started under a running check, whose guest probes then could
+/// not run and were written down as escapes. The twelfth audit found the
+/// last gap: a stop asked and then acted with neither the lock nor a mark
+/// of its own, so a check could begin under it.
+fn lifecycle_wait(ctx: &ServeCtx, action: Lifecycle) -> Option<&'static str> {
+    action
+        .waits_for()
+        .into_iter()
+        .find_map(|(other, said)| other.in_flight(ctx).then_some(said))
+}
+
+/// The first thing each lifecycle request does. Under the one lock they all
+/// take, it asks what the request has to wait for and only then begins:
+/// what `begin` marks in flight is seen by every request that asks after
+/// it, and nothing began between the asking and the marking.
+fn lifecycle_begin<T>(
+    ctx: &ServeCtx,
+    action: Lifecycle,
+    begin: impl FnOnce() -> T,
+) -> Result<T, &'static str> {
+    let _lifecycle = ctx.lifecycle_lock.lock().unwrap_or_else(|e| e.into_inner());
+    match lifecycle_wait(ctx, action) {
+        Some(said) => Err(said),
+        None => Ok(begin()),
+    }
+}
+
+fn lifecycle_refused(said: &'static str) -> (u16, &'static str, Vec<u8>) {
+    api_bytes(409, &api::ErrorResponse { error: said.into() })
+}
+
+/// A stop that has begun — its run is marked in flight — runs `stop` here,
+/// in its request, and ends the run with its event whatever came of it: a
+/// stop that panics is answered as a failure, and nothing stays marked.
+fn run_stop(
+    ctx: &ServeCtx,
+    run_id: u64,
+    stop: impl FnOnce() -> (u16, serde_json::Value),
+) -> (u16, &'static str, Vec<u8>) {
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(stop));
+    let (status, value) =
+        outcome.unwrap_or_else(|_| (409, api::error_json("停止异常退出；详情见 workbench 日志")));
+    // The event and the end of its being in flight are one transition, as
+    // for the runs on their own threads.
+    finish_job_run(
+        &ctx.events,
+        &ctx.stop_state,
+        "stop",
+        run_id,
+        i32::from(status != 200),
+        value.clone(),
+    );
+    (status, "application/json", value.to_string().into_bytes())
 }
 
 fn typed_action<T: serde::de::DeserializeOwned>(
@@ -2004,7 +2098,10 @@ fn status_json(ctx: &ServeCtx) -> api::StatusResponse {
         route: None,
         exit: load_exit_evidence(&ctx.profile),
         exit_bind: None,
-        security: crate::escape::load_report(&ctx.profile),
+        // Without its text: the status is read without a token (F-183).
+        security: crate::escape::load_report(&ctx.profile)
+            .as_ref()
+            .map(api::SecurityCheckBrief::from),
         runtime: Some(runtime_status(vm_running.then_some(instance_dir.as_str()))),
         environment: api::EnvironmentResponse {
             name: environment_name(cfg.as_ref().ok()),
@@ -2354,12 +2451,29 @@ mod tests {
         assert!(events[0].ok);
     }
 
+    /// A context of its own, on a profile nothing else uses: a test that
+    /// writes a report or runs a check must not read another test's (the
+    /// shared profile's report was once overwritten between the writing and
+    /// the reading).
+    fn own_ctx(tag: &str) -> (String, ServeCtx) {
+        let root = std::env::temp_dir().join(format!(
+            "creance-serve-{tag}-{}-{}",
+            std::process::id(),
+            creance_vm::token()[..8].to_owned()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut ctx = test_ctx();
+        ctx.profile = root.to_string_lossy().into_owned();
+        (ctx.profile.clone(), ctx)
+    }
+
     fn test_ctx() -> ServeCtx {
         ServeCtx {
             events: std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
             up_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
             setup_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
             check_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
+            stop_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
             lifecycle_lock: std::sync::Arc::new(std::sync::Mutex::new(())),
             // A relative profile would resolve against the crate dir —
             // route handlers that touch the profile (gate close on
@@ -2544,6 +2658,7 @@ mod tests {
             up_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
             setup_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
             check_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
+            stop_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
             lifecycle_lock: std::sync::Arc::new(std::sync::Mutex::new(())),
             token: "test-mutation-token".into(),
         };
@@ -2597,6 +2712,7 @@ mod tests {
             up_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
             setup_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
             check_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
+            stop_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
             lifecycle_lock: std::sync::Arc::new(std::sync::Mutex::new(())),
             token: "test-mutation-token".into(),
         };
@@ -2743,6 +2859,7 @@ mod tests {
             up_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
             setup_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
             check_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
+            stop_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
             lifecycle_lock: std::sync::Arc::new(std::sync::Mutex::new(())),
             token: "test-mutation-token".into(),
         };
@@ -2840,6 +2957,7 @@ mod tests {
             up_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
             setup_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
             check_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
+            stop_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
             lifecycle_lock: std::sync::Arc::new(std::sync::Mutex::new(())),
             token: "test-mutation-token".into(),
         };
@@ -3004,121 +3122,304 @@ mod tests {
         std::fs::remove_dir_all(&profile).unwrap();
     }
 
-    /// F-178. Creating, starting and stopping the environment used to wait
-    /// for each other only; a running security check was not looked at, and
-    /// a check that ran while the environment was rebuilt could not reach
-    /// the guest and wrote that down as an escape.
-    #[test]
-    fn a_running_check_is_waited_for_by_rebuilding_starting_and_stopping() {
-        let ctx = test_ctx();
-        let asks = [Lifecycle::Setup, Lifecycle::Up, Lifecycle::Stop];
-        for ask in asks {
-            assert_eq!(lifecycle_wait(&ctx, ask), None);
-        }
-        // What each one already waited for is said the same way as before.
-        ctx.up_state.lock().unwrap().in_flight = true;
-        assert_eq!(
-            lifecycle_wait(&ctx, Lifecycle::Setup),
-            Some("环境正在启动；等待本次启动完成后再重建")
-        );
-        assert_eq!(
-            lifecycle_wait(&ctx, Lifecycle::Stop),
-            Some("环境正在创建或启动；等待完成后再停止")
-        );
-        assert_eq!(lifecycle_wait(&ctx, Lifecycle::Up), None);
-        ctx.up_state.lock().unwrap().in_flight = false;
-        ctx.setup_state.lock().unwrap().in_flight = true;
-        assert_eq!(
-            lifecycle_wait(&ctx, Lifecycle::Up),
-            Some("环境正在创建；等待创建完成后再启动")
-        );
-        assert_eq!(
-            lifecycle_wait(&ctx, Lifecycle::Stop),
-            Some("环境正在创建或启动；等待完成后再停止")
-        );
-        assert_eq!(lifecycle_wait(&ctx, Lifecycle::Setup), None);
-        ctx.setup_state.lock().unwrap().in_flight = false;
-        // The other thing they wait for.
-        ctx.check_state.lock().unwrap().in_flight = true;
-        for (ask, ends) in [
-            (Lifecycle::Setup, "再重建环境"),
-            (Lifecycle::Up, "再启动环境"),
-            (Lifecycle::Stop, "再停止环境"),
-        ] {
-            let said = lifecycle_wait(&ctx, ask)
-                .unwrap_or_else(|| panic!("{ask:?} does not wait for a check"));
-            assert!(said.starts_with("安全检查正在跑"), "{ask:?}: {said}");
-            assert!(said.ends_with(ends), "{ask:?}: {said}");
-        }
-        ctx.check_state.lock().unwrap().in_flight = false;
-        for ask in asks {
-            assert_eq!(lifecycle_wait(&ctx, ask), None);
+    fn state_of(ctx: &ServeCtx, kind: Lifecycle) -> std::sync::Arc<std::sync::Mutex<UpState>> {
+        match kind {
+            Lifecycle::Setup => ctx.setup_state.clone(),
+            Lifecycle::Up => ctx.up_state.clone(),
+            Lifecycle::Stop => ctx.stop_state.clone(),
+            Lifecycle::Check => ctx.check_state.clone(),
         }
     }
 
-    /// These arms run real commands on the profile the process is configured
-    /// with, so a test must not get past their first line (it would touch
-    /// the owner's own environment): what is pinned here is that the first
-    /// thing each does is ask and return what it is told to wait for, and
-    /// that the security check decides under the lock they decide under.
+    /// F-178, and the twelfth audit's last gap. Creating, starting and
+    /// stopping the environment used to wait for each other only: a running
+    /// security check was not looked at, and a stop left no mark, so a check
+    /// could begin under it. Every pair is pinned by its words. An empty
+    /// cell is a second request of a kind already in flight, which attaches
+    /// to that run instead of waiting.
     #[test]
-    fn each_lifecycle_request_asks_what_to_wait_for_before_it_begins() {
+    fn each_lifecycle_request_waits_for_whatever_else_is_in_flight() {
+        use Lifecycle::*;
+        let words: [[Option<&str>; 4]; 4] = [
+            [
+                None,
+                Some("环境正在启动；等待本次启动完成后再重建"),
+                Some("环境正在停止；等它完成后再重建环境"),
+                Some("安全检查正在跑；等它完成（通常几秒）再重建环境"),
+            ],
+            [
+                Some("环境正在创建；等待创建完成后再启动"),
+                None,
+                Some("环境正在停止；等它完成后再启动环境"),
+                Some("安全检查正在跑；等它完成（通常几秒）再启动环境"),
+            ],
+            [
+                Some("环境正在创建或启动；等待完成后再停止"),
+                Some("环境正在创建或启动；等待完成后再停止"),
+                None,
+                Some("安全检查正在跑；等它完成（通常几秒）再停止环境"),
+            ],
+            [
+                Some("环境正在创建或启动；等它完成后再做安全检查"),
+                Some("环境正在创建或启动；等它完成后再做安全检查"),
+                Some("环境正在停止；等它完成再做安全检查"),
+                None,
+            ],
+        ];
+        let kinds = [Setup, Up, Stop, Check];
+        let ctx = test_ctx();
+        for (asked, ask) in kinds.into_iter().enumerate() {
+            assert_eq!(lifecycle_wait(&ctx, ask), None, "nothing is in flight");
+            for (running, mark) in kinds.into_iter().enumerate() {
+                state_of(&ctx, mark).lock().unwrap().in_flight = true;
+                assert_eq!(
+                    lifecycle_wait(&ctx, ask),
+                    words[asked][running],
+                    "{ask:?} while {mark:?} is in flight"
+                );
+                state_of(&ctx, mark).lock().unwrap().in_flight = false;
+            }
+        }
+        // With two in flight at once (the seam keeps the arms from making it
+        // happen; the marks do not), the first in the order is named.
+        ctx.stop_state.lock().unwrap().in_flight = true;
+        ctx.check_state.lock().unwrap().in_flight = true;
+        assert_eq!(
+            lifecycle_wait(&ctx, Up),
+            Some("环境正在停止；等它完成后再启动环境")
+        );
+    }
+
+    /// The seam, with stand-ins for the arms: it begins only when nothing it
+    /// waits for is in flight, it holds the lifecycle lock from the asking
+    /// to the end of the beginning, it refuses with the words of the first
+    /// thing in flight and begins nothing then, and what it marked is let go
+    /// with the run's event.
+    #[test]
+    fn the_seam_begins_under_the_lock_or_refuses_without_beginning() {
+        use Lifecycle::*;
+        let ctx = test_ctx();
+        let begun = lifecycle_begin(&ctx, Stop, || {
+            assert!(
+                ctx.lifecycle_lock.try_lock().is_err(),
+                "the lock was let go before the beginning ended"
+            );
+            begin_job(&ctx.stop_state)
+        });
+        let run = compose_run_id(1);
+        assert_eq!(begun, Ok((run, false)));
+        assert!(stop_in_flight(&ctx));
+        for ask in [Setup, Up, Check] {
+            let mut began = false;
+            let answer = lifecycle_begin(&ctx, ask, || began = true);
+            assert_eq!(
+                answer,
+                Err(lifecycle_wait(&ctx, ask).expect("it waits for the stop"))
+            );
+            assert!(!began, "{ask:?} began under a stop");
+        }
+        // A second stop attaches to the one in flight.
+        assert_eq!(
+            lifecycle_begin(&ctx, Stop, || begin_job(&ctx.stop_state)),
+            Ok((run, true))
+        );
+        assert!(stop_in_flight(&ctx));
+        // What is refused comes back as a 409 carrying the words.
+        let (code, _, body) = lifecycle_refused("环境正在停止；等它完成再做安全检查");
+        assert_eq!(code, 409);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap()["error"],
+            "环境正在停止；等它完成再做安全检查"
+        );
+        // The run ends: its event and the end of its being in flight are one
+        // transition, and what waited for it may begin.
+        finish_job_run(
+            &ctx.events,
+            &ctx.stop_state,
+            "stop",
+            run,
+            0,
+            serde_json::Value::Null,
+        );
+        assert!(!stop_in_flight(&ctx));
+        let events = ctx.events.lock().unwrap();
+        let event = events
+            .iter()
+            .find(|e| e.action == "stop")
+            .expect("no stop event");
+        assert_eq!(event.run_id, Some(run));
+        assert!(event.ok);
+        drop(events);
+        assert_eq!(
+            lifecycle_begin(&ctx, Check, || "a check begins"),
+            Ok("a check begins")
+        );
+    }
+
+    /// The twelfth audit's gap through the arm itself: a stop in flight
+    /// (marked here by hand) keeps the check from beginning. `/api/stop` is
+    /// never let past its first line in a test: a `begin_job` that stopped
+    /// attaching would send the test into a real stop on the profile the
+    /// process is configured with — the owner's, if none is.
+    #[test]
+    fn under_a_stop_the_check_is_refused_and_begins_nothing() {
+        let (profile, ctx) = own_ctx("under-a-stop");
+        ctx.stop_state.lock().unwrap().in_flight = true;
+        let (code, v) = posted(&ctx, "/api/security-check", "");
+        assert_eq!(code, 409, "{v}");
+        assert_eq!(v["error"], "环境正在停止；等它完成再做安全检查");
+        assert!(!check_in_flight(&ctx));
+        // Once the stop has ended, the check begins.
+        ctx.stop_state.lock().unwrap().in_flight = false;
+        let (code, v) = posted(&ctx, "/api/security-check", "");
+        assert_eq!(code, 202, "{v}");
+        // Let the run it started end before the test's profile goes away.
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while check_in_flight(&ctx) && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!check_in_flight(&ctx));
+        std::fs::remove_dir_all(&profile).unwrap();
+    }
+
+    /// A stop that has begun ends its run with its event whether the backend
+    /// answered or the stop panicked: nothing stays marked. The stand-in's
+    /// panic prints; it is caught, and that is the point.
+    #[test]
+    fn a_stop_ends_its_run_whatever_came_of_it() {
+        let ctx = test_ctx();
+        let first = begin_job(&ctx.stop_state).0;
+        assert!(stop_in_flight(&ctx));
+        let (code, kind, body) = run_stop(&ctx, first, || {
+            (200, api::json(&api::OkResponse { ok: true }))
+        });
+        assert_eq!((code, kind), (200, "application/json"));
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap()["ok"],
+            true
+        );
+        assert!(!stop_in_flight(&ctx), "the run stayed marked");
+        let second = begin_job(&ctx.stop_state).0;
+        let answered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run_stop(&ctx, second, || panic!("the backend's stop panicked"))
+        }));
+        let (code, _, _) = answered.expect("the panic got out of the stop");
+        assert_eq!(code, 409);
+        assert!(!stop_in_flight(&ctx), "a panicked stop stayed marked");
+        let events = ctx.events.lock().unwrap();
+        let stops: Vec<_> = events
+            .iter()
+            .filter(|event| event.action == "stop")
+            .collect();
+        assert_eq!(stops.len(), 2);
+        assert_eq!(
+            stops
+                .iter()
+                .map(|event| (event.run_id, event.ok))
+                .collect::<Vec<_>>(),
+            vec![(Some(first), true), (Some(second), false)]
+        );
+    }
+
+    /// `/api/setup`, `/api/up` and `/api/stop` run real commands on the
+    /// profile the process is configured with, so no test lets them past
+    /// their first line (it would touch the owner's own environment — a
+    /// `begin_job` that stopped attaching would send a second `/api/stop`
+    /// into a real stop). What is pinned here: each lifecycle arm is one
+    /// call of the seam with its own kind and nothing before it but
+    /// comments; the seam is the one place the lock is taken, and it asks
+    /// only once it holds it; the stop's real work lies behind the three
+    /// ways the seam answers; and what is refused comes back as a 409 with
+    /// the words.
+    #[test]
+    fn each_lifecycle_arm_is_the_seam_and_then_its_work() {
         let src = include_str!("serve.rs");
         let prod = src.split("\n#[cfg(test)]\nmod tests {").next().unwrap();
-        for (arm, action, begins) in [
+        assert_eq!(
+            prod.matches("lifecycle_lock.lock()").count(),
+            1,
+            "the lifecycle lock is taken outside the seam"
+        );
+        let seam = prod
+            .find("fn lifecycle_begin<T>")
+            .expect("the seam is gone");
+        let body = &prod[seam..seam + prod[seam..].find("\n}\n").unwrap()];
+        let locked = body.find("lifecycle_lock.lock()").unwrap();
+        let asked = body.find("lifecycle_wait(ctx, action)").unwrap();
+        let began = body.find("begin()").unwrap();
+        assert!(
+            locked < asked && asked < began,
+            "the seam asks or begins too early"
+        );
+        for (arm, end, seam_call, work) in [
             (
                 "(\"POST\", \"/api/setup\") => typed_action::<api::SetupRequest>(body, |v| {",
-                "Lifecycle::Setup",
-                "begin_job(&ctx.setup_state)",
+                "(\"POST\", \"/api/up\") =>",
+                "lifecycle_begin(ctx, Lifecycle::Setup, || {",
+                "cmds::cmd_setup(",
             ),
             (
                 "(\"POST\", \"/api/up\") => {",
-                "Lifecycle::Up",
-                "begin_job(&ctx.up_state)",
+                "(\"POST\", \"/api/stop\") =>",
+                "lifecycle_begin(ctx, Lifecycle::Up, || {",
+                "std::panic::catch_unwind(std::panic::AssertUnwindSafe(cmds::cmd_up))",
             ),
             (
                 "(\"POST\", \"/api/stop\") => {",
-                "Lifecycle::Stop",
+                "(\"GET\", \"/api/setup-progress\")",
+                "lifecycle_begin(ctx, Lifecycle::Stop, || begin_job(&ctx.stop_state))",
                 "cli_json(|| cmds::cmd_stop",
             ),
+            (
+                "(\"POST\", \"/api/security-check\") => {",
+                "(\"POST\", \"/api/network-verify\")",
+                "lifecycle_begin(ctx, Lifecycle::Check, || {",
+                "cmds::run_security_check(",
+            ),
         ] {
-            let at = prod.find(arm).unwrap_or_else(|| panic!("{arm} is gone"));
-            let rest = &prod[at + arm.len()..];
-            let ask = rest
-                .find(&format!("lifecycle_wait(ctx, {action})"))
-                .unwrap_or_else(|| panic!("{arm} does not ask: {}", &rest[..rest.len().min(400)]));
-            let after = &rest[ask..];
-            let returned = after.find("return").expect("nothing returned");
-            let began = after.find(begins).expect("nothing begins");
+            assert_eq!(prod.matches(arm).count(), 1, "{arm} is not once");
+            let at = prod.find(arm).unwrap();
+            let text = &prod[at + arm.len()..];
+            let till = text
+                .find(end)
+                .unwrap_or_else(|| panic!("{arm} lost its end"));
+            let text = &text[..till];
+            // Nothing runs before it but comments; the stop names what the
+            // seam hands back.
+            let first = text
+                .lines()
+                .find(|line| {
+                    let line = line.trim();
+                    !line.is_empty() && !line.starts_with("//")
+                })
+                .unwrap_or_else(|| panic!("{arm} has nothing but comments"));
+            let call = text.find(first).unwrap();
+            let first = first.trim();
+            let after = first.strip_prefix("let begun = ").unwrap_or(first);
             assert!(
-                returned < began,
-                "{arm}: something begins before what was said is returned"
+                after.starts_with(seam_call),
+                "{arm} is not the seam:\n{first}"
             );
-            // Creating and starting decide under the lifecycle lock, before
-            // they ask; stopping begins nothing that outlives its request.
-            if action != "Lifecycle::Stop" {
-                let locked = rest
-                    .find("lifecycle_lock.lock()")
-                    .expect("no lifecycle lock");
-                assert!(locked < ask, "{arm} asks before it holds the lock");
+            let work_at = text
+                .find(work)
+                .unwrap_or_else(|| panic!("{arm} lost its work"));
+            assert!(call < work_at, "{arm}: the work is not behind the seam");
+            if arm.starts_with("(\"POST\", \"/api/stop\")") {
+                let answers = text
+                    .find("Ok((run_id, false)) => run_id,")
+                    .expect("the stop lost its answers to the seam");
+                assert!(
+                    answers < work_at,
+                    "the stop runs before the seam has answered"
+                );
             }
         }
-        // The check decides under that same lock, and looks before it begins.
-        let arm = "(\"POST\", \"/api/security-check\") => {";
-        let rest = &prod[prod.find(arm).unwrap() + arm.len()..];
-        let locked = rest
-            .find("lifecycle_lock.lock()")
-            .expect("no lifecycle lock");
-        let looked = rest
-            .find("up_in_flight(ctx) || setup_in_flight(ctx)")
-            .expect("the check does not look");
-        let began = rest
-            .find("begin_job(&ctx.check_state)")
-            .expect("nothing begins");
-        assert!(
-            locked < looked && looked < began,
-            "the check begins too early"
+        assert!(prod.contains(".unwrap_or_else(|said| (409, api::error_json(said)))"));
+        assert_eq!(
+            prod.matches(".unwrap_or_else(lifecycle_refused)").count(),
+            2
         );
+        assert!(prod.contains("Err(said) => return lifecycle_refused(said),"));
     }
 
     #[test]
@@ -3229,6 +3530,7 @@ mod tests {
             up_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
             setup_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
             check_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
+            stop_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
             lifecycle_lock: std::sync::Arc::new(std::sync::Mutex::new(())),
             token: "test-mutation-token".into(),
         };
@@ -3253,6 +3555,7 @@ mod tests {
             up_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
             setup_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
             check_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
+            stop_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
             lifecycle_lock: std::sync::Arc::new(std::sync::Mutex::new(())),
             token: "test-mutation-token".into(),
         };
@@ -3289,6 +3592,7 @@ mod tests {
             up_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
             setup_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
             check_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
+            stop_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
             lifecycle_lock: std::sync::Arc::new(std::sync::Mutex::new(())),
             token: "test-mutation-token".into(),
         };
@@ -3355,8 +3659,12 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    /// F-183. The report's text reached anyone who asked for the status,
+    /// next to the door the token had just been put on. The status now
+    /// carries the report without its text: whether it passed, the counts,
+    /// when it ran, and each probe's name and outcome.
     #[test]
-    fn security_report_roundtrips_into_status() {
+    fn the_status_carries_the_report_without_its_text() {
         let root = std::env::temp_dir().join(format!(
             "creance-security-report-test-{}-{}",
             std::process::id(),
@@ -3365,26 +3673,36 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let profile = root.to_string_lossy().into_owned();
         assert!(crate::escape::load_report(&profile).is_none());
-        let report = api::SecurityCheckReport {
-            passed: true,
-            total: 2,
-            contained: 1,
-            escaped: 0,
-            not_enforced: 1,
-            ran_at: 42,
-            items: vec![api::SecurityCheckItem {
-                id: "config-valid".into(),
-                layer: "profile".into(),
-                outcome: api::SecurityOutcome::Contained,
-                detail: String::new(),
-            }],
+        let path = "/Users/example/Library/Application Support/creance/example-profile";
+        let item = |id: &str, outcome, detail: String| api::SecurityCheckItem {
+            id: id.into(),
+            layer: "host-env".into(),
+            outcome,
+            detail,
         };
-        let bytes = serde_json::to_vec(&report).unwrap();
-        creance_vm::write_private_atomic(&crate::escape::report_path(&profile), &bytes).unwrap();
-        let loaded = crate::escape::load_report(&profile).unwrap();
-        assert!(loaded.passed);
-        assert_eq!(loaded.ran_at, 42);
-        assert_eq!(loaded.items[0].id, "config-valid");
+        use api::SecurityOutcome as Outcome;
+        let report = api::SecurityCheckReport {
+            passed: false,
+            total: 3,
+            contained: 1,
+            escaped: 2,
+            not_enforced: 0,
+            ran_at: 42,
+            items: vec![
+                item("config-valid", Outcome::Contained, String::new()),
+                item(
+                    "env-no-host-credentials",
+                    Outcome::Escaped,
+                    format!("leaked into child env: [EXAMPLE_API_KEY] under {path}"),
+                ),
+                item(
+                    "guest-probes",
+                    Outcome::Escaped,
+                    "stray.txt: 0123456789abcdef".to_owned(),
+                ),
+            ],
+        };
+        crate::escape::persist_report(&profile, &report).unwrap();
         let ctx = ServeCtx {
             profile: profile.clone(),
             config_path: "/nonexistent".into(),
@@ -3392,12 +3710,46 @@ mod tests {
             up_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
             setup_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
             check_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
+            stop_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
             lifecycle_lock: std::sync::Arc::new(std::sync::Mutex::new(())),
             token: "test-mutation-token".into(),
         };
         let status = serde_json::to_value(status_json(&ctx)).unwrap();
-        assert_eq!(status["security"]["ran_at"], 42);
-        assert_eq!(status["security"]["items"][0]["outcome"], "contained");
+        let brief = &status["security"];
+        assert_eq!(brief["passed"], false);
+        assert_eq!(brief["escaped"], 2);
+        assert_eq!(brief["ran_at"], 42);
+        assert_eq!(brief["items"][1]["id"], "env-no-host-credentials");
+        assert_eq!(brief["items"][1]["layer"], "host-env");
+        assert_eq!(brief["items"][1]["outcome"], "escaped");
+        assert_eq!(
+            brief["items"][0].as_object().unwrap().len(),
+            3,
+            "an item is more than its name, its layer and its outcome"
+        );
+        let text = serde_json::to_string(brief).unwrap();
+        for word in [
+            "EXAMPLE_API_KEY",
+            "Application Support",
+            "0123456789abcdef",
+            "stray.txt",
+            "\"detail\"",
+        ] {
+            assert!(!text.contains(word), "the status carries the report's text");
+        }
+        // What the shield reads is there — whether it passed, and when — and
+        // it is the report minus its text.
+        let typed: api::SecurityCheckBrief =
+            serde_json::from_value(status["security"].clone()).unwrap();
+        assert_eq!(typed, api::SecurityCheckBrief::from(&report));
+        assert!(!typed.passed);
+        assert_eq!(typed.ran_at, 42);
+        // The report itself is whole where it is asked for with a token.
+        let loaded = crate::escape::load_report(&profile).unwrap();
+        assert_eq!(
+            loaded.items[1].detail,
+            format!("leaked into child env: [EXAMPLE_API_KEY] under {path}")
+        );
         let expected_backend = if cfg!(target_os = "macos") {
             "lima-vz"
         } else {
@@ -3412,6 +3764,67 @@ mod tests {
         .unwrap();
         assert!(crate::escape::load_report(&profile).is_none());
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// F-183 on the wire. The status is read without a token, so it must
+    /// not carry the report's text; the report is asked for with the token,
+    /// and is then whole.
+    #[test]
+    fn the_status_on_the_wire_has_no_report_text_and_the_report_needs_the_token() {
+        let (profile, ctx) = own_ctx("status-on-the-wire");
+        let report = api::SecurityCheckReport {
+            passed: false,
+            total: 1,
+            contained: 0,
+            escaped: 1,
+            not_enforced: 0,
+            ran_at: 42,
+            items: vec![api::SecurityCheckItem {
+                id: "env-no-host-credentials".into(),
+                layer: "host-env".into(),
+                outcome: api::SecurityOutcome::Escaped,
+                detail: "leaked into child env: [EXAMPLE_API_KEY]".into(),
+            }],
+        };
+        crate::escape::persist_report(&ctx.profile, &report).unwrap();
+        let asked = |request: &str| {
+            let port = serve_once(ctx.clone());
+            let mut c = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+            c.write_all(request.as_bytes()).unwrap();
+            let _ = c.shutdown(std::net::Shutdown::Write);
+            let mut buf = String::new();
+            let _ = c.read_to_string(&mut buf);
+            buf
+        };
+        let status = asked("GET /api/status HTTP/1.1\r\nHost: 127.0.0.1:9999\r\n\r\n");
+        assert!(status.starts_with("HTTP/1.1 200"), "{status}");
+        assert!(status.contains("\"ran_at\":42"));
+        assert!(status.contains("env-no-host-credentials"));
+        assert!(
+            !status.contains("EXAMPLE_API_KEY"),
+            "the status carries the report's text"
+        );
+        // The rest of the status has `detail` fields of its own; under
+        // `security` there is none.
+        let body = status.split_once("\r\n\r\n").expect("no body").1;
+        let status: serde_json::Value = serde_json::from_str(body).unwrap();
+        let security = serde_json::to_string(&status["security"]).unwrap();
+        assert!(
+            !security.contains("\"detail\""),
+            "the status carries a detail: {security}"
+        );
+        assert_eq!(status["security"]["items"][0]["outcome"], "escaped");
+        let refused = asked("GET /api/security-check HTTP/1.1\r\nHost: 127.0.0.1:9999\r\n\r\n");
+        assert!(refused.starts_with("HTTP/1.1 403"), "{refused}");
+        let whole = asked(
+            "GET /api/security-check HTTP/1.1\r\nHost: 127.0.0.1:9999\r\nx-creance-token: test-mutation-token\r\n\r\n",
+        );
+        assert!(whole.starts_with("HTTP/1.1 200"), "{whole}");
+        assert!(
+            whole.contains("EXAMPLE_API_KEY"),
+            "the report lost its text"
+        );
+        std::fs::remove_dir_all(&profile).unwrap();
     }
 
     #[test]
@@ -3437,6 +3850,7 @@ mod tests {
             up_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
             setup_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
             check_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
+            stop_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
             lifecycle_lock: std::sync::Arc::new(std::sync::Mutex::new(())),
             token: "test-mutation-token".into(),
         };

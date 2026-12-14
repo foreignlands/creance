@@ -6,12 +6,25 @@
 //! - ssh 走 apply_ssh_options 全部纪律（pinned host key/batch/strip env）；
 //! - WS 关闭=ssh 子进程必被杀（kill 在 scope end，恐慌路径也覆盖）；
 //! - 实例未运行=升级前就拒绝，不开半通道。
+//!
+//! 控制面只走 Text 帧（输入永远是 Binary 帧，粘贴的文字冒充不了控制帧）：
+//! - `{"creance":"output-ack","bytes":N}`：浏览器确认已经消费了 N 字节的输出；
+//! - `{"creance":"resize","cols":C,"rows":R}`：终端窗口的新尺寸。ssh 只在本地有
+//!   终端的时候才把尺寸转告客体，所以它跑在宿主侧的一个伪终端上
+//!   （`creance_vm::pty`）。
 
 use crate::ws::{self, Frame};
+use creance_vm::pty::Pty;
 use std::io::{Read, Write};
 use std::process::{Child, Command, Stdio};
 
 const OUTPUT_HIGH_WATERMARK: usize = 256 * 1024;
+
+/// 终端窗口的尺寸：握手里给的，和 resize 帧里给的，用的是同一组上下限。
+pub const DEFAULT_COLS: u16 = 80;
+pub const MAX_COLS: u16 = 500;
+pub const DEFAULT_ROWS: u16 = 24;
+pub const MAX_ROWS: u16 = 200;
 
 /// Application-level output backpressure. WebSocket itself gives the server
 /// no inbound pause signal, so the browser acknowledges bytes only after
@@ -76,6 +89,17 @@ fn parse_output_ack(frame: &[u8]) -> Option<usize> {
     }
     let bytes = value.get("bytes")?.as_u64()?;
     usize::try_from(bytes).ok()
+}
+
+/// `{"creance":"resize","cols":C,"rows":R}`，尺寸在握手的上下限之内。
+fn parse_resize(frame: &[u8]) -> Option<(u16, u16)> {
+    let value: serde_json::Value = serde_json::from_slice(frame).ok()?;
+    if value.get("creance")?.as_str()? != "resize" {
+        return None;
+    }
+    let cols = u16::try_from(value.get("cols")?.as_u64()?).ok()?;
+    let rows = u16::try_from(value.get("rows")?.as_u64()?).ok()?;
+    ((1..=MAX_COLS).contains(&cols) && (1..=MAX_ROWS).contains(&rows)).then_some((cols, rows))
 }
 
 pub struct TermParams {
@@ -144,22 +168,46 @@ pub fn run(
             "export TERM=xterm-256color; stty rows {} cols {} 2>/dev/null; {}",
             params.rows, params.cols, params.launch
         ));
-    cmd.stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    let mut child: Child = cmd.spawn().map_err(|e| format!("ssh 通道失败：{e}"))?;
-    let mut child_stdout = child.stdout.take().expect("piped");
-    let mut child_stdin = child.stdin.take().expect("piped");
+    cmd.stderr(Stdio::null());
+    // ssh 把本地终端的设置原样带给客体的伪终端，也只在本地有终端时转告窗口
+    // 尺寸：它的标准输入和输出是宿主侧伪终端的从端。
+    let pty =
+        Pty::open(params.cols, params.rows).map_err(|e| format!("终端的伪终端开不出来：{e}"))?;
+    let child = pty.spawn(cmd).map_err(|e| format!("ssh 通道失败：{e}"))?;
+    session(stream, pty, child)
+}
+
+/// 升级之后的一切：ssh（测试里是替身）在伪终端上，浏览器在流上。阻塞到
+/// 任一侧关闭。
+fn session(mut stream: std::net::TcpStream, mut pty: Pty, mut child: Child) -> Result<(), String> {
+    // 浏览器侧断开=ssh 必死，不留孤儿会话占 guest：开不出两边的句柄时也一样。
+    let end = |child: &mut Child| {
+        let _ = child.kill();
+        let _ = child.wait();
+    };
+    let mut up = match stream.try_clone() {
+        Ok(up) => up,
+        Err(e) => {
+            end(&mut child);
+            return Err(e.to_string());
+        }
+    };
+    let mut reader = match pty.try_clone() {
+        Ok(reader) => reader,
+        Err(e) => {
+            end(&mut child);
+            return Err(format!("终端的伪终端读不了：{e}"));
+        }
+    };
 
     // ssh→browser 泵线程。写出去的字节先占用 credit；浏览器只在 xterm
     // 消费后回 ACK。这样 flood 输出不会把浏览器主线程当成无限缓冲。
     let flow = std::sync::Arc::new(FlowControl::new());
     let pump_flow = flow.clone();
-    let mut up = stream.try_clone().map_err(|e| e.to_string())?;
     let pump = std::thread::spawn(move || {
         let mut buf = [0u8; 8192];
         loop {
-            match child_stdout.read(&mut buf) {
+            match reader.read(&mut buf) {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
                     if !pump_flow.reserve(n) {
@@ -179,16 +227,12 @@ pub fn run(
     while let Some(frame) = ws::read_frame(&mut stream) {
         match frame {
             Frame::Binary(data) => {
-                if stdin_open && child_stdin.write_all(&data).is_err() {
+                if stdin_open && pty.write_all(&data).is_err() {
                     stdin_open = false;
                 }
             }
             Frame::Text(data) => {
-                // Text is control-plane only. Input is binary so pasted text
-                // can never be confused with a flow-control acknowledgement.
-                if let Some(bytes) = parse_output_ack(&data) {
-                    flow.acknowledge(bytes);
-                }
+                control(&mut pty, child.id(), &flow, &data);
             }
             Frame::Ping(p) => {
                 let _ = ws::write_frame(&mut stream, 0xA, &p);
@@ -199,15 +243,113 @@ pub fn run(
     }
     flow.close();
     // 终了纪律：browser 侧断开=ssh 必死，不留孤儿会话占 guest
-    let _ = child.kill();
-    let _ = child.wait();
+    end(&mut child);
     let _ = pump.join();
     Ok(())
+}
+
+/// Text 帧只走控制面：字节的确认，或者窗口的新尺寸。输入是 Binary 帧，
+/// 粘贴的文字永远冒充不了流量控制的确认。
+fn control(pty: &mut Pty, ssh: u32, flow: &FlowControl, frame: &[u8]) {
+    if let Some(bytes) = parse_output_ack(frame) {
+        flow.acknowledge(bytes);
+    } else if let Some((cols, rows)) = parse_resize(frame) {
+        // 先改尺寸、后发信号：ssh 收到信号时读到的就是新尺寸。尺寸改不成
+        // 就不发信号。ssh 还没连上时信号被丢掉（SIGWINCH 默认就是忽略），
+        // 不要紧：它建会话时读到的是伪终端上最新的尺寸。
+        let _ = pty.resize(cols, rows).and_then(|()| pty.window_change(ssh));
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::TcpStream;
+    use std::time::{Duration, Instant};
+
+    /// A process standing in for ssh: it says when it is up, and says so
+    /// again when it is told the window changed.
+    const STAND_IN: &str =
+        r#"trap "echo WINDOW-CHANGED" WINCH; echo ready; while :; do sleep 0.2; done"#;
+
+    /// Kills the stand-in when the test lets go of it, however the test ends.
+    struct KillOnDrop(Option<Child>);
+
+    impl Drop for KillOnDrop {
+        fn drop(&mut self) {
+            if let Some(mut child) = self.0.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+
+    fn stand_in() -> (Pty, KillOnDrop) {
+        let pty = Pty::open(80, 24).expect("the pseudo-terminal was not opened");
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", STAND_IN]).stderr(Stdio::null());
+        let child = pty.spawn(cmd).expect("the stand-in was not started");
+        (pty, KillOnDrop(Some(child)))
+    }
+
+    /// Reads the pseudo-terminal until `want` shows up and gives back
+    /// everything read. Ten seconds without it fails the test.
+    fn read_until(pty: &Pty, want: &[u8]) -> Vec<u8> {
+        let mut reader = pty.try_clone().expect("a second handle on the master");
+        let want = want.to_vec();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut got = Vec::new();
+            let mut buf = [0u8; 512];
+            while !got.windows(want.len()).any(|w| w == want) {
+                match reader.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => got.extend_from_slice(&buf[..n]),
+                }
+            }
+            let _ = tx.send(got);
+        });
+        rx.recv_timeout(Duration::from_secs(10))
+            .expect("nothing came from the stand-in within ten seconds")
+    }
+
+    /// One frame as a browser sends it: masked.
+    fn client_frame(opcode: u8, payload: &[u8]) -> Vec<u8> {
+        assert!(payload.len() < 126, "the helper writes short frames only");
+        let mut frame = vec![0x80 | opcode, 0x80 | payload.len() as u8];
+        let mask = [1, 2, 3, 4];
+        frame.extend_from_slice(&mask);
+        frame.extend(payload.iter().enumerate().map(|(i, b)| b ^ mask[i % 4]));
+        frame
+    }
+
+    /// One frame from the server: its opcode and what it carries.
+    fn server_frame(stream: &mut TcpStream) -> Option<(u8, Vec<u8>)> {
+        let mut head = [0u8; 2];
+        stream.read_exact(&mut head).ok()?;
+        let mut len = u64::from(head[1] & 0x7f);
+        if len == 126 {
+            let mut b = [0u8; 2];
+            stream.read_exact(&mut b).ok()?;
+            len = u64::from(u16::from_be_bytes(b));
+        }
+        let mut payload = vec![0u8; usize::try_from(len).ok()?];
+        stream.read_exact(&mut payload).ok()?;
+        Some((head[0] & 0x0f, payload))
+    }
+
+    /// What the stand-in wrote, read from the server's frames until `want`
+    /// shows up. The socket's read timeout is what makes a missing word fail.
+    fn served_until(stream: &mut TcpStream, want: &[u8]) -> Vec<u8> {
+        let mut text = Vec::new();
+        while !text.windows(want.len()).any(|w| w == want) {
+            match server_frame(stream) {
+                Some((0x2, payload)) => text.extend(payload),
+                other => panic!("the server sent {other:?} before {want:?}: {text:?}"),
+            }
+        }
+        text
+    }
 
     #[test]
     fn output_ack_parser_accepts_only_the_control_shape() {
@@ -220,6 +362,76 @@ mod tests {
             None
         );
         assert_eq!(parse_output_ack(b"plain terminal input"), None);
+        // A resize is not an acknowledgement.
+        assert_eq!(
+            parse_output_ack(br#"{"creance":"resize","cols":80,"rows":24}"#),
+            None
+        );
+    }
+
+    #[test]
+    fn a_resize_is_read_only_within_the_handshake_bounds() {
+        assert_eq!(
+            parse_resize(br#"{"creance":"resize","cols":132,"rows":43}"#),
+            Some((132, 43))
+        );
+        assert_eq!(
+            parse_resize(br#"{"creance":"resize","cols":500,"rows":200}"#),
+            Some((500, 200))
+        );
+        for frame in [
+            &br#"{"creance":"resize","cols":0,"rows":43}"#[..],
+            &br#"{"creance":"resize","cols":501,"rows":43}"#[..],
+            &br#"{"creance":"resize","cols":132,"rows":0}"#[..],
+            &br#"{"creance":"resize","cols":132,"rows":201}"#[..],
+            &br#"{"creance":"resize","cols":"132","rows":43}"#[..],
+            &br#"{"creance":"resize","cols":132}"#[..],
+            &br#"{"creance":"resize","cols":-1,"rows":43}"#[..],
+            &br#"{"creance":"resize","cols":65536,"rows":43}"#[..],
+            &br#"{"creance":"output-ack","bytes":132}"#[..],
+            &br#"{"creance":"other","cols":132,"rows":43}"#[..],
+            &br#"{"cols":132,"rows":43}"#[..],
+            b"plain terminal input".as_slice(),
+            b"",
+        ] {
+            assert_eq!(parse_resize(frame), None, "{frame:?}");
+        }
+    }
+
+    #[test]
+    fn a_resize_frame_sets_the_window_and_tells_ssh() {
+        let (mut pty, child) = stand_in();
+        let flow = FlowControl::new();
+        read_until(&pty, b"ready");
+        control(
+            &mut pty,
+            child.0.as_ref().unwrap().id(),
+            &flow,
+            br#"{"creance":"resize","cols":132,"rows":43}"#,
+        );
+        assert_eq!(pty.size().unwrap(), (132, 43));
+        assert!(
+            read_until(&pty, b"WINDOW-CHANGED")
+                .windows(14)
+                .any(|w| w == b"WINDOW-CHANGED")
+        );
+    }
+
+    #[test]
+    fn a_resize_that_is_not_read_changes_nothing() {
+        let (mut pty, child) = stand_in();
+        let flow = FlowControl::new();
+        read_until(&pty, b"ready");
+        for frame in [
+            &br#"{"creance":"resize","cols":0,"rows":43}"#[..],
+            &br#"{"creance":"resize","cols":501,"rows":43}"#[..],
+            &br#"{"creance":"output-ack","bytes":4}"#[..],
+            b"plain terminal input".as_slice(),
+            b"",
+        ] {
+            control(&mut pty, child.0.as_ref().unwrap().id(), &flow, frame);
+        }
+        assert_eq!(pty.size().unwrap(), (80, 24));
     }
 
     #[test]
@@ -270,5 +482,53 @@ mod tests {
             ])
             .is_none()
         );
+    }
+
+    /// The whole channel below the handshake, over a real socket: a resize
+    /// frame from the browser reaches the process on the pseudo-terminal,
+    /// its output reaches the browser, and a close frame ends everything.
+    #[test]
+    fn a_resize_frame_over_the_socket_reaches_the_process_and_the_session_ends() {
+        let (pty, mut child) = stand_in();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut browser = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        browser
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let server = listener.accept().unwrap().0;
+        let child = child.0.take().unwrap();
+        let session = std::thread::spawn(move || session(server, pty, child));
+        // Wait for the stand-in's word before resizing: a signal that comes
+        // before it listens for it is dropped.
+        assert!(served_until(&mut browser, b"ready").ends_with(b"ready\r\n"));
+        browser
+            .write_all(&client_frame(
+                0x1,
+                br#"{"creance":"resize","cols":132,"rows":43}"#,
+            ))
+            .unwrap();
+        assert!(
+            served_until(&mut browser, b"WINDOW-CHANGED")
+                .windows(14)
+                .any(|w| w == b"WINDOW-CHANGED")
+        );
+        // What the browser types reaches the terminal: a line typed in is
+        // echoed by the terminal itself (nobody on the other side reads it).
+        browser
+            .write_all(&client_frame(0x2, b"typed-in\n"))
+            .unwrap();
+        assert!(
+            served_until(&mut browser, b"typed-in\r\n").ends_with(b"typed-in\r\n"),
+            "what was typed did not come back"
+        );
+        // A close frame ends the session, and the session ends the process.
+        browser.write_all(&client_frame(0x8, b"")).unwrap();
+        drop(browser);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !session.is_finished() {
+            assert!(Instant::now() < deadline, "the session did not end");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        session.join().unwrap().unwrap();
     }
 }

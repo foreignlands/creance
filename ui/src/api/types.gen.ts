@@ -38,6 +38,10 @@ export type SecurityCheckItem = { id: string, layer: string, outcome: SecurityOu
 
 export type SecurityCheckReport = { passed: boolean, total: number, contained: number, escaped: number, not_enforced: number, ran_at: number, items: Array<SecurityCheckItem>, };
 
+export type SecurityCheckBriefItem = { id: string, layer: string, outcome: SecurityOutcome, };
+
+export type SecurityCheckBrief = { passed: boolean, total: number, contained: number, escaped: number, not_enforced: number, ran_at: number, items: Array<SecurityCheckBriefItem>, };
+
 export type RuntimeStatusResponse = { backend: string,
 /**
  * Static ownership shape of the backend's default boot. The active
@@ -105,9 +109,11 @@ onboarding_complete: boolean, up_in_flight: boolean, setup_in_flight: boolean, c
  */
 config_drift?: boolean, readiness: ReadinessResponse, gate: GateStatusResponse, timezone?: string, locale?: string, route?: Array<string>, exit?: ExitEvidenceResponse, exit_bind?: ExitPolicyStatus,
 /**
- * Latest completed escape-test report. Absent means never run, not clean.
+ * Latest completed security check, without its text (F-183): the report
+ * is `GET /api/security-check`, which asks for the token. Absent means
+ * never run, not clean.
  */
-security?: SecurityCheckReport,
+security?: SecurityCheckBrief,
 /**
  * Current VM backend descriptor plus any trusted active boot contract.
  * This is additive runtime metadata for the VmRuntime migration, not a
