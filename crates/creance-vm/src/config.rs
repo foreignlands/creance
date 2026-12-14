@@ -35,6 +35,11 @@ pub struct Config {
     pub locale: String,
     #[serde(default)]
     pub browser_language: String,
+    /// What the owner calls this environment. The guest never sees it, and
+    /// it is kept out of both fingerprints: renaming must not lock a
+    /// running environment nor read as a changed provisioning promise.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
     #[serde(default)]
     pub exit_policy: ExitPolicy,
     /// Requested upstream network shape for NEW boots. `none` is the sealed
@@ -143,6 +148,12 @@ impl Config {
         if !is_language_tag(&self.browser_language) {
             return Err("invalid browser language tag".to_owned());
         }
+        if self.name.chars().any(char::is_control) || self.name.trim().len() != self.name.len() {
+            return Err("环境名称不能有控制字符，首尾不能是空白".to_owned());
+        }
+        if self.name.chars().count() > 64 {
+            return Err("环境名称最多 64 个字符".to_owned());
+        }
         validate_approval(&self.approval_bot_token, &self.approval_chat_id)?;
         if self.runtime_network == crate::runtime::RuntimeNetworkMode::None
             && self.control_transport != crate::control::ControlTransport::Vsock
@@ -179,7 +190,8 @@ impl Config {
         // 操作，revision 每次 select 都变。节点变更的安全性由 daemon
         // 的 proxy-revision 同步机制保证（adopted 即关闸重检，F-036），
         // guest 本身不感知 revision——锁运行环境纯属误伤正常流。
-        normalized.proxy_revision.clear();
+        // 名称是业主给环境起的名字：客体感知不到，改名不该锁住运行中的环境。
+        normalized.name.clear();
         let b = serde_json::to_vec(&normalized).expect("config serializes");
         hex::encode(Sha256::digest(&b))
     }
@@ -311,6 +323,31 @@ mod tests {
     #[test]
     fn default_config_validates() {
         assert!(good().validate().is_ok());
+    }
+
+    #[test]
+    fn a_name_is_the_owners_business_and_not_the_environments_identity() {
+        let plain = default_config();
+        let mut named = plain.clone();
+        named.name = "工作".to_owned();
+        assert_eq!(named.validate(), Ok(()));
+        // Renaming changes neither fingerprint: a running environment must
+        // not lock, and the setup stamp must not read as drift.
+        assert_eq!(named.fingerprint(), plain.fingerprint());
+        assert_eq!(named.guest_fingerprint(), plain.guest_fingerprint());
+        // An unnamed environment serializes exactly as before the field was.
+        assert!(serde_json::to_value(&plain).unwrap().get("name").is_none());
+        assert_eq!(serde_json::to_value(&named).unwrap()["name"], "工作");
+        for bad in [" 工作", "工作 ", "工\t作", "名字\n"] {
+            let mut config = plain.clone();
+            config.name = bad.to_owned();
+            assert!(config.validate().is_err(), "{bad:?}");
+        }
+        let mut longest = plain.clone();
+        longest.name = "名".repeat(64);
+        assert_eq!(longest.validate(), Ok(()));
+        longest.name = "名".repeat(65);
+        assert!(longest.validate().is_err());
     }
 
     #[test]

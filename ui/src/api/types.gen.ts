@@ -73,6 +73,26 @@ label: string, reason: string, action?: ReadinessAction,
  */
 reminders: Array<string>, rows: Array<ReadinessRow>, };
 
+export type SpecsResponse = { cpus: number, memory_bytes: number, disk_bytes: number,
+/**
+ * Empty when the backend does not say.
+ */
+arch: string, };
+
+export type EnvironmentResponse = {
+/**
+ * What the owner named it. `null`: it has no name.
+ */
+name: string | null,
+/**
+ * The hostname it was provisioned with.
+ */
+hostname: string | null,
+/**
+ * `null` while the backend cannot be asked, or does not say.
+ */
+specs: SpecsResponse | null, };
+
 export type StatusResponse = { instance: string, configured: boolean, setup_completed: boolean, environment_ready: boolean,
 /**
  * True only when a loadable config and the completed-up marker agree;
@@ -93,7 +113,18 @@ security?: SecurityCheckReport,
  * This is additive runtime metadata for the VmRuntime migration, not a
  * trust decision by itself.
  */
-runtime?: RuntimeStatusResponse, };
+runtime?: RuntimeStatusResponse,
+/**
+ * The environment itself: its name, its hostname, what it runs with.
+ */
+environment: EnvironmentResponse,
+/**
+ * Whether a sample taken since the gate daemon started left through
+ * an exit other than the one authorized. Scoped to the daemon's
+ * life: `false` says none did, not that the exit was checked now.
+ * Absent when no daemon is serving.
+ */
+exit_drift?: boolean, };
 
 export type CheckStageState = "passed" | "failed" | "skipped";
 
@@ -106,7 +137,13 @@ export type CheckResponse = { ok: boolean, stages: Array<CheckStage>,
  */
 error?: string, };
 
-export type NodeInfo = { id: string, name: string, type: string, source: string, };
+export type NodeInfo = { id: string, name: string, type: string, source: string,
+/**
+ * The ISO 3166-1 alpha-2 code the node's name says, when it says one
+ * thing. What the name claims — not where the node was checked to
+ * be. `null` when the name does not say, or says two things.
+ */
+region: string | null, };
 
 export type ImportRequest = { name: string, url: string, host_download: boolean, };
 
