@@ -235,7 +235,11 @@ pub(crate) fn reap_later(entry: Entry) {
 /// ours — start time included — then removes the file either way. A stale
 /// or forged file never signals a victim (FINDING-021).
 pub fn stop(path: &str) {
-    signal(path, libc::SIGTERM);
+    // Reaped like every other process this code signals (F-169, F-175): a
+    // child of ours that is not waited for stays as a zombie.
+    if let Some(entry) = signal(path, libc::SIGTERM) {
+        reap_later(entry);
+    }
     let _ = std::fs::remove_file(path);
 }
 
@@ -315,14 +319,45 @@ mod tests {
         std::fs::write(&file, serde_json::to_vec(&forged).unwrap()).unwrap();
         assert!(!alive(&file), "stale start token must not count as alive");
         stop(&file);
-        // The victim must survive and be reaped by us, not by stop().
-        let status = victim
-            .try_wait()
-            .expect("victim queryable")
-            .map(|s| s.to_string());
-        assert!(status.is_none(), "victim was killed by a forged file");
+        // The victim must survive and be reaped by us, not by stop(). A kill
+        // is asynchronous, so "still running this instant" proves nothing:
+        // the victim has to keep running for a while. A mutant that dropped
+        // the start-token check survived this test by being asked before the
+        // victim had died (F-174).
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+        while std::time::Instant::now() < deadline {
+            let status = victim.try_wait().expect("victim queryable");
+            assert!(status.is_none(), "victim was killed by a forged file");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         let _ = victim.kill();
         let _ = victim.wait();
+    }
+
+    /// F-175: whatever this module signals it also reaps. `stop` used to
+    /// leave a child of ours as a zombie, answering `kill(pid, 0)` for as
+    /// long as its parent lived.
+    #[test]
+    fn stop_reaps_the_child_it_signals() {
+        let file = tmp_file("stop-reaps");
+        let child = spawn_sleep();
+        let pid = child.id() as i32;
+        // The handle is let go of without a wait: the reaping is stop's to do.
+        std::mem::forget(child);
+        write(&file, pid).unwrap();
+        stop(&file);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while process_alive(pid) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(
+            !process_alive(pid),
+            "the child stop signalled was left as a zombie"
+        );
+        assert!(
+            !std::path::Path::new(&file).exists(),
+            "and its file is gone"
+        );
     }
 
     #[test]
