@@ -31,9 +31,20 @@ use std::time::{Duration, Instant};
 /// The safety contract every status carries.
 pub const POLICY: &str = "session-safety/3";
 
-/// How long an opened gate may stay open without a renewal. Sampling runs
-/// every 15s (see the watchdog), so the lease tolerates two missed samples.
+/// How long an opened gate may stay open without a renewal. Renewal is
+/// earned by two passing exit samples in a row (see the watchdog's
+/// `EvidenceState`): samples go out every 15s with a 10s budget each. So
+/// this tolerates a sampler that is late or silent for four cadences — but
+/// not two failed samples in a row. After two failures the second pass lands
+/// at about the moment the lease runs out, and one failure alone leaves as
+/// little as five seconds (F-161; it used to be put down here as "tolerates
+/// two missed samples"). Two failures in a row close the gate; the fail-
+/// closed direction was never in doubt. Raising this to 90s would make two
+/// failures survivable — the owner's call, not made as of 2026-12-15.
 const OPEN_LEASE: Duration = Duration::from_secs(60);
+/// Why the gate closes itself when the guest's way out stayed broken through
+/// every repair one authorization gets (F-159).
+const WIRE_GIVE_UP: &str = "客体的网络通路不通，自动修复没有成功；请重新联网，仍未恢复时重启环境";
 /// One authorization may never live longer than this, however many samples
 /// pass: the owner must re-run the full gate-open flow. Held per gate as
 /// `GateInner::open_max` so a test can shorten the one clock CI cannot wait out.

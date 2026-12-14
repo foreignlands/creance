@@ -72,8 +72,30 @@ pub fn stop(profile: &str) -> Result<(), String> {
     stop_named(profile, "tunnel")
 }
 
-/// Stops one named forward (e.g. the guest gate bridge) without touching
-/// the proxy wire's pid file.
+/// Stops the wire's tunnel outright, for the wire's own repair (F-159):
+/// the process the pid file proves is ours is SIGKILLed and the file
+/// goes, so the tunnel is gone before the watchdog's next tick raises
+/// it again — a new `ssh -R` cannot bind the guest's port while the old
+/// tunnel is still there to hold it, and a tunnel that is wedged enough
+/// to need this repair may not be in a state to honour a SIGTERM.
+/// Nothing is waited on here: on the real machine (2026-12-15) a tunnel
+/// killed this way was released by the guest at once and raised again
+/// within three seconds. As with [`stop`], a stale or forged file never
+/// signals a victim (FINDING-021).
+pub fn stop_now(profile: &str) {
+    let pid_file = pidfile::proxy_pid_file(profile, "tunnel.pid");
+    if let Some(entry) = pidfile::load(&pid_file)
+        && pidfile::entry_alive(&entry)
+    {
+        unsafe {
+            libc::kill(entry.pid, libc::SIGKILL);
+        }
+    }
+    let _ = std::fs::remove_file(pid_file);
+}
+
+/// Stops one named forward (e.g. the guest gate bridge) without touching the
+/// proxy wire's pid file.
 pub fn stop_named(profile: &str, tag: &str) -> Result<(), String> {
     pidfile::stop(&pidfile::proxy_pid_file(profile, &format!("{tag}.pid")));
     Ok(())
@@ -167,6 +189,90 @@ mod tests {
         assert!(orphan_dead, "orphan must be reaped");
         assert!(owned_alive, "the owned tunnel must survive the sweep");
         assert!(shell_alive, "a shell-shaped client must never be reaped");
+        std::fs::remove_dir_all(&profile).unwrap();
+    }
+
+    /// A process that is killed, come what may, when the test ends — a
+    /// stand-in left alive by a failed assertion would outlive the test and
+    /// keep the test runner's pipes open.
+    struct KillOnDrop(std::process::Child);
+
+    impl Drop for KillOnDrop {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    fn running(child: &mut KillOnDrop) -> bool {
+        child.0.try_wait().unwrap().is_none()
+    }
+
+    #[test]
+    fn stop_now_ends_even_a_tunnel_that_ignores_a_polite_signal() {
+        // F-159: the wire's repair raises the tunnel again, and a new `ssh
+        // -R` cannot bind while the old tunnel holds the guest's port. A
+        // tunnel wedged enough to need the repair may not honour a SIGTERM
+        // — the one here has it ignored, as an ignored disposition survives
+        // exec — and is killed instead. Only the process the pid file
+        // proves is ours.
+        let profile = std::env::temp_dir()
+            .join(format!("creance-tun-{}", crate::token()[..10].to_owned()))
+            .to_string_lossy()
+            .into_owned();
+        std::fs::create_dir_all(crate::proxy_dir(&profile)).unwrap();
+        let wedged = Command::new("sh")
+            .args(["-c", "trap '' TERM; exec tail -f /dev/null"])
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut tunnel = KillOnDrop(wedged);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let pid = tunnel.0.id() as i32;
+        let pid_file = pidfile::proxy_pid_file(&profile, "tunnel.pid");
+        pidfile::write(&pid_file, pid).unwrap();
+        // The polite stop leaves it standing.
+        pidfile::stop(&pid_file);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(running(&mut tunnel), "the tunnel took the polite stop");
+
+        // A file naming a process that is not the one it recorded gets
+        // nothing killed.
+        let mut bystander = KillOnDrop(
+            Command::new("tail")
+                .args(["-f", "/dev/null"])
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let forged = pidfile::Entry {
+            pid: bystander.0.id() as i32,
+            started: pidfile::process_start_token(pid),
+        };
+        std::fs::write(&pid_file, serde_json::to_vec(&forged).unwrap()).unwrap();
+        stop_now(&profile);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(running(&mut tunnel), "killed without a proof");
+        assert!(
+            running(&mut bystander),
+            "a forged file got a bystander killed"
+        );
+
+        // The real record: gone, and the file with it.
+        pidfile::write(&pid_file, pid).unwrap();
+        stop_now(&profile);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while running(&mut tunnel) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(!running(&mut tunnel), "the tunnel outlived stop_now");
+        assert!(
+            !std::path::Path::new(&pid_file).exists(),
+            "the pid file stayed behind"
+        );
+        // Nothing to stop any more: a second call is harmless.
+        stop_now(&profile);
+        assert!(running(&mut bystander));
         std::fs::remove_dir_all(&profile).unwrap();
     }
 }

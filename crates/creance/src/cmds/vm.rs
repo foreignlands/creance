@@ -400,8 +400,9 @@ pub fn cmd_stop(keep_proxy: bool) -> i32 {
 
 /// Guest 认证桥材料下发：cage-gate.json 由 daemon 异步写出——轮询到
 /// 出现再经 ssh 落 `~/.creance-gate`（0600：bridge 端口 + bearer）。
-/// token 逐次轮换不进 provision，只能走这条信道。
-fn sync_guest_gate(profile: &str, instance: &str, instance_dir: &str) {
+/// token 逐次轮换不进 provision，只能走这条信道。返回客体在返回时
+/// 是否已经持有它；接没接下，gate 守护进程都会继续推送。
+fn sync_guest_gate(profile: &str, instance: &str, instance_dir: &str) -> bool {
     until_taken(
         GATE_SYNC_WINDOW,
         || match gate::GateClient::open(instance_dir) {
@@ -415,20 +416,25 @@ fn sync_guest_gate(profile: &str, instance: &str, instance_dir: &str) {
             _ => false,
         },
         || std::thread::sleep(std::time::Duration::from_millis(500)),
-    );
+        std::time::Instant::now,
+    )
 }
 
-/// Asks until `taken` says so or `window` has passed, pausing between
-/// tries; `true` the moment `taken` says so. The bound is time, not a
-/// number of tries: a try is bounded by its own budget, and forty tries
-/// that each use all of it are minutes.
+/// Asks until `taken` says so or `window` of `now` has passed, pausing
+/// between tries; `true` the moment `taken` says so. The bound is time,
+/// not a number of tries: a try is bounded by its own budget, and forty
+/// tries that each use all of it are minutes. No try starts once the
+/// window is over; the one under way then is not cut, so the longest this
+/// waits is the window plus one try. `now` is a parameter so that a test
+/// can hold the clock.
 fn until_taken(
     window: std::time::Duration,
     mut taken: impl FnMut() -> bool,
     mut pause: impl FnMut(),
+    mut now: impl FnMut() -> std::time::Instant,
 ) -> bool {
-    let until = std::time::Instant::now() + window;
-    while std::time::Instant::now() < until {
+    let until = now() + window;
+    while now() < until {
         if taken() {
             return true;
         }
@@ -694,7 +700,12 @@ pub fn cmd_up() -> i32 {
             }
         }
         let _ = running::record_running(&instance_dir, &cfg);
-        sync_guest_gate(&profile, &instance, &instance_dir);
+        // Said out loud: the environment is up either way, and the gate
+        // daemon goes on pushing, but `up` ending while the guest does not
+        // hold the control material must not look like nothing happened.
+        if !sync_guest_gate(&profile, &instance, &instance_dir) {
+            eprintln!("警告：客体还没有接下闸门的控制材料；gate 守护进程会继续推送");
+        }
         // S1: the guest is asked what its toolchain is missing. The
         // environment is up either way — what is there works — but it is
         // not reported whole on no evidence: a question without an answer
@@ -842,6 +853,12 @@ mod tests {
         assert!(sync.contains("\n        GATE_SYNC_WINDOW,\n"), "{sync}");
         assert!(!sync.contains("\n        40,\n"), "{sync}");
         assert!(!sync.contains("guest_script"), "{sync}");
+        // And `up` says when the guest did not take it: the gate daemon
+        // goes on pushing, but that is not the same as nothing to report.
+        assert!(
+            prod.contains("if !sync_guest_gate(&profile, &instance, &instance_dir) {"),
+            "the answer of the asking is dropped again"
+        );
         assert!(ESCAPE_BUDGET <= std::time::Duration::from_secs(300));
         assert!(GATE_SYNC_BUDGET <= std::time::Duration::from_secs(10));
         // The window lets a held script be asked a few times more, and
@@ -852,73 +869,92 @@ mod tests {
 
     #[test]
     fn the_gate_material_is_asked_for_until_the_guest_takes_it() {
-        // F-158, without a guest. The transport used to be asked whether it
-        // came back in time, and a guest that is not ready makes ssh come
-        // back at once: the first try read as a push that succeeded, and
-        // the forty tries were one. A push now counts only when the script
-        // itself ended well, and a try that did not is followed by another.
-        let window = std::time::Duration::from_millis(200);
-        let (mut tries, mut pauses) = (0, 0);
-        assert!(!until_taken(
-            window,
-            || {
-                tries += 1;
-                false
-            },
-            || pauses += 1
-        ));
-        assert!(tries >= 3, "it did not keep asking: {tries} tries");
-        assert_eq!(tries, pauses, "a pause after every try: {tries}/{pauses}");
-
-        let (mut tries, mut pauses) = (0, 0);
-        assert!(until_taken(
-            window,
-            || {
-                tries += 1;
-                tries == 3
-            },
-            || pauses += 1
-        ));
-        assert_eq!(
-            (tries, pauses),
-            (3, 2),
-            "it went on after the guest took it"
-        );
-
-        let (mut tries, mut pauses) = (0, 0);
-        assert!(until_taken(
-            window,
-            || {
-                tries += 1;
-                true
-            },
-            || pauses += 1
-        ));
+        // F-158, without a guest and without sleeping: the clock is the
+        // test's. The transport used to be asked whether it came back in
+        // time, and a guest that is not ready makes ssh come back at once:
+        // the first try read as a push that succeeded, and the forty tries
+        // were one. A push now counts only when the script itself ended
+        // well, and a try that did not is followed by another.
+        //
+        // `run` asks for `window`; a try costs `try_takes` and a pause half
+        // a second, both on the test's clock, and the guest takes it from
+        // the `takes`-th try on.
+        let half = std::time::Duration::from_millis(500);
+        let run = |window, try_takes, takes| {
+            // One real instant for the whole run: the clock the loop sees
+            // moves only when the test moves it, edge included.
+            let base = std::time::Instant::now();
+            let clock = std::cell::Cell::new(std::time::Duration::ZERO);
+            let (mut tries, mut pauses) = (0, 0);
+            let taken = until_taken(
+                window,
+                || {
+                    tries += 1;
+                    clock.set(clock.get() + try_takes);
+                    // A loop that would never end is ended here, and
+                    // fails on the count.
+                    if tries > 200 {
+                        clock.set(window * 2);
+                    }
+                    tries >= takes
+                },
+                || {
+                    pauses += 1;
+                    clock.set(clock.get() + half);
+                },
+                || base + clock.get(),
+            );
+            (taken, tries, pauses, clock.get())
+        };
+        let window = std::time::Duration::from_secs(20);
+        let at_once = std::time::Duration::ZERO;
+        // A guest that answers at once and never takes it: asked for the
+        // whole window, and not once past the mark.
+        let (taken, tries, pauses, spent) = run(window, at_once, usize::MAX);
+        assert!(!taken);
+        assert_eq!((tries, pauses), (40, 40));
+        assert_eq!(spent, window);
+        // The same guest taking it on the third try.
+        let (taken, tries, pauses, _) = run(window, at_once, 3);
+        assert!(taken);
+        assert_eq!((tries, pauses), (3, 2));
+        // ...or at once.
+        let (taken, tries, pauses, _) = run(window, at_once, 1);
+        assert!(taken);
         assert_eq!((tries, pauses), (1, 0));
-
         // A guest that holds the script: every try costs its whole budget,
         // and the window is what ends the asking — a loop counted in tries
-        // kept `up` for 223 seconds on a real machine (2026-12-14).
-        let (mut tries, mut pauses) = (0, 0);
-        let started = std::time::Instant::now();
-        assert!(!until_taken(
-            window,
-            || {
-                tries += 1;
-                std::thread::sleep(std::time::Duration::from_millis(60));
-                false
-            },
-            || pauses += 1
-        ));
-        let elapsed = started.elapsed();
+        // kept `up` for 223 seconds on a real machine (2026-12-14). The
+        // last try starts inside the window and is not cut.
+        let (taken, tries, pauses, spent) = run(window, GATE_SYNC_BUDGET, usize::MAX);
+        assert!(!taken);
+        assert_eq!((tries, pauses), (4, 4));
+        assert!(spent >= window, "{spent:?}");
         assert!(
-            (2..=6).contains(&tries),
-            "{tries} held tries in {elapsed:?}"
+            spent <= window + GATE_SYNC_BUDGET + half,
+            "{spent:?} for a window of {window:?}"
         );
-        assert!(
-            elapsed < window + std::time::Duration::from_millis(250),
-            "{elapsed:?} for a window of {window:?}"
-        );
+    }
+
+    #[test]
+    fn the_up_landing_writes_the_file_and_nothing_else() {
+        // F-162: `up` uses the watchdog's landing minus its restart of the
+        // forwarder. On the ssh -R fallback (every macOS instance) that
+        // restart would fight the tunnel for the guest's port, and nothing
+        // used to hold the fourth argument to ":".
+        let script = gate_material_landing(43121, "tok");
+        assert!(script.contains("umask 077; "), "{script}");
+        assert!(script.contains("> \"$HOME/.creance-gate\""), "{script}");
+        assert!(script.ends_with("&& { :; }"), "{script}");
+        for not in [
+            "systemctl",
+            ".creance-vsock",
+            "creance-gatewire",
+            "pkill",
+            "touch",
+        ] {
+            assert!(!script.contains(not), "{not} in: {script}");
+        }
     }
 
     #[test]

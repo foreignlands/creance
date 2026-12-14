@@ -97,12 +97,17 @@ impl Gate {
     /// reports as ended well is a push the guest took — not merely one
     /// that came back in time (F-150: a script whose write had failed
     /// still exited zero, because a forwarder restart that tolerates
-    /// failure came after it). The file is created under `umask 077`, so
-    /// it is the session user's alone (F-156). `before` runs ahead of the
-    /// write; `after` runs behind it and never decides the exit.
+    /// failure came after it). Whatever stands at the path goes first —
+    /// a file left from an earlier push, a symlink, a FIFO with no reader
+    /// (which held the write until the push ran out of time: `up` waited
+    /// 223 seconds on a real machine, 2026-12-14). What lands is created
+    /// under `umask 077` and made 0600 outright, so it is the session
+    /// user's alone whether or not a file was there (F-156, F-164).
+    /// `before` runs ahead of the write; `after` runs behind it and never
+    /// decides the exit.
     pub(super) fn landing(before: &str, file: &str, write: &str, after: &str) -> String {
         format!(
-            "{before}umask 077; {write} > \"{file}\" && [ \"$(cat \"{file}\")\" = \"$({write})\" ] && {{ {after}; }}"
+            "{before}umask 077; rm -f \"{file}\" && {write} > \"{file}\" && chmod 600 \"{file}\" && [ \"$(cat \"{file}\")\" = \"$({write})\" ] && {{ {after}; }}"
         )
     }
 
@@ -527,6 +532,9 @@ impl Gate {
                 // 自己说：闸开着时在客体里实测，结论按授权代际记录。客体
                 // 报告「路由缺失」时，以客体会话用户自己的身份结束出口核心
                 // 进程，由 systemd 重起它——客体里没有特权可用，也不需要。
+                // 报告隧道不通时，停掉宿主这一头的 ssh，下一个 tick 重新拉起。
+                // 两种修复都要连着两次探针都这么说（F-160）；修复的次数用完
+                // 了客体还说不通，就收闸（F-159）。
                 // 只影响呈现与自愈，不参与授权。锁序：绝不持有 probe 再取
                 // inner（serve 路径是 inner → probe）。
                 if open {
@@ -536,12 +544,33 @@ impl Gate {
                         let mut probe = lock_or_recover(&watchdog.probe);
                         probe.tick(epoch, material_ready && transport_ready, Instant::now())
                     };
-                    if let Some(verdict) = tick.judged {
+                    {
                         let mut inner = lock_or_recover(&watchdog.inner);
-                        *inner
-                            .counts
-                            .entry(verdict.count_key().to_owned())
-                            .or_default() += 1;
+                        if let Some(verdict) = tick.judged {
+                            *inner
+                                .counts
+                                .entry(verdict.count_key().to_owned())
+                                .or_default() += 1;
+                        }
+                        for (done, key) in [
+                            (tick.restart, "wire_heal_restart"),
+                            (tick.retunnel, "wire_heal_retunnel"),
+                            (tick.repush, "wire_heal_repush"),
+                            (tick.give_up, "wire_give_up"),
+                        ] {
+                            if done {
+                                *inner.counts.entry(key.to_owned()).or_default() += 1;
+                            }
+                        }
+                        // 修复用完了，客体还是说不通：收闸，把「重新联网」交
+                        // 到用户手上，而不是开着闸挂到硬上限。
+                        if tick.give_up {
+                            watchdog.close_with(&mut inner, WIRE_GIVE_UP);
+                        }
+                    }
+                    if tick.give_up {
+                        // 闸已经收了：这一次 tick 不再对客体做任何事。
+                        continue;
                     }
                     if tick.repush {
                         // 撤掉「已同步」标记：上面的下发逻辑会重新推材料，
@@ -553,6 +582,12 @@ impl Gate {
                             let _ = std::fs::remove_file(marker);
                         }
                         wire_sync_ticks = 19;
+                    }
+                    if tick.retunnel {
+                        // 只结束 pid 文件证明是我们的那一个进程，当场结束、不等它
+                        // 退：看门狗不为任何东西停住（F-146）。上面每个 tick 的
+                        // ensure 下一次见到 pid 文件不在，就重新拉起。
+                        creance_vm::tunnel::stop_now(&watchdog.profile_dir);
                     }
                     if tick.restart || tick.launch {
                         let weak = Arc::downgrade(&watchdog);
