@@ -42,6 +42,20 @@ const OPEN_MAX: Duration = Duration::from_secs(30 * 60);
 const EVIDENCE_EVERY_TICKS: u32 = 30;
 /// How long a check window may run before the gate closes itself.
 const CHECK_LEASE: Duration = Duration::from_secs(180);
+
+/// The gate's control material as it is written into the guest: the
+/// bridge's port and the bearer, as one `printf` — the write, and what the
+/// read-back is compared with.
+pub fn control_material(tcp_port: u16, token: &str) -> String {
+    format!("printf '%s\\n%s\\n' '{tcp_port}' '{token}'")
+}
+
+/// The script that lands material in the guest, in the shape every push
+/// uses — the watchdog's and `up`'s first one alike (F-150): written under
+/// `umask 077`, read back, and only then does the script end well.
+pub fn landing_script(before: &str, file: &str, write: &str, after: &str) -> String {
+    Gate::landing(before, file, write, after)
+}
 mod client;
 mod core;
 mod daemon;

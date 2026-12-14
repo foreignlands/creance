@@ -394,24 +394,59 @@ pub fn cmd_stop(keep_proxy: bool) -> i32 {
 /// 出现再经 ssh 落 `~/.creance-gate`（0600：bridge 端口 + bearer）。
 /// token 逐次轮换不进 provision，只能走这条信道。
 fn sync_guest_gate(profile: &str, instance: &str, instance_dir: &str) {
-    for _ in 0..40 {
-        if let Ok(client) = gate::GateClient::open(instance_dir)
-            && client.record.tcp_port != 0
-            && creance_vm::vm::guest_script_within(
+    until_taken(
+        40,
+        || match gate::GateClient::open(instance_dir) {
+            // No record yet, or one without a bridge: nothing to land.
+            Ok(client) if client.record.tcp_port != 0 => gate_material_taken(
                 profile,
                 instance,
-                &format!(
-                    "umask 077; printf '%s\\n%s\\n' '{}' '{}' > \"$HOME/.creance-gate\"",
-                    client.record.tcp_port, client.record.token
-                ),
-                GATE_SYNC_BUDGET,
-            )
-            .is_ok()
-        {
-            return;
+                client.record.tcp_port,
+                &client.record.token,
+            ),
+            _ => false,
+        },
+        || std::thread::sleep(std::time::Duration::from_millis(500)),
+    );
+}
+
+/// Asks up to `tries` times, pausing between tries; `true` the moment
+/// `taken` says so.
+fn until_taken(tries: usize, mut taken: impl FnMut() -> bool, mut pause: impl FnMut()) -> bool {
+    for _ in 0..tries {
+        if taken() {
+            return true;
         }
-        std::thread::sleep(std::time::Duration::from_millis(500));
+        pause();
     }
+    false
+}
+
+/// Whether the guest has the gate's control material: the landing every
+/// push uses (F-150), judged by the script's own exit. A transport that
+/// comes back at once because the guest is not ready yet has said nothing
+/// (F-158: it used to count as a push that succeeded, so the forty tries
+/// here were one).
+fn gate_material_taken(profile: &str, instance: &str, tcp_port: u16, token: &str) -> bool {
+    creance_vm::vm::guest_script_ok_within(
+        profile,
+        instance,
+        &gate_material_landing(tcp_port, token),
+        GATE_SYNC_BUDGET,
+    )
+    .is_ok()
+}
+
+/// The script that lands the control material in the guest — the one the
+/// watchdog pushes, minus its restart of the forwarder: `up` only writes
+/// the file.
+fn gate_material_landing(tcp_port: u16, token: &str) -> String {
+    creance_gate::gate::landing_script(
+        "",
+        "$HOME/.creance-gate",
+        &creance_gate::gate::control_material(tcp_port, token),
+        ":",
+    )
 }
 
 /// Show or persist the runtime network mode for NEW boots. The persistent
@@ -775,12 +810,116 @@ mod tests {
             .unwrap();
         assert!(prod.contains("guest_script_within(&profile, &instance, &script, ESCAPE_BUDGET)"));
         assert!(!prod.contains("vm::guest_script(&profile, &instance, &script)"));
-        let sync = &prod[prod.find("fn sync_guest_gate(").unwrap()..];
-        let sync = &sync[..sync.find("\n}\n").unwrap()];
-        assert!(sync.contains("GATE_SYNC_BUDGET,"), "{sync}");
-        assert!(sync.contains("for _ in 0..40"));
+        // The gate material: each try is bounded, and what decides it is
+        // the script's own exit, never the transport's (F-158).
+        let asks = |name: &str| {
+            let start = prod.find(name).unwrap();
+            &prod[start..start + prod[start..].find("\n}\n").unwrap()]
+        };
+        let taken = asks("fn gate_material_taken(");
+        assert!(taken.contains("guest_script_ok_within("), "{taken}");
+        assert!(taken.contains("GATE_SYNC_BUDGET,"), "{taken}");
+        assert!(!taken.contains("guest_script_within("), "{taken}");
+        let sync = asks("fn sync_guest_gate(");
+        assert!(sync.contains("until_taken("), "{sync}");
+        assert!(sync.contains("\n        40,\n"), "{sync}");
+        assert!(!sync.contains("guest_script"), "{sync}");
         assert!(ESCAPE_BUDGET <= std::time::Duration::from_secs(300));
         assert!(GATE_SYNC_BUDGET <= std::time::Duration::from_secs(10));
+    }
+
+    #[test]
+    fn the_gate_material_is_asked_for_until_the_guest_takes_it() {
+        // F-158, without a guest. The transport used to be asked whether it
+        // came back in time, and a guest that is not ready makes ssh come
+        // back at once: the first try read as a push that succeeded, and
+        // the forty tries were one. A push now counts only when the script
+        // itself ended well, and a try that did not is followed by another.
+        let (mut tries, mut pauses) = (0, 0);
+        assert!(
+            until_taken(
+                40,
+                || {
+                    tries += 1;
+                    false
+                },
+                || pauses += 1
+            ) == false
+        );
+        assert_eq!((tries, pauses), (40, 40), "it did not keep asking");
+
+        let (mut tries, mut pauses) = (0, 0);
+        assert!(until_taken(
+            40,
+            || {
+                tries += 1;
+                tries == 3
+            },
+            || pauses += 1
+        ));
+        assert_eq!(
+            (tries, pauses),
+            (3, 2),
+            "it went on after the guest took it"
+        );
+
+        let (mut tries, mut pauses) = (0, 0);
+        assert!(until_taken(
+            40,
+            || {
+                tries += 1;
+                true
+            },
+            || pauses += 1
+        ));
+        assert_eq!((tries, pauses), (1, 0));
+    }
+
+    #[test]
+    fn the_gate_material_lands_private_or_the_script_does_not_end_well() {
+        // F-156 and F-158, executed with the real `sh` under the guest's
+        // umask: written, read back, the session user's alone — and a
+        // script that could not write does not end well, however quickly
+        // the transport came back.
+        let home =
+            std::env::temp_dir().join(format!("creance-gate-material-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let landing = gate_material_landing(43121, "tok");
+        let run = || {
+            std::process::Command::new("/bin/sh")
+                .args([
+                    "-c",
+                    "umask 002; exec /bin/sh -c \"$1\"",
+                    "landing",
+                    &landing,
+                ])
+                .env("HOME", &home)
+                .env("PATH", "/usr/bin:/bin")
+                .output()
+                .unwrap()
+        };
+        let landed = run();
+        assert!(landed.status.success(), "{:?}", landed.stderr);
+        let file = home.join(".creance-gate");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "43121\ntok\n");
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            assert_eq!(
+                std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+                0o600,
+                "the material is not the session user's alone"
+            );
+        }
+        // A directory sits where the file goes: nothing can be written.
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        let blocked = run();
+        assert!(
+            !blocked.status.success(),
+            "a push that could not write ended well"
+        );
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
