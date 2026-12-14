@@ -153,8 +153,16 @@ fn invalidate_setup_state(profile: &str) -> Result<(), String> {
 const ESCAPE_BUDGET: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// How long one try at landing the gate material in the guest may take.
-/// `up` tries forty times, so each try has to give up quickly.
 const GATE_SYNC_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// How long `up` goes on asking for it, tries and pauses together. A guest
+/// that is not ready yet answers each try at once, so this is some forty
+/// tries half a second apart. A guest that holds the script costs the whole
+/// budget per try: the session user can leave a FIFO with no reader where
+/// the file lands, and a loop counted in tries then kept `up` for 223
+/// seconds (measured on a real machine, 2026-12-14), holding the
+/// lifecycle lock the while. The window is what bounds that.
+const GATE_SYNC_WINDOW: std::time::Duration = std::time::Duration::from_secs(20);
 
 pub fn cmd_escape_test() -> i32 {
     let profile = profile();
@@ -395,7 +403,7 @@ pub fn cmd_stop(keep_proxy: bool) -> i32 {
 /// token 逐次轮换不进 provision，只能走这条信道。
 fn sync_guest_gate(profile: &str, instance: &str, instance_dir: &str) {
     until_taken(
-        40,
+        GATE_SYNC_WINDOW,
         || match gate::GateClient::open(instance_dir) {
             // No record yet, or one without a bridge: nothing to land.
             Ok(client) if client.record.tcp_port != 0 => gate_material_taken(
@@ -410,10 +418,17 @@ fn sync_guest_gate(profile: &str, instance: &str, instance_dir: &str) {
     );
 }
 
-/// Asks up to `tries` times, pausing between tries; `true` the moment
-/// `taken` says so.
-fn until_taken(tries: usize, mut taken: impl FnMut() -> bool, mut pause: impl FnMut()) -> bool {
-    for _ in 0..tries {
+/// Asks until `taken` says so or `window` has passed, pausing between
+/// tries; `true` the moment `taken` says so. The bound is time, not a
+/// number of tries: a try is bounded by its own budget, and forty tries
+/// that each use all of it are minutes.
+fn until_taken(
+    window: std::time::Duration,
+    mut taken: impl FnMut() -> bool,
+    mut pause: impl FnMut(),
+) -> bool {
+    let until = std::time::Instant::now() + window;
+    while std::time::Instant::now() < until {
         if taken() {
             return true;
         }
@@ -425,8 +440,8 @@ fn until_taken(tries: usize, mut taken: impl FnMut() -> bool, mut pause: impl Fn
 /// Whether the guest has the gate's control material: the landing every
 /// push uses (F-150), judged by the script's own exit. A transport that
 /// comes back at once because the guest is not ready yet has said nothing
-/// (F-158: it used to count as a push that succeeded, so the forty tries
-/// here were one).
+/// (F-158: it used to count as a push that succeeded, so the tries around
+/// it were one).
 fn gate_material_taken(profile: &str, instance: &str, tcp_port: u16, token: &str) -> bool {
     creance_vm::vm::guest_script_ok_within(
         profile,
@@ -822,10 +837,17 @@ mod tests {
         assert!(!taken.contains("guest_script_within("), "{taken}");
         let sync = asks("fn sync_guest_gate(");
         assert!(sync.contains("until_taken("), "{sync}");
-        assert!(sync.contains("\n        40,\n"), "{sync}");
+        // Bounded by time, not by a number of tries: a try that is held
+        // costs its whole budget, and forty of those are minutes.
+        assert!(sync.contains("\n        GATE_SYNC_WINDOW,\n"), "{sync}");
+        assert!(!sync.contains("\n        40,\n"), "{sync}");
         assert!(!sync.contains("guest_script"), "{sync}");
         assert!(ESCAPE_BUDGET <= std::time::Duration::from_secs(300));
         assert!(GATE_SYNC_BUDGET <= std::time::Duration::from_secs(10));
+        // The window lets a held script be asked a few times more, and
+        // keeps `up` well under half a minute however the guest answers.
+        assert!(GATE_SYNC_BUDGET * 3 <= GATE_SYNC_WINDOW);
+        assert!(GATE_SYNC_WINDOW <= std::time::Duration::from_secs(30));
     }
 
     #[test]
@@ -835,22 +857,22 @@ mod tests {
         // back at once: the first try read as a push that succeeded, and
         // the forty tries were one. A push now counts only when the script
         // itself ended well, and a try that did not is followed by another.
+        let window = std::time::Duration::from_millis(200);
         let (mut tries, mut pauses) = (0, 0);
-        assert!(
-            until_taken(
-                40,
-                || {
-                    tries += 1;
-                    false
-                },
-                || pauses += 1
-            ) == false
-        );
-        assert_eq!((tries, pauses), (40, 40), "it did not keep asking");
+        assert!(!until_taken(
+            window,
+            || {
+                tries += 1;
+                false
+            },
+            || pauses += 1
+        ));
+        assert!(tries >= 3, "it did not keep asking: {tries} tries");
+        assert_eq!(tries, pauses, "a pause after every try: {tries}/{pauses}");
 
         let (mut tries, mut pauses) = (0, 0);
         assert!(until_taken(
-            40,
+            window,
             || {
                 tries += 1;
                 tries == 3
@@ -865,7 +887,7 @@ mod tests {
 
         let (mut tries, mut pauses) = (0, 0);
         assert!(until_taken(
-            40,
+            window,
             || {
                 tries += 1;
                 true
@@ -873,6 +895,30 @@ mod tests {
             || pauses += 1
         ));
         assert_eq!((tries, pauses), (1, 0));
+
+        // A guest that holds the script: every try costs its whole budget,
+        // and the window is what ends the asking — a loop counted in tries
+        // kept `up` for 223 seconds on a real machine (2026-12-14).
+        let (mut tries, mut pauses) = (0, 0);
+        let started = std::time::Instant::now();
+        assert!(!until_taken(
+            window,
+            || {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(60));
+                false
+            },
+            || pauses += 1
+        ));
+        let elapsed = started.elapsed();
+        assert!(
+            (2..=6).contains(&tries),
+            "{tries} held tries in {elapsed:?}"
+        );
+        assert!(
+            elapsed < window + std::time::Duration::from_millis(250),
+            "{elapsed:?} for a window of {window:?}"
+        );
     }
 
     #[test]
