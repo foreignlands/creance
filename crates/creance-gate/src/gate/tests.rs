@@ -1698,7 +1698,7 @@ fn a_held_push_does_not_stop_the_watchdog_from_fusing_and_cutting() {
         .unwrap()
         .port();
     // Owned, so a failed assertion reaps it.
-    let mut wire = OwnedProcess(
+    let wire = OwnedProcess(
         std::process::Command::new("sleep")
             .arg("300")
             .spawn()
@@ -1748,16 +1748,15 @@ fn a_held_push_does_not_stop_the_watchdog_from_fusing_and_cutting() {
         "the fuse landed late while a push was held: {:?}",
         since.elapsed()
     );
-    let deadline = Instant::now() + Duration::from_secs(3);
-    let mut dead = false;
-    while Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(50));
-        if wire.0.try_wait().unwrap().is_some() {
-            dead = true;
-            break;
-        }
-    }
-    assert!(dead, "the wire must be cut while a push is held");
+    // Read off the pid, not off the handle: stopping the tunnel reaps what
+    // it signalled on a thread of its own, and the handle's `try_wait` then
+    // finds no child (ECHILD).
+    let wire_pid = wire.0.id() as i32;
+    wait_until(
+        || !creance_vm::pidfile::process_alive(wire_pid),
+        3,
+        "the wire must be cut while a push is held",
+    );
     guest.release();
     drop(handle);
     drop(wire);
@@ -3901,9 +3900,14 @@ fn on_vsock_the_paths_repair_drops_the_bridge_and_sends_the_material_again() {
         12,
         "the path's repair never ran",
     );
-    assert!(
-        lock_or_recover(&handle.gate.vbridge).is_none(),
-        "the bridge stayed: the repair did nothing"
+    // The count is taken just before the bridge is dropped, and this thread
+    // may look in between: wait for the drop, not for the count alone. The
+    // bridge cannot be raised again here (the platform has no vsock), so
+    // once it is gone it stays gone.
+    wait_until(
+        || lock_or_recover(&handle.gate.vbridge).is_none(),
+        3,
+        "the bridge stayed: the repair did nothing",
     );
     assert!(
         !Path::new(&marker).exists(),

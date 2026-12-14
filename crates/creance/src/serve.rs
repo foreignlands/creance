@@ -332,8 +332,9 @@ fn handle(mut stream: std::net::TcpStream, ctx: ServeCtx) {
             let params = crate::term::TermParams {
                 // Found where the panel looked for it (F-153).
                 launch: agent.start(),
-                cols: num("cols", 80, 500),
-                rows: num("rows", 24, 200),
+                // The same bounds as the resize frames sent later on.
+                cols: num("cols", crate::term::DEFAULT_COLS, crate::term::MAX_COLS),
+                rows: num("rows", crate::term::DEFAULT_ROWS, crate::term::MAX_ROWS),
             };
             if let Some(raw) = ws_clone {
                 let _ = crate::term::run(raw, &key, &ctx.profile, params);
