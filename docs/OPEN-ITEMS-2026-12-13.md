@@ -3,12 +3,12 @@
 接手后的全量清单，取代 `OPEN-ITEMS-2026-12-06.md`。每条都写明是「已核实的事实」
 还是「未验证的判断」。状态：✅ 已闭环 / 🟡 部分 / ❌ 未开始 / ⏸ 等业主决定。
 
-核实基点：`main` 的代码到 `a07aa24` 为止（`a07aa24` 是第 11 轮的 F-178 到 F-182，`4f137fe` 是第 10 轮的 F-173 到 F-177，`8163b22` 是 P1 的三个薄封装端点，`33f8463` 是第 9 轮的 F-165 到 F-172，`3764ff3` 是状态接口的环境与地区字段，
+核实基点：`main` 的代码到 `6d96e23` 为止（`6d96e23` 是 P1 的终端 resize 控制帧，`a07aa24` 是第 11 轮的 F-178 到 F-182，`4f137fe` 是第 10 轮的 F-173 到 F-177，`8163b22` 是 P1 的三个薄封装端点，`33f8463` 是第 9 轮的 F-165 到 F-172，`3764ff3` 是状态接口的环境与地区字段，
 `f402a68` 是第 8 轮的
 F-159 到 F-161，`a0a1476` 是 F-162 到 F-164，`0750c79` 是 `up` 等材料的时间封顶，`ba25bd7` 是闸门材料的两处补强 F-156、F-158，`353525a` 是 ssh 不读宿主配置，`0bbd6f7` 是 Agent 面板，`8c23cc1` 是就绪判定的后端一半，`03c4490` 是夜审
 第 6 轮之后那三批安全修复的最后一个）。这份清单 12-14 随交接提交过一次，当天晚上业主叫恢复
 之后又更新了一次。平台：macOS arm64 实机；Linux 运行时按约定搁置，下面凡是 Linux 的条目都是
-「只过了托管 CI，没有实机验证」——**`353525a`、`ba25bd7`、`0750c79`、`a0a1476`、`f402a68`、`3764ff3`、`33f8463`、`8163b22`、`4f137fe`、`a07aa24` 连托管 CI 都还没跑**（推送等业主发话）。
+「只过了托管 CI，没有实机验证」——**`353525a`、`ba25bd7`、`0750c79`、`a0a1476`、`f402a68`、`3764ff3`、`33f8463`、`8163b22`、`4f137fe`、`a07aa24`、`6d96e23` 连托管 CI 都还没跑**（推送等业主发话）。
 
 ## 一、需要业主决定
 
@@ -524,7 +524,9 @@ F-159 到 F-161，`a0a1476` 是 F-162 到 F-164，`0750c79` 是 `up` 等材料�
   主机名、规格和出口是否漂移（`3764ff3`）；第 9 轮的 F-165 到 F-172 已修（`33f8463`），等第 10 轮复核；三个薄封装端点已合入（`8163b22`：
   `/api/security-check`、`/api/proxy/refresh`、`/api/proxy/remove`，命令行 `proxy-remove`；实机对过命令行，
   `p1r2.sh`、`p1r2-p1r2c.log`），serve 这一层和 `run_security_check` 的抽取，连同第 10 轮的 F-173 到 F-177（`4f137fe`），第 11 轮都已复核（见第二节）；第 11 轮的 F-178 到 F-182 已修（`a07aa24`），等第 12 轮复核；
-  接下来是终端的 resize（`p1/term-resize` 分支上的在制品：宿主侧的伪终端模块已写）。
+  终端的 resize 控制帧已合入（`6d96e23`：ssh 跑在宿主侧的伪终端上，`{"creance":"resize",…}`
+  控制帧；实机对过新旧两版，`p1r3.sh`、`p1r3-p1r3.log`、`p1r3-old.log`），等第 13 轮夜审；接下来是
+  工作台的界面（先出设计稿和截图）。
 - **P1 工作台成形**：方向 B（原生 Mac）并入默认 token 与组件样式 → 更新设计规格 →
   重拍基线 → Rust 侧就绪判定（吃掉 A1、A2、A7，以及上面的工具链记录）→ 新壳与三个
   面板 → 切换与清理。
@@ -536,11 +538,11 @@ F-159 到 F-161，`a0a1476` 是 F-162 到 F-164，`0750c79` 是 `up` 等材料�
 
 ## 五、收尾与提醒
 
-- `origin/main` 停在 `e984fdf`（12-14 推送的那次）。此后本地 `main` 多了十个代码提交（`353525a`、
-  `ba25bd7`、`0750c79`、`a0a1476`、`f402a68`、`3764ff3`、`33f8463`、`8163b22`、`4f137fe`、`a07aa24`）和之后的文档提交，**没有推送**——推送等业主发话。推送时要做的两件
+- `origin/main` 停在 `e984fdf`（12-14 推送的那次）。此后本地 `main` 多了十一个代码提交（`353525a`、
+  `ba25bd7`、`0750c79`、`a0a1476`、`f402a68`、`3764ff3`、`33f8463`、`8163b22`、`4f137fe`、`a07aa24`、`6d96e23`）和之后的文档提交，**没有推送**——推送等业主发话。推送时要做的两件
   事：对全部待推补丁做泄密扫描（仓库是公开的；上一次的做法记在 `docs/HANDOFF-2026-12-14.md`
   第 8 节）；把远端的 `fix/ssh-own-config-and-material-landing` 删掉（它还指着旧的半成品
-  `314c9fa`）。**这十个代码提交连托管 CI（Linux）都还没跑过**，推送之后第一件事是看它。
+  `314c9fa`）。**这十一个代码提交连托管 CI（Linux）都还没跑过**，推送之后第一件事是看它。
 - 夜审第 7 轮已结束（12-14 凌晨），结论在审计分支 `audit/2026-12-14-r7` 的
   `harness/state/SUMMARY-2026-12-14-r7.md`（判词见第二节），findings 156 到 158 在同一分支。
   **第 8 轮已结束**（12-15 00:25；提交 `bfc5aa4` 在审计分支 `audit/2026-12-14-r8`，结论在该分支的
@@ -550,7 +552,7 @@ F-159 到 F-161，`a0a1476` 是 F-162 到 F-164，`0750c79` 是 `up` 等材料�
   **第 10 轮已结束**（12-15 凌晨；提交 `0d1e4cf` 在审计分支 `audit/2026-12-15-r10`，结论在该分支的 `harness/state/SUMMARY-2026-12-15-r10.md`，findings 173 到 177 在同一分支；判词见第二节）。任务书是 `docs/NIGHT-AUDIT-BRIEF-2026-12-15-R10.md`。**第 11 轮已结束**（12-15 上午；提交 `673020c` 在审计分支 `audit/2026-12-15-r11`，结论在该分支的 `harness/state/SUMMARY-2026-12-15-r11.md`，findings 178 到 182 在同一分支；判词见第二节）。任务书是 `docs/NIGHT-AUDIT-BRIEF-2026-12-15-R11.md`。**第 12 轮在审**（12-15 上午开始；钉在 `30ae400`，分支 `audit/2026-12-15-r12`，findings 从 183 起，结论会写在该分支的 `harness/state/SUMMARY-2026-12-15-r12.md`）。范围是 178 到 182 的修复（`a07aa24`）；任务书是 `docs/NIGHT-AUDIT-BRIEF-2026-12-15-R12.md`。在它报告之前，F-179、F-180 和 serve 那一层都算「待夜审」。
   主会话交去的证据在本机 `/tmp/creance-j1-1213/evidence/`（已脱敏，重启会丢）：`ci-*.log`、
   各份时间线、变异 `mutation-r8/` 到 `mutation-r15/`。12-15 凌晨那批（F-165 到 F-172）：`wire-n10.sh`、`core-start.sh`，`wire-n10-n10.log`（第一版形态，修好之后会把好的通路报成 `slow`）、`wire-n10-n10b.log`（第二版形态，暴露了「修复之后立刻探针」）、`wire-n10-n10d.log`（最终版，五种故障）、`wire-n10-restopper.log`（D11）、`core-start-n10c.log`（逐秒采样两轮）、`wire-n10-base.log`（旧版对照）、`ci-r15.log`；P1 三个端点那批（`8163b22`）：`p1r2.sh`、`p1r2-p1r2c.log`、`p1r2-p1r2d.log`、`ci-r16c.log`；第 10 轮那批（`4f137fe`）：`wire-n11.sh`、`wire-n11-n11.log`、
-  `wire-n11-n11old.log`、`mutation-r16/`、`ci-r17.log`；第 11 轮那批（`a07aa24`）：`n12.sh`、`n12-n12.log`、`n12-n11.log`、`mutation-r17/`、`ci-r18.log`；第 10 轮审计自己的变异在审计分支的 `harness/tools/r27-delta-f1da8a1/`，第 11 轮的在 `harness/tools/r28-delta-748dba2/`；对照用的二进制副本 `creance-n9b`、`creance-n10a`、`creance-n10b`、`creance-n10`、`creance-p1r2`、`creance-n11`、`creance-n12`。
+  `wire-n11-n11old.log`、`mutation-r16/`、`ci-r17.log`；第 11 轮那批（`a07aa24`）：`n12.sh`、`n12-n12.log`、`n12-n11.log`、`mutation-r17/`、`ci-r18.log`；终端 resize 那批（`6d96e23`，另有只动测试的 `31d6a7a`）：`p1r3.sh`、`p1r3.py`、`p1r3-p1r3.log`、`p1r3-old.log`、`mutation-r18/`、`ci-r20.log`（红：gate 的两条测试抢在自己的证据前面）、`ci-r21.log`（绿）；第 10 轮审计自己的变异在审计分支的 `harness/tools/r27-delta-f1da8a1/`，第 11 轮的在 `harness/tools/r28-delta-748dba2/`，第 12 轮的在 `harness/tools/r29-delta-4ba31ed/`；对照用的二进制副本 `creance-n9b`、`creance-n10a`、`creance-n10b`、`creance-n10`、`creance-p1r2`、`creance-n11`、`creance-n12`。
 - 没有合入、各有用处的分支（等业主看图的两个都已推送）：桌面页最小样式 `fix/desktop-page-layout`
   （`555f4f5`，D7）、方向 B 并入默认 `p1/fold-direction-b`（`01ca29d`，D9），都是在更早的 main
   上分的，合入前要在当前 main 上重跑门禁。审计分支：`audit/2026-12-13-r5`、`-r6`、
@@ -560,7 +562,7 @@ F-159 到 F-161，`a0a1476` 是 F-162 到 F-164，`0750c79` 是 `up` 等材料�
   `audit/2026-12-15-r11`（没推送，findings 178 到 182）和
   `audit/2026-12-15-r12`（在审，findings 从 183 起）。
 - 本机临时文件，都可以删，没有删：`/tmp/creance-mut`（变异沙箱：`target8`、`target9` 是共用的构建缓存，
-  `wss5`、`wss8` 到 `wss17` 是工作区副本，另有脚本和日志）、`/tmp/creance-f153-installers`、
+  `wss5`、`wss8` 到 `wss18` 是工作区副本，另有脚本和日志）、`/tmp/creance-f153-installers`、
   `/tmp/creance-sshg`、`/tmp/creance-j1-1213-downloads`。
 - 隔离环境 `/tmp/creance-j1-1213`：**已停机**，闸已关，没有守护进程，客体里没有留下钩子、假命令
   或命名管道。磁盘是 12-14 01:53 重建的；首启那条路的 Claude 预装仍然缺，面板装的 Claude Code、
@@ -568,7 +570,7 @@ F-159 到 F-161，`a0a1476` 是 F-162 到 F-164，`0750c79` 是 `up` 等材料�
   **`creance up` 不开闸**（它拉起 gate 守护进程，闸关着）；开闸是 `proxy-start` → `serve` →
   `gate-open`，用完 `gate-close`，并按可执行文件数到没有守护进程（写法见
   `docs/HANDOFF-2026-12-14.md` 第 9 节）。`target/release/` 下留着对照用的副本
-  （`creance-main-0bbd6f7`、`creance-transport`、`creance-r11`、`creance-n9b`、`creance-n10a`、`creance-n10b`、`creance-n10`、`creance-p1r2`、`creance-n11`、`creance-n12`）——副本要放在 `target/release/`
+  （`creance-main-0bbd6f7`、`creance-transport`、`creance-r11`、`creance-n9b`、`creance-n10a`、`creance-n10b`、`creance-n10`、`creance-p1r2`、`creance-n11`、`creance-n12`、`creance-p1r3`）——副本要放在 `target/release/`
   里运行，否则找不到随附的代理核心。
 - 业主机器上还有更早遗留的 scratch 目录（`devin/.creance-j1`、`.creance-firstrun3`，约 5.5 GB），
   不是我建的，没有动。
