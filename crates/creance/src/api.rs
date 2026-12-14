@@ -201,6 +201,53 @@ pub struct SecurityCheckReport {
     pub items: Vec<SecurityCheckItem>,
 }
 
+/// One probe as the status tells it: no text. Ids and layers are the probes'
+/// own names — the guest's answers with an id that is not a known probe's
+/// never reach the report.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct SecurityCheckBriefItem {
+    pub id: String,
+    pub layer: String,
+    pub outcome: SecurityOutcome,
+}
+
+/// What the status says about the last security check: the report without
+/// its text. A detail can name the profile's path, environment variable
+/// names and the first characters of what looked like a secret (F-183), so
+/// the report itself is asked for with a token; the status is not.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct SecurityCheckBrief {
+    pub passed: bool,
+    pub total: usize,
+    pub contained: usize,
+    pub escaped: usize,
+    pub not_enforced: usize,
+    pub ran_at: u64,
+    pub items: Vec<SecurityCheckBriefItem>,
+}
+
+impl From<&SecurityCheckReport> for SecurityCheckBrief {
+    fn from(report: &SecurityCheckReport) -> Self {
+        Self {
+            passed: report.passed,
+            total: report.total,
+            contained: report.contained,
+            escaped: report.escaped,
+            not_enforced: report.not_enforced,
+            ran_at: report.ran_at,
+            items: report
+                .items
+                .iter()
+                .map(|item| SecurityCheckBriefItem {
+                    id: item.id.clone(),
+                    layer: item.layer.clone(),
+                    outcome: item.outcome,
+                })
+                .collect(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 pub struct RuntimeStatusResponse {
     pub backend: String,
@@ -383,10 +430,12 @@ pub struct StatusResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub exit_bind: Option<ExitPolicyStatus>,
-    /// Latest completed escape-test report. Absent means never run, not clean.
+    /// Latest completed security check, without its text (F-183): the report
+    /// is `GET /api/security-check`, which asks for the token. Absent means
+    /// never run, not clean.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    pub security: Option<SecurityCheckReport>,
+    pub security: Option<SecurityCheckBrief>,
     /// Current VM backend descriptor plus any trusted active boot contract.
     /// This is additive runtime metadata for the VmRuntime migration, not a
     /// trust decision by itself.
@@ -633,6 +682,8 @@ pub fn typescript_declarations() -> String {
     decl::<SecurityOutcome>(&mut out, &cfg);
     decl::<SecurityCheckItem>(&mut out, &cfg);
     decl::<SecurityCheckReport>(&mut out, &cfg);
+    decl::<SecurityCheckBriefItem>(&mut out, &cfg);
+    decl::<SecurityCheckBrief>(&mut out, &cfg);
     decl::<RuntimeStatusResponse>(&mut out, &cfg);
     decl::<ReadinessState>(&mut out, &cfg);
     decl::<ReadinessActionId>(&mut out, &cfg);

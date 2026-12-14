@@ -947,7 +947,7 @@ mod tests {
                 },
                 ..status.gate.clone()
             },
-            security: Some(api::SecurityCheckReport {
+            security: Some(api::SecurityCheckBrief {
                 passed: true,
                 total: 1,
                 contained: 1,
