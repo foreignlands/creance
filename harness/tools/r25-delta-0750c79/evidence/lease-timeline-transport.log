@@ -1,0 +1,46 @@
+== transport — creance-transport — 23:13:31
+   up rc=0 in 1s; gate daemons after up: 1
+   proxy-start rc=0 in 0s
+   gate-open rc=0 in 9s: gate: open (epoch 1，出口 <redacted> US);wire: 就绪 — ssh 反向隧道在运行；客体已确认请求经托管核心出网;
+   +0s guest[dns=1 https=200] daemons=1 | gate=open wire=ready lease_left=54s open_for=5s max=1800s reason= counts={"closed": 1, "wire_probe_route": 1}
+   +12s guest[dns=1 https=200] daemons=1 | gate=open wire=ready lease_left=41s open_for=18s max=1800s reason= counts={"closed": 1, "wire_probe_route": 2}
+   +24s guest[dns=1 https=200] daemons=1 | gate=open wire=ready lease_left=29s open_for=30s max=1800s reason= counts={"closed": 1, "wire_probe_route": 2}
+   +37s guest[dns=1 https=200] daemons=1 | gate=open wire=ready lease_left=51s open_for=42s max=1800s reason= counts={"closed": 1, "wire_probe_route": 3}
+   +48s guest[dns=1 https=200] daemons=1 | gate=open wire=ready lease_left=53s open_for=53s max=1800s reason= counts={"closed": 1, "wire_probe_route": 4}
+   +60s guest[dns=1 https=200] daemons=1 | gate=open wire=ready lease_left=57s open_for=66s max=1800s reason= counts={"closed": 1, "wire_probe_route": 5}
+   +72s guest[dns=1 https=200] daemons=1 | gate=open wire=ready lease_left=45s open_for=78s max=1800s reason= counts={"closed": 1, "wire_probe_route": 5}
+   +84s guest[dns=1 https=200] daemons=1 | gate=open wire=ready lease_left=48s open_for=89s max=1800s reason= counts={"closed": 1, "wire_probe_route": 6}
+   +96s guest[dns=1 https=200] daemons=1 | gate=open wire=ready lease_left=53s open_for=101s max=1800s reason= counts={"closed": 1, "wire_probe_route": 7}
+   +108s guest[dns=1 https=200] daemons=1 | gate=open wire=ready lease_left=55s open_for=113s max=1800s reason= counts={"closed": 1, "wire_probe_route": 8}
+   +119s guest[dns=1 https=200] daemons=1 | gate=open wire=ready lease_left=43s open_for=125s max=1800s reason= counts={"closed": 1, "wire_probe_route": 9}
+   +131s guest[dns=1 https=200] daemons=1 | gate=open wire=ready lease_left=48s open_for=137s max=1800s reason= counts={"closed": 1, "wire_probe_route": 9}
+   +143s guest[dns=1 https=200] daemons=1 | gate=open wire=ready lease_left=50s open_for=148s max=1800s reason= counts={"closed": 1, "wire_probe_route": 10}
+   +155s guest[dns=1 https=200] daemons=1 | gate=open wire=ready lease_left=52s open_for=162s max=1800s reason= counts={"closed": 1, "wire_probe_route": 11}
+   +168s guest[dns=1 https=200] daemons=1 | gate=open wire=ready lease_left=55s open_for=173s max=1800s reason= counts={"closed": 1, "wire_probe_route": 12}
+   +180s guest[dns=1 https=200] daemons=1 | gate=open wire=ready lease_left=58s open_for=188s max=1800s reason= counts={"closed": 1, "wire_probe_route": 13}
+   +194s guest[dns=1 https=200] daemons=1 | gate=open wire=ready lease_left=46s open_for=200s max=1800s reason= counts={"closed": 1, "wire_probe_route": 13}
+   +206s guest[dns=1 https=200] daemons=1 | gate=open wire=ready lease_left=47s open_for=214s max=1800s reason= counts={"closed": 1, "wire_probe_route": 14}
+   +220s guest[dns=1 https=200] daemons=1 | gate=open wire=ready lease_left=50s open_for=226s max=1800s reason= counts={"closed": 1, "wire_probe_route": 15}
+   +232s guest[dns=1 https=200] daemons=1 | gate=open wire=ready lease_left=53s open_for=237s max=1800s reason= counts={"closed": 1, "wire_probe_route": 16}
+   +244s guest[dns=1 https=200] daemons=1 | gate=open wire=ready lease_left=56s open_for=249s max=1800s reason= counts={"closed": 1, "wire_probe_route": 17}
+   +255s guest[dns=1 https=200] daemons=1 | gate=open wire=ready lease_left=59s open_for=262s max=1800s reason= counts={"closed": 1, "wire_probe_route": 17}
+   +268s guest[dns=1 https=200] daemons=1 | gate=open wire=ready lease_left=46s open_for=274s max=1800s reason= counts={"closed": 1, "wire_probe_route": 18}
+   +280s guest[dns=1 https=200] daemons=1 | gate=open wire=ready lease_left=49s open_for=286s max=1800s reason= counts={"closed": 1, "wire_probe_route": 19}
+   +293s guest[dns=1 https=200] daemons=1 | gate=open wire=ready lease_left=53s open_for=298s max=1800s reason= counts={"closed": 1, "wire_probe_route": 20}
+   +305s guest[dns=1 https=200] daemons=1 | gate=open wire=ready lease_left=55s open_for=311s max=1800s reason= counts={"closed": 1, "wire_probe_route": 21}
+   +317s guest[dns=1 https=200] daemons=1 | gate=open wire=ready lease_left=59s open_for=322s max=1800s reason= counts={"closed": 1, "wire_probe_route": 21}
+   +329s guest[dns=1 https=200] daemons=1 | gate=open wire=ready lease_left=47s open_for=334s max=1800s reason= counts={"closed": 1, "wire_probe_route": 22}
+   +341s guest[dns=1 https=200] daemons=1 | gate=open wire=ready lease_left=50s open_for=346s max=1800s reason= counts={"closed": 1, "wire_probe_route": 23}
+   +353s guest[dns=1 https=200] daemons=1 | gate=open wire=ready lease_left=54s open_for=358s max=1800s reason= counts={"closed": 1, "wire_probe_route": 24}
+   +365s guest[dns=1 https=200] daemons=1 | gate=open wire=ready lease_left=58s open_for=370s max=1800s reason= counts={"closed": 1, "wire_probe_route": 25}
+   +376s guest[dns=1 https=200] daemons=1 | gate=open wire=ready lease_left=45s open_for=383s max=1800s reason= counts={"closed": 1, "wire_probe_route": 26}
+   +390s guest[dns=1 https=200] daemons=1 | gate=open wire=ready lease_left=48s open_for=395s max=1800s reason= counts={"closed": 1, "wire_probe_route": 26}
+   +401s guest[dns=1 https=200] daemons=1 | gate=open wire=ready lease_left=53s open_for=408s max=1800s reason= counts={"closed": 1, "wire_probe_route": 27}
+   +414s guest[dns=1 https=200] daemons=1 | gate=open wire=ready lease_left=53s open_for=419s max=1800s reason= counts={"closed": 1, "wire_probe_route": 28}
+   +426s guest[dns=1 https=200] daemons=1 | gate=open wire=ready lease_left=58s open_for=431s max=1800s reason= counts={"closed": 1, "wire_probe_route": 29}
+   +438s guest[dns=1 https=200] daemons=1 | gate=open wire=ready lease_left=59s open_for=444s max=1800s reason= counts={"closed": 1, "wire_probe_route": 30}
+   +450s guest[dns=1 https=200] daemons=1 | gate=open wire=ready lease_left=48s open_for=456s max=1800s reason= counts={"closed": 1, "wire_probe_route": 30}
+   gate-close rc=0 in 1s: gate: closed; daemons left: 0, after about 0s
+   guest after the close: dns=1 https=000
+   proxy-stop rc=0
+== done 23:21:28

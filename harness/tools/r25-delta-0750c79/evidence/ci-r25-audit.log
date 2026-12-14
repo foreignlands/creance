@@ -1,0 +1,1264 @@
+== platform: Darwin/arm64 (cfg-gated code for other platforms is NOT compiled here) ==
+== fmt ==
+== clippy ==
+   Compiling proc-macro2 v1.0.107
+   Compiling libc v0.2.191
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.27
+    Checking cfg-if v1.0.5
+    Checking typenum v1.20.1
+    Checking stable_deref_trait v1.2.1
+   Compiling getrandom v0.4.3
+    Checking rand_core v0.10.1
+   Compiling shlex v2.0.1
+   Compiling find-msvc-tools v0.1.15
+    Checking writeable v0.6.4
+    Checking litemap v0.8.3
+    Checking utf_types v1.0.0
+   Compiling serde_core v1.0.229
+   Compiling icu_properties_data v2.4.0
+   Compiling icu_normalizer_data v2.4.0
+    Checking cmov v0.5.4
+    Checking zeroize v1.9.2
+   Compiling version_check v0.9.5
+   Compiling cc v1.11.2
+   Compiling zmij v1.0.23
+    Checking smallvec v1.16.5
+    Checking utf8_iter v1.1.0
+   Compiling serde_json v1.0.154
+    Checking rustls-pki-types v1.16.0
+    Checking ctutils v0.4.8
+    Checking itoa v1.0.19
+   Compiling generic-array v0.14.7
+    Checking untrusted v0.9.0
+   Compiling getrandom v0.3.4
+    Checking core-foundation-sys v0.8.7
+    Checking memchr v2.8.3
+   Compiling rustls v0.23.46
+   Compiling zerocopy v0.8.63
+    Checking hybrid-array v0.4.15
+    Checking percent-encoding v2.3.2
+    Checking bitflags v2.13.2
+    Checking webpki-roots v1.0.12
+    Checking form_urlencoded v1.2.2
+    Checking once_cell v1.21.4
+    Checking subtle v2.6.1
+    Checking webpki-roots v0.26.11
+   Compiling serde v1.0.229
+    Checking base64ct v1.8.3
+    Checking log v0.4.35
+    Checking hashbrown v0.17.1
+    Checking equivalent v1.0.3
+    Checking ryu v1.0.23
+    Checking unsafe-libyaml v0.2.11
+    Checking keyring-core v1.1.0
+    Checking hex v0.4.3
+    Checking block-buffer v0.12.1
+    Checking inout v0.2.6
+    Checking base64 v0.23.1
+    Checking base64 v0.22.1
+    Checking utf8parse v0.2.2
+    Checking is_terminal_polyfill v1.70.2
+    Checking anstyle-query v1.1.5
+   Compiling rustix v1.1.6
+    Checking anstyle-parse v1.0.0
+    Checking colorchoice v1.0.5
+   Compiling thiserror v2.0.21
+    Checking indexmap v2.14.2
+    Checking anstyle v1.0.14
+   Compiling heck v0.5.0
+    Checking clap_lex v1.1.2
+   Compiling termcolor v1.4.1
+    Checking strsim v0.11.1
+    Checking anstream v1.0.0
+   Compiling ring v0.17.14
+    Checking block-buffer v0.10.4
+    Checking crypto-common v0.1.7
+    Checking getrandom v0.2.17
+    Checking security-framework-sys v2.17.0
+    Checking core-foundation v0.10.1
+    Checking cpufeatures v0.2.17
+   Compiling syn v3.0.10
+   Compiling syn v2.0.119
+    Checking errno v0.3.15
+    Checking clap_builder v4.6.7
+    Checking crypto-common v0.2.2
+    Checking phc v0.6.1
+    Checking rand_core v0.9.5
+    Checking digest v0.10.7
+    Checking security-framework v3.7.0
+    Checking sha2 v0.10.9
+    Checking password-hash v0.6.1
+    Checking universal-hash v0.6.1
+    Checking cipher v0.5.2
+    Checking digest v0.11.3
+    Checking aead v0.6.1
+    Checking poly1305 v0.9.1
+    Checking blake2 v0.11.0
+    Checking chacha20 v0.10.2
+    Checking apple-native-keyring-store v1.0.3
+    Checking argon2 v0.6.0
+    Checking chacha20poly1305 v0.11.0
+    Checking keyring v4.2.0
+    Checking fs4 v1.1.1
+    Checking ppv-lite86 v0.2.21
+   Compiling ts-rs-macros v12.0.1
+   Compiling synstructure v0.14.0
+    Checking rand_chacha v0.9.0
+    Checking rand v0.9.5
+   Compiling zerovec-derive v0.11.7
+   Compiling displaydoc v0.2.7
+   Compiling serde_derive v1.0.229
+   Compiling thiserror-impl v2.0.21
+   Compiling clap_derive v4.6.8
+   Compiling zerofrom-derive v0.1.8
+   Compiling yoke-derive v0.8.4
+    Checking zerofrom v0.1.8
+    Checking clap v4.6.8
+    Checking yoke v0.8.4
+    Checking rustls-webpki v0.103.17
+    Checking ts-rs v12.0.1
+    Checking zerovec v0.11.9
+    Checking zerotrie v0.2.5
+    Checking serde_yaml v0.9.34+deprecated
+    Checking tinystr v0.8.5
+    Checking potential_utf v0.1.6
+    Checking icu_collections v2.4.0
+    Checking icu_locale_core v2.4.0
+    Checking icu_provider v2.4.0
+    Checking icu_normalizer v2.4.0
+    Checking icu_properties v2.4.0
+    Checking idna_adapter v1.2.2
+    Checking idna v1.1.0
+    Checking url v2.5.8
+    Checking creance-net v0.10.0 (/Users/shenyiyu/Documents/devin/creance-audit/crates/creance-net)
+    Checking creance-vm v0.10.0 (/Users/shenyiyu/Documents/devin/creance-audit/crates/creance-vm)
+    Checking creance-proxy v0.10.0 (/Users/shenyiyu/Documents/devin/creance-audit/crates/creance-proxy)
+    Checking creance-gate v0.10.0 (/Users/shenyiyu/Documents/devin/creance-audit/crates/creance-gate)
+    Checking creance v0.10.0 (/Users/shenyiyu/Documents/devin/creance-audit/crates/creance)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 6.88s
+== msrv ==
+MSRV toolchain 1.88 unavailable (offline?) — cargo still enforces rust-version on this build
+== rustdoc ==
+    Checking creance-net v0.10.0 (/Users/shenyiyu/Documents/devin/creance-audit/crates/creance-net)
+ Documenting creance-net v0.10.0 (/Users/shenyiyu/Documents/devin/creance-audit/crates/creance-net)
+    Checking creance-vm v0.10.0 (/Users/shenyiyu/Documents/devin/creance-audit/crates/creance-vm)
+ Documenting creance-vm v0.10.0 (/Users/shenyiyu/Documents/devin/creance-audit/crates/creance-vm)
+    Checking creance-proxy v0.10.0 (/Users/shenyiyu/Documents/devin/creance-audit/crates/creance-proxy)
+ Documenting creance-proxy v0.10.0 (/Users/shenyiyu/Documents/devin/creance-audit/crates/creance-proxy)
+    Checking creance-gate v0.10.0 (/Users/shenyiyu/Documents/devin/creance-audit/crates/creance-gate)
+ Documenting creance-gate v0.10.0 (/Users/shenyiyu/Documents/devin/creance-audit/crates/creance-gate)
+ Documenting creance v0.10.0 (/Users/shenyiyu/Documents/devin/creance-audit/crates/creance)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.24s
+   Generated /Users/shenyiyu/Documents/devin/creance-audit/target/doc/creance/index.html and 4 other files
+== ui gates ==
+   Compiling cfg-if v1.0.5
+   Compiling typenum v1.20.1
+   Compiling stable_deref_trait v1.2.1
+   Compiling rand_core v0.10.1
+   Compiling cmov v0.5.4
+   Compiling writeable v0.6.4
+   Compiling litemap v0.8.3
+   Compiling utf_types v1.0.0
+   Compiling libc v0.2.191
+   Compiling zeroize v1.9.2
+   Compiling icu_properties_data v2.4.0
+   Compiling icu_normalizer_data v2.4.0
+   Compiling serde_core v1.0.229
+   Compiling core-foundation-sys v0.8.7
+   Compiling zerofrom v0.1.8
+   Compiling bitflags v2.13.2
+   Compiling smallvec v1.16.5
+   Compiling itoa v1.0.19
+   Compiling rustls-pki-types v1.16.0
+   Compiling yoke v0.8.4
+   Compiling ctutils v0.4.8
+   Compiling untrusted v0.9.0
+   Compiling zmij v1.0.23
+   Compiling zerocopy v0.8.63
+   Compiling memchr v2.8.3
+   Compiling utf8_iter v1.1.0
+   Compiling base64ct v1.8.3
+   Compiling percent-encoding v2.3.2
+   Compiling log v0.4.35
+   Compiling hashbrown v0.17.1
+   Compiling subtle v2.6.1
+   Compiling equivalent v1.0.3
+   Compiling zerovec v0.11.9
+   Compiling zerotrie v0.2.5
+   Compiling form_urlencoded v1.2.2
+   Compiling keyring-core v1.1.0
+   Compiling once_cell v1.21.4
+   Compiling ryu v1.0.23
+   Compiling utf8parse v0.2.2
+   Compiling webpki-roots v1.0.12
+   Compiling unsafe-libyaml v0.2.11
+   Compiling anstyle-parse v1.0.0
+   Compiling webpki-roots v0.26.11
+   Compiling is_terminal_polyfill v1.70.2
+   Compiling anstyle-query v1.1.5
+   Compiling hex v0.4.3
+   Compiling base64 v0.23.1
+   Compiling getrandom v0.4.3
+   Compiling getrandom v0.2.17
+   Compiling core-foundation v0.10.1
+   Compiling getrandom v0.3.4
+   Compiling security-framework-sys v2.17.0
+   Compiling cpufeatures v0.2.17
+   Compiling indexmap v2.14.2
+   Compiling hybrid-array v0.4.15
+   Compiling tinystr v0.8.5
+   Compiling potential_utf v0.1.6
+   Compiling generic-array v0.14.7
+   Compiling ring v0.17.14
+   Compiling rand_core v0.9.5
+   Compiling phc v0.6.1
+   Compiling colorchoice v1.0.5
+   Compiling anstyle v1.0.14
+   Compiling icu_collections v2.4.0
+   Compiling icu_locale_core v2.4.0
+   Compiling security-framework v3.7.0
+   Compiling errno v0.3.15
+   Compiling clap_lex v1.1.2
+   Compiling anstream v1.0.0
+   Compiling base64 v0.22.1
+   Compiling password-hash v0.6.1
+   Compiling strsim v0.11.1
+   Compiling rustix v1.1.6
+   Compiling thiserror v2.0.21
+   Compiling crypto-common v0.2.2
+   Compiling block-buffer v0.12.1
+   Compiling inout v0.2.6
+   Compiling block-buffer v0.10.4
+   Compiling crypto-common v0.1.7
+   Compiling clap_builder v4.6.7
+   Compiling digest v0.10.7
+   Compiling sha2 v0.10.9
+   Compiling icu_provider v2.4.0
+   Compiling serde_json v1.0.154
+   Compiling serde v1.0.229
+   Compiling apple-native-keyring-store v1.0.3
+   Compiling digest v0.11.3
+   Compiling universal-hash v0.6.1
+   Compiling cipher v0.5.2
+   Compiling rustls-webpki v0.103.17
+   Compiling aead v0.6.1
+   Compiling icu_normalizer v2.4.0
+   Compiling icu_properties v2.4.0
+   Compiling blake2 v0.11.0
+   Compiling poly1305 v0.9.1
+   Compiling keyring v4.2.0
+   Compiling chacha20 v0.10.2
+   Compiling fs4 v1.1.1
+   Compiling serde_yaml v0.9.34+deprecated
+   Compiling argon2 v0.6.0
+   Compiling chacha20poly1305 v0.11.0
+   Compiling rustls v0.23.46
+   Compiling ts-rs v12.0.1
+   Compiling clap v4.6.8
+   Compiling idna_adapter v1.2.2
+   Compiling idna v1.1.0
+   Compiling ppv-lite86 v0.2.21
+   Compiling url v2.5.8
+   Compiling rand_chacha v0.9.0
+   Compiling rand v0.9.5
+   Compiling creance-net v0.10.0 (/Users/shenyiyu/Documents/devin/creance-audit/crates/creance-net)
+   Compiling creance-vm v0.10.0 (/Users/shenyiyu/Documents/devin/creance-audit/crates/creance-vm)
+   Compiling creance-proxy v0.10.0 (/Users/shenyiyu/Documents/devin/creance-audit/crates/creance-proxy)
+   Compiling creance-gate v0.10.0 (/Users/shenyiyu/Documents/devin/creance-audit/crates/creance-gate)
+   Compiling creance v0.10.0 (/Users/shenyiyu/Documents/devin/creance-audit/crates/creance)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 5.48s
+     Running unittests src/lib.rs (target/debug/build/creance/17ce5fdcae2a2459/out/creance-17ce5fdcae2a2459)
+
+running 1 test
+test api::tests::typescript_types_are_fresh ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 102 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (target/debug/build/creance/0a057cce81403b25/out/creance-0a057cce81403b25)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+     Running tests/runtime_mode.rs (target/debug/build/creance/0873931ef44f7219/out/runtime_mode-0873931ef44f7219)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+     Running tests/util.rs (target/debug/build/creance/e00d39716129cea5/out/util-e00d39716129cea5)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/workbench.rs (target/debug/build/creance/5cf1b312eb688e9d/out/workbench-5cf1b312eb688e9d)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+
+> creance-ui@0.10.0 typecheck
+> tsc --noEmit
+
+
+ RUN  v2.1.8 /Users/shenyiyu/Documents/devin/creance-audit/ui
+
+ ✓ src/ui/__tests__/token-discipline.test.ts (1 test) 1ms
+ ✓ src/ui/__tests__/contrast.test.ts (72 tests) 6ms
+ ✓ src/ui/__tests__/command-palette.test.ts (4 tests) 2ms
+
+ Test Files  3 passed (3)
+      Tests  77 passed (77)
+   Start at  00:17:18
+   Duration  275ms (transform 91ms, setup 0ms, collect 132ms, tests 9ms, environment 0ms, prepare 118ms)
+
+check-ui-dist: ui/dist fresh
+== semver ==
+cargo-semver-checks not installed — API drift check skipped
+== probe inventory ==
+probe inventory: bidirectional diff empty (guest 12 code ids, host 9)
+== app lock ==
+   Compiling proc-macro2 v1.0.107
+   Compiling unicode-ident v1.0.27
+   Compiling quote v1.0.47
+   Compiling libc v0.2.191
+   Compiling serde_core v1.0.229
+   Compiling shlex v2.0.1
+   Compiling find-msvc-tools v0.1.15
+    Checking cfg-if v1.0.5
+   Compiling icu_normalizer_data v2.4.0
+   Compiling icu_properties_data v2.4.0
+   Compiling zmij v1.0.23
+   Compiling siphasher v1.0.4
+   Compiling fastrand v2.5.0
+   Compiling stable_deref_trait v1.2.1
+   Compiling memchr v2.8.3
+   Compiling serde v1.0.229
+   Compiling cc v1.11.3
+   Compiling smallvec v1.16.6
+   Compiling thiserror v2.0.21
+   Compiling phf_shared v0.13.1
+    Checking typenum v1.20.1
+   Compiling itoa v1.0.19
+   Compiling phf_generator v0.13.1
+    Checking writeable v0.6.4
+   Compiling typeid v1.0.3
+    Checking litemap v0.8.3
+   Compiling num-conv v0.2.2
+    Checking utf_types v1.0.0
+   Compiling time-core v0.1.9
+   Compiling phf_codegen v0.13.1
+   Compiling strsim v0.11.1
+   Compiling objc2 v0.6.5
+   Compiling bitflags v2.13.2
+    Checking utf8_iter v1.1.0
+   Compiling getrandom v0.4.3
+   Compiling serde_json v1.0.154
+   Compiling ident_case v1.0.1
+   Compiling version_check v0.9.5
+    Checking rand_core v0.10.1
+   Compiling erased-serde v0.4.11
+    Checking objc2-encode v4.1.0
+   Compiling parking_lot_core v0.9.12
+    Checking hybrid-array v0.4.15
+   Compiling scopeguard v1.2.0
+   Compiling new_debug_unreachable v1.0.6
+   Compiling lock_api v0.4.14
+   Compiling anyhow v1.0.105
+   Compiling precomputed-hash v0.1.1
+   Compiling objc2-exception-helper v0.1.1
+    Checking core-foundation-sys v0.8.7
+    Checking percent-encoding v2.3.2
+   Compiling syn v3.0.10
+   Compiling syn v2.0.119
+   Compiling string_cache_codegen v0.6.1
+   Compiling winnow v1.0.5
+    Checking form_urlencoded v1.2.3
+    Checking crypto-common v0.2.2
+   Compiling toml_writer v1.2.0+spec-1.1.0
+   Compiling autocfg v1.5.1
+    Checking cmov v0.5.4
+   Compiling dtoa v1.0.11
+   Compiling crc32fast v1.5.5
+   Compiling web_atoms v0.2.6
+   Compiling toml_parser v1.1.6+spec-1.1.0
+   Compiling log v0.4.35
+    Checking ctutils v0.4.8
+   Compiling indexmap v1.9.3
+   Compiling parking_lot v0.12.5
+   Compiling dtoa-short v0.3.5
+    Checking core-foundation v0.10.1
+   Compiling tendril v0.5.1
+   Compiling selectors v0.38.0
+   Compiling aho-corasick v1.1.5
+   Compiling camino v1.2.6
+   Compiling string_cache v0.9.0
+   Compiling alloc-no-stdlib v3.0.0
+   Compiling semver v1.0.28
+   Compiling serde_spanned v1.1.3
+   Compiling toml_datetime v1.1.3+spec-1.1.0
+   Compiling uuid v1.29.3
+   Compiling regex-syntax v0.8.12
+   Compiling alloc-stdlib v0.3.0
+   Compiling toml v1.2.2+spec-1.1.0
+   Compiling servo_arc v0.4.3
+   Compiling fnv v1.0.7
+   Compiling schemars v0.8.22
+   Compiling powerfmt v0.2.1
+   Compiling bit-vec v0.8.0
+    Checking hashbrown v0.17.2
+   Compiling rustc-hash v2.1.3
+   Compiling hashbrown v0.12.3
+   Compiling deranged v0.5.9
+   Compiling equivalent v1.0.3
+   Compiling web-time v1.1.0
+   Compiling cfb v0.14.0
+   Compiling bit-set v0.8.0
+    Checking indexmap v2.14.2
+   Compiling brotli-decompressor v6.4.0
+    Checking block-buffer v0.12.1
+   Compiling ring v0.17.14
+   Compiling generic-array v0.14.7
+   Compiling quick-xml v0.42.0
+   Compiling foldhash v0.2.0
+   Compiling same-file v1.0.6
+   Compiling time v0.3.55
+   Compiling heck v0.5.0
+    Checking zeroize v1.9.2
+   Compiling bytes v1.12.2
+   Compiling dyn-clone v1.0.20
+   Compiling getrandom v0.3.4
+   Compiling regex-automata v0.4.19
+   Compiling dunce v1.0.5
+   Compiling tauri-utils v2.10.4
+   Compiling serde_derive_internals v0.29.1
+   Compiling base64 v0.23.1
+   Compiling base64 v0.21.7
+    Checking rustls-pki-types v1.16.0
+    Checking objc2-core-foundation v0.3.2
+    Checking block2 v0.6.2
+   Compiling synstructure v0.14.0
+   Compiling darling_core v0.24.1
+   Compiling http v1.5.0
+   Compiling brotli v9.1.3
+   Compiling walkdir v2.5.1
+   Compiling serde-untagged v0.1.9
+   Compiling infer v0.22.0
+   Compiling simd-adler32 v0.3.10
+   Compiling glob v0.3.4
+    Checking objc2-foundation v0.3.2
+   Compiling ctor v1.0.14
+    Checking once_cell v1.21.4
+   Compiling zerocopy v0.8.64
+    Checking inout v0.2.6
+    Checking getrandom v0.2.17
+   Compiling time-macros v0.2.32
+   Compiling adler2 v2.0.1
+   Compiling crossbeam-utils v0.8.23
+   Compiling phf_macros v0.13.1
+   Compiling derive_more-impl v2.1.1
+   Compiling schemars_derive v0.8.22
+   Compiling zerofrom-derive v0.1.8
+   Compiling yoke-derive v0.8.4
+   Compiling serde_derive v1.0.229
+   Compiling zerovec-derive v0.11.7
+   Compiling displaydoc v0.2.7
+   Compiling thiserror-impl v2.0.21
+   Compiling phf v0.13.1
+   Compiling cssparser-macros v0.7.1
+   Compiling derive_more v2.1.1
+   Compiling regex v1.13.2
+    Checking untrusted v0.9.0
+    Checking zerofrom v0.1.8
+   Compiling cssparser v0.37.0
+   Compiling darling_macro v0.24.1
+    Checking security-framework-sys v2.17.0
+   Compiling darling v0.24.1
+    Checking yoke v0.8.4
+   Compiling markup5ever v0.39.0
+    Checking base64ct v1.8.3
+   Compiling html5ever v0.39.0
+   Compiling rustls v0.23.46
+    Checking phc v0.6.1
+    Checking security-framework v3.7.0
+   Compiling serde_with_macros v3.25.0
+    Checking zerovec v0.11.9
+    Checking zerotrie v0.2.5
+    Checking crypto-common v0.1.7
+    Checking rustls-webpki v0.103.17
+    Checking block-buffer v0.10.4
+   Compiling serde_with v3.25.0
+    Checking objc2-quartz-core v0.3.2
+   Compiling miniz_oxide v0.9.1
+    Checking cipher v0.5.2
+    Checking rand_core v0.9.5
+    Checking webpki-roots v1.0.12
+    Checking digest v0.11.3
+   Compiling dom_query v0.28.0
+    Checking dpi v0.1.2
+   Compiling cargo-platform v0.1.9
+   Compiling swift-rs v1.0.9
+   Compiling jsonptr v0.7.1
+    Checking objc2-app-kit v0.3.2
+   Compiling plist v1.10.4
+    Checking tinystr v0.8.5
+    Checking potential_utf v0.1.6
+   Compiling cargo_metadata v0.19.2
+    Checking keyring-core v1.1.0
+    Checking icu_locale_core v2.4.0
+    Checking icu_collections v2.4.0
+   Compiling json-patch v4.2.0
+    Checking ppv-lite86 v0.2.21
+    Checking universal-hash v0.6.1
+   Compiling cookie v0.18.3
+    Checking subtle v2.6.1
+    Checking raw-window-handle v0.6.2
+    Checking icu_provider v2.4.0
+   Compiling flate2 v1.1.11
+    Checking poly1305 v0.9.1
+    Checking rand_chacha v0.9.0
+    Checking icu_properties v2.4.0
+    Checking icu_normalizer v2.4.0
+    Checking apple-native-keyring-store v1.0.3
+    Checking blake2 v0.11.0
+    Checking webpki-roots v0.26.11
+    Checking chacha20 v0.10.2
+    Checking digest v0.10.7
+    Checking crossbeam-channel v0.5.17
+    Checking password-hash v0.6.1
+   Compiling foreign-types-macros v0.2.4
+   Compiling miniz_oxide v0.8.9
+    Checking aead v0.6.1
+   Compiling fdeflate v0.3.7
+   Compiling rustc_version v0.4.1
+    Checking cpufeatures v0.2.17
+    Checking ryu v1.0.23
+   Compiling option-ext v0.2.0
+    Checking unsafe-libyaml v0.2.11
+   Compiling const-oid v0.10.3
+    Checking idna_adapter v1.2.2
+    Checking utf8parse v0.2.2
+    Checking foreign-types-shared v0.3.1
+    Checking idna v1.1.0
+    Checking anstyle-parse v1.0.0
+    Checking dirs-sys v0.5.0
+    Checking foreign-types v0.5.0
+    Checking sha2 v0.10.9
+   Compiling png v0.18.1
+   Compiling embed-resource v3.0.12
+    Checking chacha20poly1305 v0.11.0
+    Checking url v2.5.9
+    Checking serde_yaml v0.9.34+deprecated
+    Checking argon2 v0.6.0
+   Compiling wry v0.57.3
+    Checking keyring v4.2.0
+    Checking urlpattern v0.6.0
+    Checking rand v0.9.5
+    Checking core-graphics-types v0.2.0
+    Checking creance-net v0.10.0 (/Users/shenyiyu/Documents/devin/creance-audit/crates/creance-net)
+   Compiling cpufeatures v0.3.1
+   Compiling rustix v1.1.6
+    Checking anstyle v1.0.14
+    Checking anstyle-query v1.1.5
+   Compiling byteorder v1.5.0
+    Checking colorchoice v1.0.5
+    Checking hex v0.4.3
+   Compiling tauri-runtime v2.12.4
+    Checking is_terminal_polyfill v1.70.2
+   Compiling muda v0.20.0
+   Compiling sha2 v0.11.1
+    Checking core-graphics v0.25.0
+    Checking anstream v1.0.0
+   Compiling ico v0.6.0
+    Checking creance-vm v0.10.0 (/Users/shenyiyu/Documents/devin/creance-audit/crates/creance-vm)
+   Compiling tauri-winres v0.3.7
+   Compiling dirs v7.0.0
+   Compiling cargo_toml v1.0.1
+    Checking keyboard-types v0.8.3
+    Checking dispatch2 v0.3.1
+    Checking errno v0.3.15
+   Compiling tauri-runtime-wry v2.12.5
+   Compiling static_vcruntime v3.0.0
+    Checking clap_lex v1.1.2
+    Checking base64 v0.22.1
+   Compiling tray-icon v0.25.1
+   Compiling termcolor v1.4.1
+   Compiling clap_derive v4.6.9
+   Compiling serialize-to-javascript-impl v0.1.2
+    Checking clap_builder v4.6.7
+    Checking objc2-core-graphics v0.3.2
+    Checking pin-project-lite v0.2.18
+   Compiling serde_repr v0.1.21
+    Checking creance-proxy v0.10.0 (/Users/shenyiyu/Documents/devin/creance-audit/crates/creance-proxy)
+    Checking tokio v1.54.1
+    Checking embed_plist v1.2.2
+   Compiling ts-rs-macros v12.0.1
+    Checking mime v0.3.18
+    Checking serialize-to-javascript v0.1.2
+    Checking objc2-web-kit v0.3.2
+    Checking tao v0.37.3
+    Checking window-vibrancy v0.8.1
+    Checking creance-gate v0.10.0 (/Users/shenyiyu/Documents/devin/creance-audit/crates/creance-gate)
+    Checking fs4 v1.1.1
+    Checking clap v4.6.9
+    Checking ts-rs v12.0.1
+    Checking creance v0.10.0 (/Users/shenyiyu/Documents/devin/creance-audit/crates/creance)
+   Compiling tauri-codegen v2.7.6
+   Compiling tauri-build v2.7.6
+   Compiling tauri v2.12.7
+   Compiling tauri-macros v2.7.6
+   Compiling creance-app v0.10.0 (/Users/shenyiyu/Documents/devin/creance-audit/app)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 14.06s
+== test ==
+   Compiling creance-net v0.10.0 (/Users/shenyiyu/Documents/devin/creance-audit/crates/creance-net)
+   Compiling creance-vm v0.10.0 (/Users/shenyiyu/Documents/devin/creance-audit/crates/creance-vm)
+   Compiling creance-proxy v0.10.0 (/Users/shenyiyu/Documents/devin/creance-audit/crates/creance-proxy)
+   Compiling creance-gate v0.10.0 (/Users/shenyiyu/Documents/devin/creance-audit/crates/creance-gate)
+   Compiling creance v0.10.0 (/Users/shenyiyu/Documents/devin/creance-audit/crates/creance)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.41s
+     Running unittests src/lib.rs (target/debug/build/creance/17ce5fdcae2a2459/out/creance-17ce5fdcae2a2459)
+
+running 103 tests
+test agents::tests::commands_carry_no_shell_interpolation_points ... ok
+test agents::tests::nothing_the_guest_cannot_install_is_offered_for_install ... ok
+test agents::tests::an_installable_agent_is_looked_for_where_its_installer_puts_it ... ok
+test cmds::vm::tests::guest_calls_name_a_budget_when_the_default_does_not_fit ... ok
+test agents::tests::the_panel_and_the_terminal_go_through_the_registry ... ok
+test agents::tests::registry_ids_unique_and_kinds_valid ... ok
+test api::tests::wire_shape_snapshots ... ok
+test api::tests::typescript_types_are_fresh ... ok
+test apply::tests::declaration_validation_rejects_weak_seeds_and_bad_versions ... ok
+test apply::tests::apply_derives_identity_and_is_deterministic ... ok
+test cmds::vm::tests::setup_invalidation_removes_stale_security_evidence ... ok
+test escape::tests::guest_probe_collection_rejects_unknown_and_conflicting_answers ... ok
+test cmds::vm::tests::the_gate_material_lands_private_or_the_script_does_not_end_well ... ok
+test escape::tests::guest_probe_lines_parse_into_report_items ... ok
+test escape::tests::hex48_scanner_matches_exact_token_shapes_only ... ok
+test escape::tests::guest_script_is_posix_and_flags_every_probe ... ok
+test diagnose::tests::diagnose_covers_the_essentials ... ok
+test escape::tests::security_report_counts_the_wire_shape ... ok
+test escape::tests::mount_counting_fail_closes_on_anything_it_cannot_judge ... ok
+test escape::tests::exact_private_serve_tokens_are_issued_but_lookalikes_do_not_launder ... ok
+test evidence::tests::grant_checks_carry_the_observation ... ok
+test evidence::tests::trace_parses_to_a_location ... ok
+test evidence::tests::trace_without_evidence_is_an_error_not_a_guess ... ok
+test gateopen::tests::no_caller_reports_success_without_the_guest ... ok
+test gateopen::tests::the_flow_waits_for_the_daemons_record_before_reading_it ... ok
+test gateopen::tests::the_wait_does_not_settle_for_host_side_almost_ready ... ok
+test gateopen::tests::the_wait_ends_on_ready_and_returns_it ... ok
+test gateopen::tests::the_wait_ends_when_the_gate_closes_under_it ... ok
+test cmds::vm::tests::stopped_instance_detection_requires_a_marker ... ok
+test gateopen::tests::the_wire_line_says_what_the_guest_said ... ok
+test escape::tests::guest_drift_has_no_wash_path ... ok
+test lifecycle::tests::second_open_file_description_cannot_take_held_lock ... ok
+test readiness::tests::a_fact_the_backend_does_not_have_is_never_green ... ok
+test readiness::tests::a_missing_agent_cli_is_a_reminder ... ok
+test readiness::tests::a_missing_egress_core_is_red_not_ready ... ok
+test readiness::tests::an_authorization_about_to_run_out_is_announced ... ok
+test readiness::tests::everything_there_and_fine_is_ready ... ok
+test readiness::tests::nothing_set_up_is_grey_with_the_way_forward ... ok
+test readiness::tests::on_its_way_is_not_ready_and_not_red ... ok
+test readiness::tests::reminders_are_counted_and_the_worst_leads ... ok
+test readiness::tests::the_environment_itself_blocks_work ... ok
+test readiness::tests::the_facts_come_from_what_the_status_already_reports ... ok
+test readiness::tests::the_network_is_red_when_the_agent_cannot_work_online ... ok
+test readiness::tests::the_security_check_is_a_reminder_when_old_and_red_when_it_failed ... ok
+test readiness::tests::the_verdict_is_green_only_through_the_judgement ... ok
+test serve::tests::a_command_that_ran_out_of_its_budget_is_an_error_not_an_output ... ok
+test escape::tests::gate_probe_demands_a_live_daemon ... ok
+test serve::tests::a_mutation_is_refused_before_its_body_is_read ... ok
+test serve::tests::a_presented_token_is_compared_in_one_place ... ok
+test escape::tests::fresh_profile_is_contained_or_unenforced ... ok
+test escape::tests::subscription_content_cannot_forge_the_verdict ... ok
+test serve::tests::check_returns_structured_stage_failure_before_network_io ... ok
+test escape::tests::fingerprint_probe_compares_against_the_setup_stamp ... ok
+test serve::tests::every_guest_call_from_the_workbench_waits_within_a_budget ... ok
+test serve::tests::exit_evidence_roundtrips_through_private_state ... ok
+test serve::tests::finishing_up_publishes_terminal_event_and_clears_in_flight ... ok
+test agents::tests::installs_at_once_do_not_share_a_download ... ok
+test serve::tests::a_talkative_guest_command_keeps_only_the_head_of_its_output ... ok
+test serve::tests::job_state_deduplicates_and_terminal_event_releases_exact_run ... ok
+test serve::tests::loopback_gate_unit ... ok
+test serve::tests::mutation_token_gate ... ok
+test serve::tests::network_verify_rejects_empty_node_before_mutating ... ok
+test serve::tests::options_preflight_is_not_answered ... ok
+test serve::tests::running_instance_requires_a_live_instance_marker ... ok
+test serve::tests::html_responses_carry_security_headers ... ok
+test serve::tests::runtime_status_reports_only_a_matching_valid_boot_contract ... ok
+test gateopen::tests::wait_for_returns_the_first_answer_and_gives_up_on_a_budget ... ok
+test serve::tests::the_shell_the_workbench_runs_commands_in_reads_no_startup_file ... ok
+test serve::tests::setup_progress_endpoint_reads_the_profile_marker ... ok
+test cmds::vm::tests::the_gate_material_is_asked_for_until_the_guest_takes_it ... ok
+test serve::tests::transfer_encoding_is_rejected ... ok
+test serve::tests::verified_bound_policy_rejects_mainland_and_unbound_observations ... ok
+test serve::tests::websocket_gate_is_one_gate_for_both_channels ... ok
+test escape::tests::host_only_config_changes_keep_the_probe_green ... ok
+test serve::tests::workbench_escapes_subscription_controlled_fields ... ok
+test serve::tests::workbench_calls_only_real_routes ... ok
+test term::tests::handshake_requires_upgrade_and_sane_key ... ok
+test term::tests::output_ack_parser_accepts_only_the_control_shape ... ok
+test serve::tests::config_reset_backs_up_malformed_json_and_restores_default ... ok
+test toolchain::tests::an_answer_is_read_only_when_it_ran_to_its_end ... ok
+test toolchain::tests::the_question_is_the_first_boot_audit_closed_by_the_last_line ... ok
+test toolchain::tests::the_record_holds_the_answer_in_the_audit_s_words ... ok
+test toolchain::tests::the_user_is_told_what_is_missing_and_what_can_still_be_done ... ok
+test toolchain::tests::up_asks_the_guest_and_the_record_follows_the_answer ... ok
+test ws::tests::accept_key_rfc6455_vector ... ok
+test ws::tests::frame_roundtrip_masked ... ok
+test ws::tests::sha1_rfc_vector ... ok
+test ws::tests::write_frame_shapes ... ok
+test toolchain::tests::a_program_planted_by_the_session_user_is_not_an_installed_part ... ok
+test escape::tests::stray_token_shaped_secrets_are_escaped ... ok
+test serve::tests::security_report_roundtrips_into_status ... ok
+test serve::tests::a_guest_command_that_never_answers_is_given_up_at_its_budget ... ok
+test serve::tests::token_bearing_html_requires_loopback_host ... ok
+test agents::tests::installers_refuse_what_is_not_a_script ... ok
+test serve::tests::first_run_routing_is_ready_based_and_init_is_idempotent ... ok
+test term::tests::flow_control_blocks_at_high_watermark_and_close_unblocks ... ok
+test gateopen::tests::the_wait_follows_the_guest_from_unconfirmed_to_confirmed ... ok
+test serve::tests::the_status_carries_a_verdict_next_to_the_onboarding_marker ... ok
+test serve::tests::a_straggler_holding_the_pipes_does_not_hold_the_caller ... ok
+test agents::tests::the_bare_terminal_finds_what_the_panel_installed ... ok
+test escape::tests::extra_mount_is_escaped_in_every_yaml_spelling ... ok
+test agents::tests::each_installer_s_directory_is_one_the_panel_looks_in ... ok
+test agents::tests::a_command_under_the_home_directory_is_found_and_started ... ok
+
+test result: ok. 103 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.58s
+
+     Running unittests src/main.rs (target/debug/build/creance/0a057cce81403b25/out/creance-0a057cce81403b25)
+
+running 1 test
+test up_gate_tests::provisioned_marker_only_after_verdict ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/runtime_mode.rs (target/debug/build/creance/0873931ef44f7219/out/runtime_mode-0873931ef44f7219)
+
+running 1 test
+test runtime_mode_none_is_rejected_on_macos ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.51s
+
+     Running tests/util.rs (target/debug/build/creance/e00d39716129cea5/out/util-e00d39716129cea5)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/workbench.rs (target/debug/build/creance/5cf1b312eb688e9d/out/workbench-5cf1b312eb688e9d)
+
+running 1 test
+test workbench_end_to_end ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.33s
+
+     Running unittests src/lib.rs (target/debug/build/creance-gate/0cef1cb731f4d8ef/out/creance_gate-0cef1cb731f4d8ef)
+
+running 67 tests
+test gate::probe::tests::a_late_answer_of_an_earlier_authorization_displaces_nothing ... ok
+test gate::probe::tests::a_verdict_belongs_to_the_authorization_that_asked ... ok
+test gate::probe::tests::repairs_are_budgeted_per_authorization_and_spaced_out ... ok
+test gate::probe::tests::tick_judges_only_answers_of_the_current_authorization ... ok
+test gate::probe::tests::tick_probes_the_first_tick_of_an_authorization_once_the_host_is_ready ... ok
+test gate::probe::tests::host_facts_keep_their_meaning_whatever_the_guest_says ... ok
+test gate::probe::tests::a_missing_route_is_reported_as_being_repaired_until_the_repairs_run_out ... ok
+test gate::probe::tests::tick_gives_up_on_a_probe_that_never_lands ... ok
+test gate::probe::tests::the_guest_scripts_run_on_the_administrators_path ... ok
+test gate::probe::tests::verdicts_that_disagree_confirm_nothing ... ok
+test gate::probe::tests::only_a_fresh_route_verdict_of_this_authorization_is_ready ... ok
+test gate::probe::tests::verdict_line_is_parsed_and_anything_else_confirms_nothing ... ok
+test gate::probe::tests::guest_scripts_stay_inside_the_session_users_privileges ... ok
+test gate::tests::evidence_epoch_source_pins ... ok
+test gate::tests::evidence_verdict_convicts_country_drift_only ... ok
+test gate::tests::gate_record_proxy_port_defaults_to_the_fixed_port_era ... ok
+test gate::probe::tests::the_data_plane_request_takes_no_setting_from_the_guest_user ... ok
+test gate::probe::tests::a_wire_file_cannot_speak_for_the_probe ... ok
+test gate::tests::material_lands_private_and_only_its_own_write_decides ... ok
+test gate::tests::disowned_handle_drop_leaves_the_successors_record ... ok
+test gate::tests::gate_rejects_missing_auth_and_bad_hosts ... ok
+test gate::tests::daemon_serving_distinguishes_slow_from_dead ... ok
+test gate::tests::open_lease_soak_five_minutes ... ignored, 5-minute real-time soak; run explicitly
+test gate::tests::a_push_of_a_superseded_daemon_leaves_the_marker_alone ... ok
+test gate::tests::gate_lifecycle_over_the_private_socket ... ok
+test gate::tests::plugin_call_allowlist_and_args ... ok
+test gate::tests::plugin_call_rejects_bad_registry ... ok
+test gate::tests::convicting_sample_closes_instead_of_renewing ... ok
+test gate::tests::renewal_source_pins ... ok
+test gate::tests::a_push_waits_its_turn_and_the_marker_follows_the_answer ... ok
+test gate::tests::missing_material_in_the_guest_is_sent_again ... ok
+test gate::tests::no_baseline_never_launches_a_sampler ... ok
+test gate::tests::no_baseline_means_no_samples_no_renewal ... ok
+test gate::tests::sampler_left_in_flight_by_a_closed_authorization_does_not_block_the_next_one ... ok
+test gate::tests::stale_records_retire_but_served_ones_stay ... ok
+test gate::tests::a_held_push_does_not_stop_the_watchdog_from_fusing_and_cutting ... ok
+test gate::tests::status_exposes_wall_open_time_and_lease_remaining ... ok
+test gate::tests::still_owner_flips_when_the_record_is_renamed_over ... ok
+test gate::tests::sync_proxy_revision_accepts_revision_change_only ... ok
+test gate::tests::sync_proxy_revision_rejects_other_changes ... ok
+test gate::tests::spawn_daemon_waits_out_a_pid_without_a_record ... ok
+test gate::tests::hard_cap_closes_the_gate_however_many_samples_renew ... ok
+test gate::tests::the_secret_comparison_reads_every_byte ... ok
+test gate::tests::the_watchdog_thread_makes_no_guest_call_itself ... ok
+test gate::tests::truncate_reason_enforces_the_byte_budget ... ok
+test gate::tests::the_marker_follows_a_push_the_guest_really_took ... ok
+test gate::tests::unreadable_record_never_degrades_the_bearer_check ... ok
+test gate::tests::unchanged_sync_is_blind_to_nothing_anchor_drift_closes ... ok
+test gate::tests::watchdog_fuse_source_pins ... ok
+test gate::tests::stale_failed_sample_is_not_a_failure_of_the_new_authorization ... ok
+test gate::tests::a_silent_guest_is_unknown_and_never_ready ... ok
+test gate::tests::wire_verdict_source_pins ... ok
+test gate::tests::stale_sample_launched_before_close_cannot_convict_the_reopened_gate ... ok
+test gate::tests::failed_sample_does_not_renew_lease ... ok
+test gate::tests::ready_needs_the_guest_to_say_so ... ok
+test gate::tests::passing_sample_renews_open_lease ... ok
+test gate::tests::stale_passing_sample_cannot_renew_or_shorten_the_new_requirement ... ok
+test gate::tests::missing_guest_route_is_repaired_from_the_guest_users_own_account ... ok
+test gate::tests::a_dead_tunnel_path_is_reported_without_touching_the_guest_core ... ok
+test gate::tests::watchdog_fused_gate_cuts_the_wire ... ok
+test gate::tests::watchdog_does_not_fuse_during_checking ... ok
+test gate::tests::the_guest_is_probed_only_while_open_and_only_once_the_host_facts_hold ... ok
+test gate::tests::a_confirmation_too_old_to_trust_stops_supporting_ready ... ok
+test gate::tests::repair_is_budgeted_per_authorization ... ok
+test gate::tests::watchdog_fuses_open_gate_when_core_unreachable ... ok
+test gate::tests::a_verdict_of_a_closed_authorization_confirms_nothing_for_the_next ... ok
+test gate::tests::open_lease_survives_101_seconds has been running for over 60 seconds
+test gate::tests::open_lease_survives_101_seconds ... ok
+
+test result: ok. 66 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 108.33s
+
+     Running unittests src/lib.rs (target/debug/build/creance-net/64f62f1a821b1102/out/creance_net-64f62f1a821b1102)
+
+running 36 tests
+test dnsmsg::tests::reserved_prefix_labels_are_rejected ... ok
+test dnsmsg::tests::over_long_labels_are_rejected ... ok
+test dnsmsg::tests::local_name_fence ... ok
+test dnsmsg::tests::compression_loop_is_bounded ... ok
+test egress::tests::base64_matches_rfc4648_vectors ... ok
+test dnsmsg::tests::truncated_input_fails ... ok
+test dnsmsg::tests::pack_refuses_oversized_rdata ... ok
+test dnsmsg::tests::query_roundtrip_through_unpack ... ok
+test egress::tests::doh_fences_aaaa_queries_before_the_wire ... ok
+test egress::tests::doh_fences_local_names_before_the_wire ... ok
+test dnsmsg::tests::reply_flags_and_answers ... ok
+test egress::tests::addr_helpers ... ok
+test egress::tests::lenient_response_defects_are_rejected ... ok
+test egress::tests::proxy_url_path_detection_is_structural ... ok
+test egress::tests::socks5_target_encoding ... ok
+test egress::tests::status_and_header_parsing ... ok
+test trace::tests::corroborate_three_states ... ok
+test trace::tests::ipinfo_happy_and_strict ... ok
+test trace::tests::parse_rejects_missing_or_malformed ... ok
+test trace::tests::parse_trace_happy ... ok
+test trace::tests::reputation_parse_flags_and_verdicts ... ok
+test trace::tests::sample_pair_wires_both_sources ... ok
+test egress::tests::socks5_overlong_credentials_are_refused_without_frames ... ok
+test wire::tests::body_bytes_past_the_terminator_survive ... ok
+test egress::tests::socks5_password_over_255_is_refused ... ok
+test wire::tests::empty_stream_is_not_an_error ... ok
+test wire::tests::enforces_the_max ... ok
+test wire::tests::strict_content_length_refuses_ambiguity ... ok
+test wire::tests::terminator_split_across_reads_is_still_found ... ok
+test wire::tests::parse_splits_line_and_fields ... ok
+test wire::tests::truncated_headers_are_rejected ... ok
+test egress::tests::bodiless_statuses_return_without_waiting_for_eof ... ok
+test egress::tests::doh_client_errors_are_terminal_not_retried ... ok
+test egress::tests::doh_parses_answers_through_the_proxy ... ok
+test egress::tests::doh_rejects_mismatched_replies ... ok
+test egress::tests::doh_retries_server_errors_then_succeeds ... ok
+
+test result: ok. 36 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.17s
+
+     Running tests/egress_loopback.rs (target/debug/build/creance-net/8e3a6d022bba5524/out/egress_loopback-8e3a6d022bba5524)
+
+running 11 tests
+test online_doh_through_real_proxy ... ignored
+test online_trace_through_real_proxy ... ignored
+test dead_proxy_fails_closed ... ok
+test http_connect_wrong_credentials_answer_407 ... ok
+test socks5_client_without_credentials_when_required_fails ... ok
+test socks5_bad_credentials_fail_without_fallback ... ok
+test unreachable_target_reports_proxy_error_not_direct ... ok
+test http_connect_with_auth_carries_traffic ... ok
+test socks5_without_auth_carries_traffic ... ok
+test socks5_with_auth_carries_traffic ... ok
+test requests_never_resolve_hosts_locally ... ok
+
+test result: ok. 9 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running unittests src/lib.rs (target/debug/build/creance-proxy/68180bdbe8a1cdb6/out/creance_proxy-68180bdbe8a1cdb6)
+
+running 56 tests
+test fetch::tests::fetch_policy_matches_go ... ok
+test import::tests::empty_or_huge_payload_is_rejected ... ok
+test import::adversarial_tests::duplicate_key_spellings_are_refused ... ok
+test import::adversarial_tests::non_string_key_nodes_keep_their_name_when_skipped ... ok
+test import::adversarial_tests::ws_headers_conflicting_values_still_refused ... ok
+test import::adversarial_tests::non_string_keys_stringify_instead_of_rejecting ... ok
+test import::tests::dialer_cycle_is_cut ... ok
+test import::adversarial_tests::ws_headers_merge_keeps_modern_only_headers ... ok
+test import::tests::duplicate_names_are_refused ... ok
+test fetch::tests::fetch_carries_bodies_within_the_import_cap ... ok
+test import::tests::hysteria2_aliases_normalize ... ok
+test import::adversarial_tests::case_variant_keys_never_panic_and_count_once ... ok
+test import::tests::legacy_websocket_fields_are_merged ... ok
+test import::tests::overflow_integers_get_an_actionable_error ... ok
+test import::tests::numeric_hysteria2_fields_stay_integral ... ok
+test import::tests::local_file_references_are_refused ... ok
+test import::tests::payload_field_is_accepted ... ok
+test runtime::tests::no_route_no_config ... ok
+test import::tests::ssh_requires_inline_key ... ok
+test service::tests::core_path_is_bundled_only ... ok
+test service::rules_tests::rules_judge_accepts_the_live_shape_and_rejects_flips ... ok
+test import::tests::parses_good_nodes_and_skips_bad ... ok
+test service::tests::select_fails_closed ... ok
+test service::tests::select_falls_back_to_first_reachable ... ok
+test service::tests::select_prefers_default_route_on_reachable_physical ... ok
+test service::tests::virtual_interface_detection ... ok
+test service::tests::xml_escaping ... ok
+test fetch::tests::fetch_rejects_oversized_bodies ... ok
+test import::tests::node_ids_are_deterministic ... ok
+test sharelink::tests::decode_share_list_detects_both_shapes ... ok
+test sharelink::tests::errors_carry_no_credentials ... ok
+test sharelink::tests::ss_fully_encoded_parses ... ok
+test sharelink::tests::ss_sip002_parses ... ok
+test sharelink::tests::trojan_and_hy2_parse ... ok
+test sharelink::tests::vless_reality_parses ... ok
+test sharelink::tests::vmess_v2rayn_parses ... ok
+test store::tests::civil_dates_are_sane ... ok
+test store::tests::endpoint_is_loopback_only ... ok
+test store::tests::free_loopback_port_is_kept ... ok
+test runtime::tests::generated_config_has_session_boundaries ... ok
+test store::tests::route_explicit_chain_overrides ... ok
+test store::tests::occupied_loopback_port_is_relocated_not_claimed ... ok
+test runtime::tests::explicit_chain_overrides_dialers ... ok
+test store::tests::route_rejects_cycles_and_missing ... ok
+test store::tests::route_walks_dialer_proxy_backwards ... ok
+test runtime::tests::bind_interface_replaces_only_global_binding ... ok
+test store::tests::import_refresh_may_not_drop_the_current_route ... ok
+test import::adversarial_tests::quoted_bracket_scalars_do_not_trip_the_depth_guard ... ok
+test runtime::tests::bound_interface_reads_back ... ok
+test fetch::tests::fetch_follows_redirects_within_proxy ... ok
+test fetch::tests::fetch_bounds_redirect_loops ... ok
+test fetch::tests::fetch_refuses_private_redirect_targets ... ok
+test store::tests::select_and_apply_leaves_store_untouched_when_config_is_unreadable ... ok
+test store::tests::applied_demands_consistency ... ok
+test store::tests::concurrent_importers_do_not_lose_sources ... ok
+test import::adversarial_tests::deep_flow_bombs_are_refused_in_linear_time ... ok
+
+test result: ok. 56 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+     Running tests/e2e_sharelink.rs (target/debug/build/creance-proxy/ca3cd1a81d41ba51/out/e2e_sharelink-ca3cd1a81d41ba51)
+
+running 2 tests
+test e2e_plaintext_sharelink_list_imports ... ok
+test e2e_base64_sharelink_subscription_imports ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/creance-vm/cbd97a9c3ed6254b/out/creance_vm-cbd97a9c3ed6254b)
+
+running 120 tests
+test control::tests::control_transport_is_explicit_and_defaults_to_ip ... ok
+test config::tests::default_config_validates ... ok
+test exit_policy::tests::fingerprint_verdict_convicts_the_giveaway_combo ... ok
+test config::tests::proxy_rules ... ok
+test config::tests::keychain_reference_forms_validate ... ok
+test config::tests::dns_rules ... ok
+test config::tests::runtime_mode_defaults_stay_canonical_and_nondefault_modes_lock_running_records ... ok
+test deviceprofile::tests::derivation_is_deterministic_and_spreads_over_plausible_screens ... ok
+test exit_policy::tests::fingerprint_verdict_passes_consistent_and_neutral ... ok
+test config::tests::approval_credentials_must_pair_up ... ok
+test config::tests::timezone_locale_language_rules ... ok
+test exit_policy::tests::normalized_collapse_and_trim ... ok
+test exit_policy::tests::validate_rejects_bad_anchors ... ok
+test gateprobe::tests::egress_verdict_is_fail_closed_per_branch ... ok
+test gateprobe::tests::egress_probe_reads_only_unprivileged_evidence ... ok
+test gateprobe::tests::verify_and_mark_refuses_and_stops_on_every_bad_input ... ok
+test gateprobe::tests::verify_and_mark_shell_is_pinned ... ok
+test guestprofile::tests::generated_profiles_validate ... ok
+test config::tests::load_is_strict ... ok
+test guestprofile::tests::seed_tests::derive_is_deterministic_per_seed ... ok
+test guestprofile::tests::seed_tests::distinct_seeds_distinct_identities_and_valid ... ok
+test guestprofile::tests::validation_rejects_host_identity_shapes ... ok
+test host::tests::disk_and_memory_report_sane_values ... ok
+test gateprobe::tests::verdict_seals_the_token ... ok
+test guestprofile::tests::unreadable_profile_refuses_to_reset_identity ... ok
+test exit_policy::tests::mainland_file_is_valid_and_masked ... ok
+test exit_policy::tests::bind_missing_fills_only_blanks ... ok
+test exit_policy::tests::mainland_list_is_strict ... ok
+test exit_policy::tests::evaluate_dynamic_country ... ok
+test exit_policy::tests::evaluate_dynamic_region_and_city ... ok
+test exit_policy::tests::evaluate_static_ip ... ok
+test lima::tests::workspace_must_be_absolute ... ok
+test paths::tests::clean_matches_filepath_clean ... ok
+test paths::tests::join_resolves_dots ... ok
+test paths::tests::no_case_tracks_the_platform ... ok
+test lima::tests::image_is_digest_pinned_to_a_dated_release ... ok
+test pidfile::tests::legacy_bare_pid_files_load_pid_only ... ok
+test lima::tests::provision_aligns_the_fingerprint ... ok
+test lima::tests::lima_egress_table_holds_only_usernet_hosts ... ok
+test private::tests::check_rejects_group_readable ... ok
+test provision::tests::an_rc_line_never_reads_the_status_of_a_cleanup_arm ... ok
+test private::tests::private_dir_and_file_roundtrip ... ok
+test provision::tests::browser_sandbox_profile_names_one_executable_and_one_capability ... ok
+test provision::tests::claude_installer_is_checked_before_it_runs ... ok
+test provision::tests::browser_surface_is_real_and_self_consistent ... ok
+test lima::tests::yaml_carries_image_size_and_mount ... ok
+test lima::tests::deep_profiles_fail_with_an_actionable_error ... ok
+test guestprofile::tests::load_or_create_is_stable_and_private ... ok
+test provision::tests::every_download_fails_fast_on_a_dead_host ... ok
+test provision::tests::egress_paths_resolve_the_real_home_not_a_literal ... ok
+test provision::tests::lockdown_leg_is_last_and_unskippable ... ok
+test provision::tests::gatewire_arms_only_on_the_vsock_path ... ok
+test pidfile::tests::forged_start_token_never_kills_a_victim ... ok
+test pidfile::tests::roundtrip_alive_then_stop_kills_the_owner ... ok
+test provision::tests::node_download_precedes_apt ... ok
+test provision::tests::lockdown_survives_reboots_and_scopes_its_allows ... ok
+test provision::tests::qemu_inner_arch_variable_survives ... ok
+test provision::tests::single_quotes_stay_paired_for_the_sh_c_wrapper ... ok
+test provision::tests::the_budget_leaves_room_inside_the_wait_of_the_provisioner ... ok
+test provision::tests::the_apt_refresh_cannot_sit_on_the_budget ... ok
+test provision::tests::sshwire_stays_off_the_lima_guest_agents_port ... ok
+test provision::tests::replay_restarts_the_egress_core_after_the_networkd_restart ... ok
+test gateprobe::tests::the_probes_tcp_test_reads_no_startup_file ... ok
+test provision::tests::the_channel_into_the_guest_belongs_to_root ... ok
+test running::tests::start_token_differs_per_launch ... ok
+test provision::tests::toolchain_leg_cut_by_its_budget_is_not_stamped_done ... ok
+test runtime::tests::boot_intent_resolution_combines_config_and_explicit_overrides ... ok
+test runtime::tests::current_backend_matches_supported_platforms ... ok
+test runtime::tests::no_runtime_network_is_a_first_class_network_owner ... ok
+test running::tests::dead_pid_is_ignored ... ok
+test running::tests::changed_fingerprint_with_live_pid_blocks ... ok
+test runtime::tests::provision_seal_decision_covers_proof_and_recovery_contract ... ok
+test runtime::tests::runtime_network_mode_is_a_boot_contract ... ok
+test secret::tests::plaintext_passes_through_untouched ... ok
+test secret::tests::reference_shape ... ok
+test toolchain::tests::every_part_the_product_needs_is_audited ... ok
+test toolchain::tests::only_the_agent_cli_is_looked_for_under_the_home_directory ... ok
+test toolchain::tests::the_output_is_read_into_what_is_missing ... ok
+test running::tests::own_record_never_blocks ... ok
+test toolchain::tests::the_trusted_path_holds_only_the_administrators_directories ... ok
+test provision::tests::only_a_plain_key_line_is_carried_into_the_file_root_owns ... ok
+test runtime::tests::boot_contract_round_trips_and_rejects_unknown_versions ... ok
+test vm::guest_script_tests::a_guest_call_waits_no_longer_than_the_caller_was_told ... ok
+tail: HostKeyAlias=lima-test-inst-958653 -N -R 18765:127.0.0.1:18765: No such file or directory
+
+==> /dev/null <==
+test secret::tests::missing_entry_is_an_explicit_error ... ok
+test vm::guest_script_tests::a_script_that_did_not_end_well_is_no_answer_to_whoever_needed_it_to_work ... ok
+test provision::tests::a_replay_adds_its_line_and_keeps_the_first_boot_s_log ... ok
+test vm::tests::current_exe_path_strips_linux_deleted_suffix ... ok
+test vm::tests::env_strips_proxies_and_credentials ... ok
+tail: HostKeyAlias=lima-test-inst-958653 -N -R 18765:127.0.0.1:18765: No such file or directory
+
+==> /dev/null <==
+test provision::tests::armed_stamp_is_root_written_from_live_rules ... ok
+tail: HostKeyAlias=lima-test-inst-958653: No such file or directory
+
+==> /dev/null <==
+test vm::tests::environment_dir_falls_back_to_downloads ... ok
+test vm::tests::lima_home_is_a_short_link ... ok
+test vm::tests::lima_home_prunes_dangling_sibling_links ... ok
+test vm::tests::live_boot_contract_transport_wins_over_process_env ... ok
+test vm::tests::nat_allow_hosts_are_pinned_to_the_backend_tables ... ok
+test vm::tests::only_a_definite_stopped_answer_counts ... ok
+test vm::tests::ssh_options_include_blackhole_keepalives ... ok
+test vm::tests::stop_asks_the_backend_before_it_tells_limactl_to_stop ... ok
+test vm::tests::the_answer_is_read_past_log_lines_and_other_instances ... ok
+test vm::tests::limactl_carries_lima_home_despite_stripping ... ok
+test vm::tests::the_connection_reads_no_configuration_but_its_own ... ok
+test vm::tests::vsock_proxy_command_shell_quotes_the_executable ... ok
+test vmname::tests::base_name_trims ... ok
+test vmname::tests::fit_never_empties_the_base ... ok
+test vmname::tests::home_limit_fits_socket_budget ... ok
+test vmname::tests::name_hashes_and_squashes ... ok
+test vm::tests::the_options_hold_wherever_the_host_s_configuration_is_read ... ok
+test toolchain::tests::the_audit_runs_and_names_what_is_absent ... ok
+test provision::tests::the_install_log_line_says_whether_the_install_happened ... ok
+test vm::guest_script_tests::the_exit_code_travels_with_the_output ... ok
+test vm::guest_script_tests::bounded_call_returns_the_stdout_of_a_script_that_finishes ... ok
+test pidfile::tests::zombie_children_read_as_dead_and_get_reaped ... ok
+test tunnel::tests::reap_kills_orphans_but_not_the_owned_tunnel ... ok
+test gateprobe::tests::fw_probe_fragment_real_shell_truth_table ... ok
+test vm::guest_script_tests::a_listing_that_does_not_end_is_given_up_at_its_deadline ... ok
+test bundle::tests::refuses_to_clobber_and_rejects_foreign_files ... ok
+test bundle::tests::migrate_carries_the_saved_persona_tree ... ok
+test vm::guest_script_tests::bounded_call_gives_up_on_a_script_that_never_finishes ... ok
+test provision::tests::the_stamp_follows_the_disk_whatever_became_of_the_leg ... ok
+test bundle::tests::roundtrip_seals_and_lands_the_persona ... ok
+test provision::tests::bootstrap_executes_the_lockdown_leg_for_real ... ok
+
+test result: ok. 120 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.37s
+
+   Doc-tests creance
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests creance_gate
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests creance_net
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests creance_proxy
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests creance_vm
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+== release ==
+   Compiling libc v0.2.191
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.27
+   Compiling cfg-if v1.0.5
+   Compiling typenum v1.20.1
+   Compiling stable_deref_trait v1.2.1
+   Compiling getrandom v0.4.3
+   Compiling rand_core v0.10.1
+   Compiling cmov v0.5.4
+   Compiling shlex v2.0.1
+   Compiling writeable v0.6.4
+   Compiling find-msvc-tools v0.1.15
+   Compiling litemap v0.8.3
+   Compiling utf_types v1.0.0
+   Compiling serde_core v1.0.229
+   Compiling icu_properties_data v2.4.0
+   Compiling icu_normalizer_data v2.4.0
+   Compiling version_check v0.9.5
+   Compiling zeroize v1.9.2
+   Compiling smallvec v1.16.5
+   Compiling cc v1.11.2
+   Compiling utf8_iter v1.1.0
+   Compiling getrandom v0.3.4
+   Compiling core-foundation-sys v0.8.7
+   Compiling ctutils v0.4.8
+   Compiling rustls-pki-types v1.16.0
+   Compiling generic-array v0.14.7
+   Compiling zerocopy v0.8.63
+   Compiling bitflags v2.13.2
+   Compiling zmij v1.0.23
+   Compiling itoa v1.0.19
+   Compiling untrusted v0.9.0
+   Compiling serde_json v1.0.154
+   Compiling serde v1.0.229
+   Compiling memchr v2.8.3
+   Compiling hybrid-array v0.4.15
+   Compiling base64ct v1.8.3
+   Compiling rustls v0.23.46
+   Compiling percent-encoding v2.3.2
+   Compiling log v0.4.35
+   Compiling keyring-core v1.1.0
+   Compiling form_urlencoded v1.2.2
+   Compiling webpki-roots v1.0.12
+   Compiling subtle v2.6.1
+   Compiling hashbrown v0.17.1
+   Compiling once_cell v1.21.4
+   Compiling equivalent v1.0.3
+   Compiling webpki-roots v0.26.11
+   Compiling block-buffer v0.12.1
+   Compiling inout v0.2.6
+   Compiling utf8parse v0.2.2
+   Compiling ryu v1.0.23
+   Compiling unsafe-libyaml v0.2.11
+   Compiling anstyle-parse v1.0.0
+   Compiling is_terminal_polyfill v1.70.2
+   Compiling anstyle-query v1.1.5
+   Compiling thiserror v2.0.21
+   Compiling ring v0.17.14
+   Compiling hex v0.4.3
+   Compiling colorchoice v1.0.5
+   Compiling base64 v0.23.1
+   Compiling anstyle v1.0.14
+   Compiling rustix v1.1.6
+   Compiling clap_lex v1.1.2
+   Compiling syn v3.0.10
+   Compiling getrandom v0.2.17
+   Compiling security-framework-sys v2.17.0
+   Compiling core-foundation v0.10.1
+   Compiling block-buffer v0.10.4
+   Compiling crypto-common v0.1.7
+   Compiling crypto-common v0.2.2
+   Compiling phc v0.6.1
+   Compiling rand_core v0.9.5
+   Compiling indexmap v2.14.2
+   Compiling cpufeatures v0.2.17
+   Compiling digest v0.10.7
+   Compiling anstream v1.0.0
+   Compiling syn v2.0.119
+   Compiling errno v0.3.15
+   Compiling security-framework v3.7.0
+   Compiling password-hash v0.6.1
+   Compiling sha2 v0.10.9
+   Compiling base64 v0.22.1
+   Compiling strsim v0.11.1
+   Compiling termcolor v1.4.1
+   Compiling heck v0.5.0
+   Compiling universal-hash v0.6.1
+   Compiling cipher v0.5.2
+   Compiling digest v0.11.3
+   Compiling poly1305 v0.9.1
+   Compiling aead v0.6.1
+   Compiling clap_builder v4.6.7
+   Compiling blake2 v0.11.0
+   Compiling chacha20 v0.10.2
+   Compiling argon2 v0.6.0
+   Compiling chacha20poly1305 v0.11.0
+   Compiling apple-native-keyring-store v1.0.3
+   Compiling keyring v4.2.0
+   Compiling fs4 v1.1.1
+   Compiling synstructure v0.14.0
+   Compiling ppv-lite86 v0.2.21
+   Compiling ts-rs-macros v12.0.1
+   Compiling rand_chacha v0.9.0
+   Compiling zerovec-derive v0.11.7
+   Compiling displaydoc v0.2.7
+   Compiling serde_derive v1.0.229
+   Compiling thiserror-impl v2.0.21
+   Compiling clap_derive v4.6.8
+   Compiling zerofrom-derive v0.1.8
+   Compiling yoke-derive v0.8.4
+   Compiling rand v0.9.5
+   Compiling zerofrom v0.1.8
+   Compiling clap v4.6.8
+   Compiling ts-rs v12.0.1
+   Compiling yoke v0.8.4
+   Compiling zerovec v0.11.9
+   Compiling zerotrie v0.2.5
+   Compiling serde_yaml v0.9.34+deprecated
+   Compiling tinystr v0.8.5
+   Compiling potential_utf v0.1.6
+   Compiling rustls-webpki v0.103.17
+   Compiling icu_collections v2.4.0
+   Compiling icu_locale_core v2.4.0
+   Compiling icu_provider v2.4.0
+   Compiling icu_properties v2.4.0
+   Compiling icu_normalizer v2.4.0
+   Compiling idna_adapter v1.2.2
+   Compiling idna v1.1.0
+   Compiling url v2.5.8
+   Compiling creance-net v0.10.0 (/Users/shenyiyu/Documents/devin/creance-audit/crates/creance-net)
+   Compiling creance-vm v0.10.0 (/Users/shenyiyu/Documents/devin/creance-audit/crates/creance-vm)
+   Compiling creance-proxy v0.10.0 (/Users/shenyiyu/Documents/devin/creance-audit/crates/creance-proxy)
+   Compiling creance-gate v0.10.0 (/Users/shenyiyu/Documents/devin/creance-audit/crates/creance-gate)
+   Compiling creance v0.10.0 (/Users/shenyiyu/Documents/devin/creance-audit/crates/creance)
+    Finished `release` profile [optimized] target(s) in 24.72s
+OK
+CI-EXIT=0

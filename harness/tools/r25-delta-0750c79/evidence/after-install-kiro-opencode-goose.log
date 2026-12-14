@@ -1,0 +1,56 @@
+== kiro-opencode-goose — creance-transport — 23:33:06 — agents: kiro opencode goose
+   up rc=0 in 1s
+      Environment is up. The guest's only route out is the managed core (`creance escape-test` proves it).;
+   proxy-start rc=0 in 0s
+   gate-open rc=0 in 4s: gate: open (epoch 1，出口 <redacted> US);wire: 就绪 — ssh 反向隧道在运行；客体已确认请求经托管核心出网;
+      +4s [gate=open wire=ready lease_left=58s open_for=1s reason= counts={"closed": 1}]
+      +14s [gate=open wire=ready lease_left=47s open_for=12s reason= counts={"closed": 1}]
+   guest before: [dns=1 https=200]
+   --- kiro at +19s
+   detect before: {"installed":false}
+      +24s [gate=open wire=ready lease_left=37s open_for=22s reason= counts={"closed": 1}]
+      +34s [gate=open wire=ready lease_left=59s open_for=32s reason= counts={"closed": 1}]
+      +44s [gate=open wire=ready lease_left=49s open_for=42s reason= counts={"closed": 1}]
+      +54s [gate=open wire=ready lease_left=55s open_for=52s reason= counts={"closed": 1}]
+   install kiro in 37s: {"error":"安装失败：❌ Installation failed. Cleaning up... → 检查 guest 出口连通性（节点是否已应用并启动核心）"}
+   detect after: {"installed":false}
+   where:
+      total 4
+   gate now: [gate=open wire=ready lease_left=54s open_for=54s reason= counts={"closed": 1}]
+   guest now: [dns=1 https=200]
+   --- opencode at +58s
+   detect before: {"installed":false}
+      +64s [gate=open wire=ready lease_left=59s open_for=62s reason= counts={"closed": 1}]
+      +75s [gate=open wire=ready lease_left=49s open_for=72s reason= counts={"closed": 1}]
+   install opencode in 23s: {"error":"安装失败：#=#=#                                                                          
+##O#-#                                                       → 检查 guest 出口连通性（节点是否已应用并启动核心）"}
+   detect after: {"installed":false}
+   where:
+      total 4
+      
+      total 0
+   gate now: [gate=open wire=ready lease_left=42s open_for=79s reason= counts={"closed": 1}]
+      +85s [gate=open wire=ready lease_left=58s open_for=82s reason= counts={"closed": 1}]
+   guest now: [dns=1 https=200]
+   --- goose at +90s
+   detect before: {"installed":false}
+      +95s [gate=open wire=degraded lease_left=48s open_for=93s reason= counts={"closed": 1, "wire_probe_coredown": 1}]
+   install goose in 13s: {"error":"安装失败：curl: (35) OpenSSL SSL_connect: SSL_ERROR_SYSCALL in connection to github.com:443  → 检查 guest 出口连通性（节点是否已应用并启动核心）"}
+   detect after: {"installed":false}
+   where:
+      total 4
+      
+      total 0
+   gate now: [gate=open wire=degraded lease_left=57s open_for=101s reason= counts={"closed": 1, "wire_probe_coredown": 1}]
+      +105s [gate=open wire=degraded lease_left=55s open_for=103s reason= counts={"closed": 1, "wire_probe_coredown": 2}]
+   guest now: [dns=1 https=000]
+   --- all four, detected:
+      claude-code: {"installed":true}
+      kiro: {"installed":false}
+      opencode: {"installed":false}
+      goose: {"installed":false}
+   up again rc=0 in 0s
+      Environment is up. The guest's only route out is the managed core (`creance escape-test` proves it).;
+   gate-close rc=0 in 1s: gate: closed; daemons left: 0, after about 0s
+   proxy-stop rc=0
+== done 23:35:01

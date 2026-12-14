@@ -1,0 +1,11 @@
+== main — creance-main-0bbd6f7 — 23:51:14
+   start: gate daemons 0; guest's .creance-gate: absent
+   up, nothing in the way:
+      up rc=0 in 1s
+   start: gate daemons 0; guest's .creance-gate: absent
+   up, a FIFO with no reader in place of ~/.creance-gate:
+      planted: prw-rw-r-- 
+      up rc=0 in 222s
+      it says: Environment is up. The guest's only route out is the managed core (`creance escape-test` proves it).
+   start: gate daemons 0; guest's .creance-gate: absent
+== done 23:54:59

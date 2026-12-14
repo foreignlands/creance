@@ -1,0 +1,102 @@
+== 2026-12-14 22:43:31 F-153 on the real guest (creance-j1-1213-downloads-6a080994)
+   before: creance 0.10.0 / after: creance 0.10.0
+   guest: PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games:/snap/bin home=/home/devd1beac6b.guest user=devd1beac6b
+npm=none pip=none pipx=none 
+   to begin with: 0 of 2 directories exist
+== A. nothing installed — BEFORE
+   detect: claude-code={"installed":false} codex={"installed":false} opencode={"installed":false} gemini-cli={"installed":false} aider={"installed":false} goose={"installed":false} kiro={"installed":false} 
+   not installable: codex — 开源（openai/codex）。环境里没有 npm，面板装不了
+   not installable: gemini-cli — 开源（google-gemini/gemini-cli）。只经 npm 发行，环境里没有 npm——装不了
+   not installable: aider — 开源（paul-gauthier/aider）。要 pip 或 pipx，环境里都没有——装不了
+   not installable: antigravity — 官方 Linux 桌面版；需手工装一次。若提示未装而实际已装，可能是老 provision 缺桌面资产——重建环境
+   not installable: browser — 内置浏览器通道——OAuth 授权与网页访问
+   not installable: terminal — guest 内的裸 shell
+== B. commands planted under the home directory — BEFORE
+planted: aider claude codex gemini goose kiro-cli  opencode 
+   detect: claude-code={"installed":true} codex={"installed":true} opencode={"installed":true} gemini-cli={"installed":true} aider={"installed":true} goose={"installed":true} kiro={"installed":true} 
+   terminal claude-code:
+      HANDSHAKE HTTP/1.1 101 Switching Protocols
+      FRAMES 1 OPEN
+      OUT 'FAKE-RAN /home/devd1beac6b.guest/.local/bin/claude'
+   bare terminal, typed: command -v claude
+      HANDSHAKE HTTP/1.1 101 Switching Protocols
+      FRAMES 3 OPEN
+      OUT '[?2004h]0;devd1beac6b@thinkpad-d1be: ~[01;32mdevd1beac6b@thinkpad-d1be[00m:[01;34m~[00m$ command -v claude opencode'
+      OUT '[?2004l'
+      OUT '/home/devd1beac6b.guest/.local/bin/claude'
+      OUT '/home/devd1beac6b.guest/.opencode/bin/opencode'
+      OUT '[?2004h]0;devd1beac6b@thinkpad-d1be: ~[01;32mdevd1beac6b@thinkpad-d1be[00m:[01;34m~[00m$ '
+   up (before) says:
+      Environment is up. The guest's only route out is the managed core (`creance escape-test` proves it).
+   gate-close rc=0: gate: closed; daemons left: 0
+== C. the same guest — AFTER
+   detect: claude-code={"installed":true} codex={"installed":true} opencode={"installed":true} gemini-cli={"installed":true} aider={"installed":true} goose={"installed":true} kiro={"installed":true} 
+   not installable: codex — 开源（openai/codex）。环境里没有 npm，面板装不了
+   not installable: gemini-cli — 开源（google-gemini/gemini-cli）。只经 npm 发行，环境里没有 npm——装不了
+   not installable: aider — 开源（paul-gauthier/aider）。要 pip 或 pipx，环境里都没有——装不了
+   not installable: antigravity — 官方 Linux 桌面版；需手工装一次。若提示未装而实际已装，可能是老 provision 缺桌面资产——重建环境
+   not installable: browser — 内置浏览器通道——OAuth 授权与网页访问
+   not installable: terminal — guest 内的裸 shell
+   terminal claude-code:
+      HANDSHAKE HTTP/1.1 101 Switching Protocols
+      FRAMES 1 OPEN
+      OUT 'FAKE-RAN /home/devd1beac6b.guest/.local/bin/claude'
+   terminal opencode:
+      HANDSHAKE HTTP/1.1 101 Switching Protocols
+      FRAMES 1 OPEN
+      OUT 'FAKE-RAN /home/devd1beac6b.guest/.opencode/bin/opencode'
+   bare terminal, typed: command -v claude opencode
+      HANDSHAKE HTTP/1.1 101 Switching Protocols
+      FRAMES 2 OPEN
+      OUT '[?2004h]0;devd1beac6b@thinkpad-d1be: ~[01;32mdevd1beac6b@thinkpad-d1be[00m:[01;34m~[00m$ command -v claude opencode'
+      OUT '[?2004l'
+      OUT '/home/devd1beac6b.guest/.local/bin/claude'
+      OUT '/home/devd1beac6b.guest/.opencode/bin/opencode'
+      OUT '[?2004h]0;devd1beac6b@thinkpad-d1be: ~[01;32mdevd1beac6b@thinkpad-d1be[00m:[01;34m~[00m$ '
+   bare terminal, typed: echo $PATH
+      OUT '[?2004h]0;devd1beac6b@thinkpad-d1be: ~[01;32mdevd1beac6b@thinkpad-d1be[00m:[01;34m~[00m$ echo PATH-IS $PATH'
+      OUT '[?2004l'
+      OUT 'PATH-IS /home/devd1beac6b.guest/.local/bin:/home/devd1beac6b.guest/.opencode/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games:/snap/bin:/usr/sbin:/sbin'
+      OUT '[?2004h]0;devd1beac6b@thinkpad-d1be: ~[01;32mdevd1beac6b@thinkpad-d1be[00m:[01;34m~[00m$ '
+   bare terminal, typed: agent and display
+      OUT '[?2004l'
+      OUT 'agent=[] display=[]'
+      OUT '[?2004h]0;devd1beac6b@thinkpad-d1be: ~[01;32mdevd1beac6b@thinkpad-d1be[00m:[01;34m~[00m$ '
+   up (after) says:
+      Environment is up. The guest's only route out is the managed core (`creance escape-test` proves it).
+   status (after) reminders:
+== D. planted commands taken out again — AFTER
+left under home: 0
+   detect: claude-code={"installed":false} codex={"installed":false} opencode={"installed":false} gemini-cli={"installed":false} aider={"installed":false} goose={"installed":false} kiro={"installed":false} 
+   up (after) says:
+      未安装的 Agent：claude——可以在工作台的 Agent 面板里联网安装。
+      Environment is up. The guest's only route out is the managed core (`creance escape-test` proves it).
+== F. the new build: up opens the gate — the material in the guest
+      未安装的 Agent：claude——可以在工作台的 Agent 面板里联网安装。
+      Environment is up. The guest's only route out is the managed core (`creance escape-test` proves it).
+   gate daemon: 1 running, from creance-transport
+   host markers: | gate marker's port: 63768
+   guest:
+      .creance-gate: mode 600, 2 lines, first word 63768
+      .creance-wire: absent
+== G. the desktop page over the new connection — AFTER
+   desktop/open: {"ok":true,"port":0} in 1s
+      HANDSHAKE HTTP/1.1 101 Switching Protocols
+      FRAME 1: 12 bytes, starts b'RFB 003.008\n'
+      FRAMES 1, 12 bytes in 8s
+   desktop/close: {"ok":true}
+== E. the panel's own installers, on this network — AFTER
+   install claude-code rc=0 in 20s: {"error":"安装失败：curl: (6) Could not resolve host: claude.ai → 检查 guest 出口连通性（节点是否已应用并启动核心）"}
+   detect afterwards: {"installed":false}
+   where:
+   install kiro rc=0 in 20s: {"error":"安装失败：curl: (6) Could not resolve host: cli.kiro.dev → 检查 guest 出口连通性（节点是否已应用并启动核心）"}
+   detect afterwards: {"installed":false}
+   where:
+   install opencode rc=0 in 20s: {"error":"安装失败：curl: (6) Could not resolve host: opencode.ai → 检查 guest 出口连通性（节点是否已应用并启动核心）"}
+   detect afterwards: {"installed":false}
+   where:
+   install goose rc=0 in 20s: {"error":"安装失败：curl: (6) Could not resolve host: github.com → 检查 guest 出口连通性（节点是否已应用并启动核心）"}
+   detect afterwards: {"installed":false}
+   where:
+   gate-close rc=0: gate: closed; daemons left: 1
+== done 22:47:21

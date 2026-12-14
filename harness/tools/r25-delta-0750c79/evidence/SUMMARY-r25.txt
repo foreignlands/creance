@@ -1,0 +1,55 @@
+r25 — audit round 8 (2026-12-15) — delta evidence on pinned commit 0750c79
+
+== What is here
+
+Main-session evidence copied for the round-8 review (source /tmp/creance-j1-1213/evidence,
+read-only): the logs named in NIGHT-AUDIT-BRIEF-2026-12-14-R8, plus the mutation
+definitions and summaries r10/r11. The brief's "do not read" files were not copied
+(after-transport.log section E was skipped at read time; the invalid logs
+after-agents.log / after-install-transport.log / load-timeline-download-403.log were
+not read at all).
+
+This audit's own runs:
+
+- run-r25.sh — the mutation runner. Scratch workspace /tmp/r8-mut (git archive of
+  0750c79), scratch target dir /tmp/r8-mut-target, each mutation an exact literal
+  that must match once. Variants: r11's v2/v6/v8 re-run, plus this audit's m1/m2.
+- r25-<variant>.out — full cargo test output per variant (targeted tests:
+  cmds::vm::tests::guest_calls_name_a_budget_when_the_default_does_not_fit,
+  cmds::vm::tests::the_gate_material_is_asked_for_until_the_guest_takes_it,
+  gate::tests::material_lands_private_and_only_its_own_write_decides).
+
+== Mutation matrix (this audit's rerun, all on 0750c79)
+
+| variant | injected | expected | observed |
+|---|---|---|---|
+| clean | none | green | GREEN (2 passed + gate pin ok) |
+| v2 (r11) | until_taken: a try that did not take returns false (no retry) | RED | RED on the_gate_material_is_asked_for_until_the_guest_takes_it |
+| v6 (r11) | while now < until -> for _ in 0..40 (tries, window ignored) | RED | RED on the_gate_material_is_asked_for_until_the_guest_takes_it (2.70s = 40 tries) |
+| v8 (r11) | gate_material_taken budget GATE_SYNC_BUDGET -> 60s | RED | RED on guest_calls_name_a_budget_when_the_default_does_not_fit (source pin) |
+| m1 (new) | while now < until -> <= (window boundary inclusive) | expected GREEN (nothing pins strict <) | GREEN — the "window + one budget" bound is approximate and unpinned |
+| m2 (new) | gate_material_landing's after-arg ":" -> "touch $HOME/.creance-vsock; systemctl --user restart creance-gatewire 2>/dev/null || true" (the forwarder restart the up-side landing must NOT carry in the ssh -R fallback, F-A1) | expected RED somewhere | GREEN on the targeted tests AND on the FULL suites: creance-gate 66 passed, creance 103 passed (F-162) |
+
+v2/v6/v8 red on the same tests the handover's mutation-r11/SUMMARY-r11.txt names —
+the handover's mutants reproduce. m1/m2 are this audit's additions; m2 is a coverage
+gap (FINDING-162), m1 documents that the window bound is only pinned loosely
+(3*budget <= window <= 30s).
+
+== Pointers
+
+- F-156/157/158 real-machine evidence: after-transport.log sections F/G (material
+  0600, port matches host gate marker; desktop page over the new transport answers
+  RFB 003.008), fifo-timing-*.log (222s/223s pre-fix, 23s at 0750c79), close-timing-*.log.
+- Scope C evidence: after-install-kiro-opencode-goose.log (wire=degraded, coredown
+  counted twice, guest https=000 while lease kept renewing, never recovered in the
+  observation window) and after-install-kiro-opencode-goose-2.log (pids stable,
+  goose fails at tar: bzip2 missing while wire=ready and guest https=200).
+- Scope D evidence: after-install-r11.sh + the two after-install logs (error bodies)
+  vs crates/creance/src/serve.rs:1060-1072 (unconditional connectivity hint, last
+  non-empty line, 140 chars).
+- Lease margin numbers: lease-timeline-transport.log (renewal every ~11-18s, minimum
+  lease_left observed 29s at +24s) against crates/creance-gate/src/gate/mod.rs:36
+  (OPEN_LEASE 60s), :42 (EVIDENCE_EVERY_TICKS 30 = 15s), core.rs:627-629 (renewal
+  needs streak >= 2), core.rs:710 (sample budget 10s).
+- ci-r10.log — the main session's local CI; this audit's own baseline run is
+  recorded in STATE-r8.md / SUMMARY-2026-12-14-r8.md.

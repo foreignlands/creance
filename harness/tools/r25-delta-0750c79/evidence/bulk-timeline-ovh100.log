@@ -1,0 +1,22 @@
+== ovh100 — creance-transport — 23:38:47
+   load: one download of https://proof.ovh.net/files/100Mb.dat
+   up rc=0 in 1s; gate daemons after up: 1
+   proxy-start rc=0
+   gate-open rc=0 in 6s: gate: open (epoch 1，出口 <redacted> US);wire: 就绪 — ssh 反向隧道在运行；客体已确认请求经托管核心出网;
+   before: tunnel pid=73278 age=00:13; tunnel pid=73428 age=00:07; core_pid=49048 forwarder=inactive https=200 got= | gate=open wire=ready lease=50s reason= counts={"closed": 1}
+   +0s tunnel pid=73278 age=00:15; tunnel pid=73428 age=00:09; core_pid=49048 forwarder=inactive https=200 got= | gate=open wire=ready lease=48s reason= counts={"closed": 1}
+   +4s tunnel pid=73278 age=00:19; tunnel pid=73428 age=00:13; core_pid=49048 forwarder=inactive https=200 got= | gate=open wire=ready lease=41s reason= counts={"closed": 1}
+   +11s tunnel pid=73278 age=00:26; tunnel pid=73428 age=00:20; core_pid=49048 forwarder=inactive https=200 got= | gate=open wire=ready lease=37s reason= counts={"closed": 1}
+   +15s tunnel pid=73278 age=00:30; tunnel pid=73428 age=00:24; core_pid=49048 forwarder=inactive https=200 got= | gate=open wire=ready lease=31s reason= counts={"closed": 1}
+   +20s tunnel pid=73278 age=00:35; tunnel pid=73428 age=00:29; core_pid=49048 forwarder=inactive https=200 got= | gate=open wire=ready lease=26s reason= counts={"closed": 1}
+   download ended at +20s: 200 104857600 bytes in 18.577397s 5644364 B/s rc=0 
+   +26s tunnel pid=73278 age=00:41; tunnel pid=73428 age=00:35; core_pid=49048 forwarder=inactive https=200 got= | gate=open wire=ready lease=56s reason= counts={"closed": 1}
+   +30s tunnel pid=73278 age=00:45; tunnel pid=73428 age=00:39; core_pid=49048 forwarder=inactive https=200 got= | gate=open wire=ready lease=52s reason= counts={"closed": 1}
+   +34s tunnel pid=73278 age=00:49; tunnel pid=73428 age=00:43; core_pid=49048 forwarder=inactive https=200 got= | gate=open wire=ready lease=47s reason= counts={"closed": 1}
+   +38s tunnel pid=73278 age=00:53; tunnel pid=73428 age=00:47; core_pid=49048 forwarder=inactive https=200 got= | gate=open wire=ready lease=56s reason= counts={"closed": 1}
+   +43s tunnel pid=73278 age=00:58; tunnel pid=73428 age=00:52; core_pid=49048 forwarder=inactive https=200 got= | gate=open wire=ready lease=51s reason= counts={"closed": 1}
+   +48s tunnel pid=73278 age=01:03; tunnel pid=73428 age=00:57; core_pid=49048 forwarder=inactive https=200 got= | gate=open wire=ready lease=46s reason= counts={"closed": 1}
+   +53s tunnel pid=73278 age=01:08; tunnel pid=73428 age=01:02; core_pid=49048 forwarder=inactive https=200 got= | gate=open wire=ready lease=57s reason= counts={"closed": 1}
+   gate-close rc=0 in 1s: gate: closed; daemons left: 0
+   proxy-stop rc=0
+== done 23:40:00

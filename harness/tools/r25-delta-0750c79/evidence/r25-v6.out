@@ -1,0 +1,12 @@
+mutated: /tmp/r8-mut/crates/creance/src/cmds/vm.rs
+failures:
+    cmds::vm::tests::the_gate_material_is_asked_for_until_the_guest_takes_it
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 101 filtered out; finished in 2.70s
+
+error: test failed, to rerun pass `-p creance --lib`
+--- gate crate pins ---
+test gate::tests::material_lands_private_and_only_its_own_write_decides ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 66 filtered out; finished in 0.00s
+

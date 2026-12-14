@@ -1,0 +1,125 @@
+== kiro-opencode-goose-2 — creance-transport — 23:40:41 — agents: kiro opencode goose
+   up rc=0 in 1s
+      Environment is up. The guest's only route out is the managed core (`creance escape-test` proves it).;
+   proxy-start rc=0 in 1s
+   gate-open rc=0 in 4s: gate: open (epoch 1，出口 <redacted> US);wire: 就绪 — ssh 反向隧道在运行；客体已确认请求经托管核心出网;
+      +4s tunnel pid=74257 age=00:05; tunnel pid=74346 age=00:02; [gate=open wire=ready lease_left=57s open_for=2s reason= counts={"closed": 1}]
+      +14s tunnel pid=74257 age=00:15; tunnel pid=74346 age=00:12; [gate=open wire=ready lease_left=46s open_for=13s reason= counts={"closed": 1}]
+   guest before: [dns=1 https=200]
+   --- kiro at +18s
+   detect before: {"installed":false}
+      +24s tunnel pid=74257 age=00:26; tunnel pid=74346 age=00:23; [gate=open wire=ready lease_left=36s open_for=23s reason= counts={"closed": 1}]
+      +35s tunnel pid=74257 age=00:36; tunnel pid=74346 age=00:33; [gate=open wire=ready lease_left=59s open_for=33s reason= counts={"closed": 1}]
+   install kiro in 22s: {"ok":true}
+   detect after: {"installed":true}
+   where:
+      total 203960
+      
+      total 0
+   terminal kiro --version:
+      +45s tunnel pid=74257 age=00:46; tunnel pid=74346 age=00:43; [gate=open wire=ready lease_left=49s open_for=43s reason= counts={"closed": 1}]
+      HANDSHAKE HTTP/1.1 101 Switching Protocols
+      OUT '[?25l [1m You are not logged in. Login now?[0m '
+      OUT '[38;5;141m❯[0m [38;5;141m[1mYes[0m'
+      OUT '  No'
+      OUT '[2A'
+      OUT '[2K[1B'
+      OUT '[2K[1B[2A[38;5;141m❯[0m [38;5;141m[1mYes[0m'
+      OUT '  No'
+      OUT '[2A'
+      OUT '[2K[1B'
+      OUT '[2K[1B[2A[38;5;141m❯[0m [38;5;141m[1mYes[0m'
+      OUT '  No'
+      OUT '[2A'
+      OUT '[2K[1B'
+      OUT '[2K[1B[2A[38;5;141m❯[0m [38;5;141m[1mYes[0m'
+      OUT '  No'
+      OUT '[2A'
+      OUT '[2K[1B'
+      OUT '[2K[1B[2A[38;5;141m❯[0m [38;5;141m[1mYes[0m'
+      OUT '  No'
+      OUT '[2A'
+      OUT '[2K[1B'
+      OUT '[2K[1B[2A[38;5;141m❯[0m [38;5;141m[1mYes[0m'
+      OUT '  No'
+      OUT '[2A'
+      OUT '[2K[1B'
+      OUT '[2K[1B[2A[38;5;141m❯[0m [38;5;141m[1mYes[0m'
+      OUT '  No'
+      OUT '[2A'
+      OUT '[2K[1B'
+      OUT '[2K[1B[2A[38;5;141m❯[0m [38;5;141m[1mYes[0m'
+      OUT '  No'
+      OUT '[2A'
+      OUT '[2K[1B'
+      OUT '[2K[1B[2A[38;5;141m❯[0m [38;5;141m[1mYes[0m'
+      OUT '  No'
+      OUT '[2A'
+      OUT '[2K[1B'
+      OUT '[2K[1B[2A[38;5;141m❯[0m [38;5;141m[1mYes[0m'
+      OUT '  No'
+      OUT '[3A'
+      OUT '[2K[1B'
+      OUT '[2K[1B'
+      OUT '[2K[1B[3A[32m✔[0m [1m You are not logged in. Login now?[0m [38;5;8m·[0m [32mYes[0m'
+      OUT '[?25h[?25l [1mSelect login method[0m '
+      OUT '[38;5;141m❯[0m [38;5;141m[1mUse with Builder ID[0m'
+      OUT '  Use with Google'
+      OUT '  Use with GitHub'
+      OUT '  Use with Your Organization'
+   gate now: [gate=open wire=ready lease_left=54s open_for=53s reason= counts={"closed": 1}]
+      +55s tunnel pid=74257 age=00:56; tunnel pid=74346 age=00:53; [gate=open wire=ready lease_left=54s open_for=53s reason= counts={"closed": 1}]
+   guest now: [dns=1 https=200]
+   --- opencode at +56s
+   detect before: {"installed":false}
+      +65s tunnel pid=74257 age=01:06; tunnel pid=74346 age=01:03; [gate=open wire=ready lease_left=58s open_for=63s reason= counts={"closed": 1}]
+      +75s tunnel pid=74257 age=01:16; tunnel pid=74346 age=01:13; [gate=open wire=ready lease_left=48s open_for=74s reason= counts={"closed": 1}]
+      +85s tunnel pid=74257 age=01:26; tunnel pid=74346 age=01:23; [gate=open wire=ready lease_left=54s open_for=84s reason= counts={"closed": 1}]
+   install opencode in 36s: {"ok":true}
+   detect after: {"installed":true}
+   where:
+      total 203960
+      
+      total 207668
+   terminal opencode --version:
+      +96s tunnel pid=74257 age=01:37; tunnel pid=74346 age=01:34; [gate=open wire=ready lease_left=59s open_for=94s reason= counts={"closed": 1}]
+      +106s tunnel pid=74257 age=01:47; tunnel pid=74346 age=01:44; [gate=open wire=ready lease_left=49s open_for=104s reason= counts={"closed": 1}]
+      HANDSHAKE HTTP/1.1 101 Switching Protocols
+      OUT '[?2031h]10;?]11;?[>0q[?25l[s[6nP+q4d73\\[?1016$p[?2027$p[?2031$p[?1004$p[?2004$p[?2026$p[?u]99;i=opentui-notifications:p=?;\\]1337;Capabilities\\[H]66;w=1; \\[6n[H]66;s=2; \\[6n[u[s[?1049h[>4;1m[
+   gate now: [gate=open wire=ready lease_left=47s open_for=106s reason= counts={"closed": 1}]
+   guest now: [dns=1 https=200]
+   --- goose at +109s
+   detect before: {"installed":false}
+      +116s tunnel pid=74257 age=01:57; tunnel pid=74346 age=01:54; [gate=open wire=ready lease_left=54s open_for=114s reason= counts={"closed": 1}]
+      +126s tunnel pid=74257 age=02:07; tunnel pid=74346 age=02:04; [gate=open wire=ready lease_left=58s open_for=124s reason= counts={"closed": 1}]
+   install goose in 17s: {"error":"安装失败：tar: Error is not recoverable: exiting now → 检查 guest 出口连通性（节点是否已应用并启动核心）"}
+   detect after: {"installed":false}
+   where:
+      total 203960
+      
+      total 207672
+   gate now: [gate=open wire=ready lease_left=56s open_for=126s reason= counts={"closed": 1}]
+   guest now: [dns=1 https=200]
+   --- all four, detected:
+      claude-code: {"installed":true}
+      kiro: {"installed":true}
+      opencode: {"installed":true}
+      goose: {"installed":false}
+   --- ninety seconds after the last installer, the sampler still running:
+      +136s tunnel pid=74257 age=02:17; tunnel pid=74346 age=02:14; [gate=open wire=ready lease_left=48s open_for=134s reason= counts={"closed": 1}]
+      +146s tunnel pid=74257 age=02:27; tunnel pid=74346 age=02:24; [gate=open wire=ready lease_left=54s open_for=145s reason= counts={"closed": 1}]
+      +156s tunnel pid=74257 age=02:37; tunnel pid=74346 age=02:34; [gate=open wire=ready lease_left=58s open_for=155s reason= counts={"closed": 1}]
+      +167s tunnel pid=74257 age=02:48; tunnel pid=74346 age=02:45; [gate=open wire=ready lease_left=48s open_for=165s reason= counts={"closed": 1}]
+      +177s tunnel pid=74257 age=02:58; tunnel pid=74346 age=02:55; [gate=open wire=ready lease_left=54s open_for=175s reason= counts={"closed": 1}]
+      +187s tunnel pid=74257 age=03:08; tunnel pid=74346 age=03:05; [gate=open wire=ready lease_left=58s open_for=185s reason= counts={"closed": 1}]
+      +197s tunnel pid=74257 age=03:18; tunnel pid=74346 age=03:15; [gate=open wire=ready lease_left=48s open_for=195s reason= counts={"closed": 1}]
+      +207s tunnel pid=74257 age=03:28; tunnel pid=74346 age=03:25; [gate=open wire=ready lease_left=53s open_for=205s reason= counts={"closed": 1}]
+      +217s tunnel pid=74257 age=03:38; tunnel pid=74346 age=03:35; [gate=open wire=ready lease_left=58s open_for=216s reason= counts={"closed": 1}]
+   gate: [gate=open wire=ready lease_left=50s open_for=224s reason= counts={"closed": 1}]
+      +227s tunnel pid=74257 age=03:49; tunnel pid=74346 age=03:46; [gate=open wire=ready lease_left=48s open_for=226s reason= counts={"closed": 1}]
+   guest: [dns=1 https=200] core_pid=49048
+   up again rc=0 in 1s
+      Environment is up. The guest's only route out is the managed core (`creance escape-test` proves it).;
+   gate-close rc=0 in 1s: gate: closed; daemons left: 0, after about 0s
+   proxy-stop rc=0
+== done 23:44:33

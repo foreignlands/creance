@@ -1,0 +1,16 @@
+Mutation run r10 — the transport batch (branch fix/ssh-own-config-and-material-landing, working tree of 2026-12-14 22:41, pre-commit).
+Runner runs10.sh + mutate10.py (exact literals, each must match once). Only a red with the intended test named counts.
+clean: build-errors=0 | test result: ok. 2 passed; 0 failed;test result: ok. 2 passed; 0 failed;test result: ok. 3 passed; 0 failed; | red: none
+s1: build-errors=0 | test result: FAILED. 0 passed; 2 failed; | red: the_connection_reads_no_configuration_but_its_own the_options_hold_wherever_the_host_s_configuration_is_read 
+s2: build-errors=0 | test result: FAILED. 1 passed; 1 failed; | red: the_options_hold_wherever_the_host_s_configuration_is_read 
+s3: build-errors=0 | test result: FAILED. 1 passed; 1 failed; | red: the_options_hold_wherever_the_host_s_configuration_is_read 
+s4: build-errors=0 | test result: FAILED. 1 passed; 1 failed; | red: the_options_hold_wherever_the_host_s_configuration_is_read 
+s5: build-errors=0 | test result: FAILED. 1 passed; 1 failed; | red: the_options_hold_wherever_the_host_s_configuration_is_read 
+s6: build-errors=0 | test result: FAILED. 1 passed; 1 failed; | red: the_options_hold_wherever_the_host_s_configuration_is_read 
+s7: build-errors=0 | test result: FAILED. 1 passed; 1 failed; | red: the_options_hold_wherever_the_host_s_configuration_is_read 
+g1: build-errors=0 | test result: FAILED. 0 passed; 2 failed;test result: FAILED. 2 passed; 1 failed; | red: material_lands_private_and_only_its_own_write_decides the_gate_material_lands_private_or_the_script_does_not_end_well the_marker_follows_a_push_the_guest_really_took 
+g2: build-errors=0 | test result: FAILED. 0 passed; 2 failed; | red: material_lands_private_and_only_its_own_write_decides the_marker_follows_a_push_the_guest_really_took 
+v1: build-errors=0 | test result: FAILED. 2 passed; 1 failed; | red:     creance_vm::vm::guest_script_within( guest_calls_name_a_budget_when_the_default_does_not_fit 
+v2: build-errors=0 | test result: FAILED. 2 passed; 1 failed; | red: the_gate_material_is_asked_for_until_the_guest_takes_it 
+v3: build-errors=0 | test result: FAILED. 2 passed; 1 failed; | red: guest_calls_name_a_budget_when_the_default_does_not_fit 
+v5: build-errors=0 | test result: FAILED. 2 passed; 1 failed; | red: the_gate_material_is_asked_for_until_the_guest_takes_it 

@@ -1,0 +1,46 @@
+== claude — creance-transport — 23:23:22 — load: claude
+   up rc=0 in 1s; gate daemons after up: 1
+   proxy-start rc=0
+   gate-open rc=0 in 5s: gate: open (epoch 1，出口 <redacted> US);wire: 就绪 — ssh 反向隧道在运行；客体已确认请求经托管核心出网;
+   +0s guest[dns=1 https=200] | gate=open wire=ready lease_left=55s open_for=4s reason= counts={"closed": 1}
+   +17s guest[dns=1 https=200] | gate=open wire=ready lease_left=38s open_for=21s reason= counts={"closed": 1}
+   load: the panel's installer for claude-code, started at +33s
+   +33s guest[dns=1 https=200] | gate=open wire=ready lease_left=53s open_for=38s reason= counts={"closed": 1}
+   +45s guest[dns=1 https=200] | gate=open wire=ready lease_left=57s open_for=50s reason= counts={"closed": 1}
+   +56s guest[dns=1 https=200] | gate=open wire=ready lease_left=45s open_for=61s reason= counts={"closed": 1}
+   +68s guest[dns=1 https=200] | gate=open wire=ready lease_left=50s open_for=72s reason= counts={"closed": 1}
+   load: installer answered after 37s: {"ok":true}
+   +78s guest[dns=1 https=200] | gate=open wire=ready lease_left=54s open_for=83s reason= counts={"closed": 1}
+   +89s guest[dns=1 https=200] | gate=open wire=ready lease_left=43s open_for=94s reason= counts={"closed": 1}
+   +101s guest[dns=1 https=200] | gate=open wire=ready lease_left=48s open_for=106s reason= counts={"closed": 1}
+   +113s guest[dns=1 https=200] | gate=open wire=ready lease_left=51s open_for=117s reason= counts={"closed": 1}
+   +124s guest[dns=1 https=200] | gate=open wire=ready lease_left=54s open_for=128s reason= counts={"closed": 1}
+   +135s guest[dns=1 https=200] | gate=open wire=ready lease_left=59s open_for=139s reason= counts={"closed": 1}
+   +146s guest[dns=1 https=200] | gate=open wire=ready lease_left=48s open_for=150s reason= counts={"closed": 1}
+   +157s guest[dns=1 https=200] | gate=open wire=ready lease_left=52s open_for=161s reason= counts={"closed": 1}
+   +167s guest[dns=1 https=200] | gate=open wire=ready lease_left=56s open_for=172s reason= counts={"closed": 1}
+   +178s guest[dns=1 https=200] | gate=open wire=ready lease_left=45s open_for=183s reason= counts={"closed": 1}
+   +189s guest[dns=1 https=200] | gate=open wire=ready lease_left=50s open_for=194s reason= counts={"closed": 1}
+   +200s guest[dns=1 https=200] | gate=open wire=ready lease_left=51s open_for=207s reason= counts={"closed": 1}
+   +213s guest[dns=1 https=200] | gate=open wire=ready lease_left=56s open_for=218s reason= counts={"closed": 1}
+   +224s guest[dns=1 https=200] | gate=open wire=ready lease_left=56s open_for=234s reason= counts={"closed": 1}
+   +240s guest[dns=1 https=200] | gate=open wire=ready lease_left=58s open_for=246s reason= counts={"closed": 1}
+   +253s guest[dns=1 https=200] | gate=open wire=ready lease_left=47s open_for=257s reason= counts={"closed": 1}
+   +263s guest[dns=1 https=200] | gate=open wire=ready lease_left=52s open_for=268s reason= counts={"closed": 1}
+   +274s guest[dns=1 https=200] | gate=open wire=ready lease_left=56s open_for=279s reason= counts={"closed": 1}
+   +285s guest[dns=1 https=200] | gate=open wire=ready lease_left=45s open_for=290s reason= counts={"closed": 1}
+   +297s guest[dns=1 https=200] | gate=open wire=ready lease_left=48s open_for=302s reason= counts={"closed": 1}
+   +309s guest[dns=1 https=200] | gate=open wire=ready lease_left=51s open_for=313s reason= counts={"closed": 1}
+   +320s guest[dns=1 https=200] | gate=open wire=ready lease_left=57s open_for=324s reason= counts={"closed": 1}
+   +331s guest[dns=1 https=200] | gate=open wire=ready lease_left=46s open_for=335s reason= counts={"closed": 1}
+   +342s guest[dns=1 https=200] | gate=open wire=ready lease_left=50s open_for=346s reason= counts={"closed": 1}
+   +353s guest[dns=1 https=200] | gate=open wire=ready lease_left=52s open_for=358s reason= counts={"closed": 1}
+   +364s guest[dns=1 https=200] | gate=open wire=ready lease_left=56s open_for=369s reason= counts={"closed": 1}
+   +376s guest[dns=1 https=200] | gate=open wire=ready lease_left=45s open_for=380s reason= counts={"closed": 1}
+   +387s guest[dns=1 https=200] | gate=open wire=ready lease_left=50s open_for=391s reason= counts={"closed": 1}
+   +398s guest[dns=1 https=200] | gate=open wire=ready lease_left=53s open_for=402s reason= counts={"closed": 1}
+load-timeline.sh: line 114: 67869 Terminated: 15          "$B" serve --port "$PORT" > "$S/serve-$PORT.log" 2>&1
+   gate-close rc=0 in 1s: gate: closed; daemons left: 0, after about 0s
+   guest after the close: [dns=1 https=000]
+   proxy-stop rc=0
+== done 23:32:46

@@ -1,0 +1,14 @@
+== terminal check after the installs — 23:46:36 — gate closed, nothing needs the network
+   detect claude-code: {"installed":true}
+      HANDSHAKE HTTP/1.1 101 Switching Protocols
+      OUT '7[r8[?25h[?25l[?2004h[?2031h[?1004h[38;5;174mWelcome[9Gto[12GClaude[19GCode[24G[38;5;246mv2.1.346[39m'
+      OUT '..........................................................'
+      OUT '[6G*[46G█████▓▓░'
+   detect kiro: {"installed":true}
+      HANDSHAKE HTTP/1.1 101 Switching Protocols
+      OUT '[?25l [1m You are not logged in. Login now?[0m '
+      OUT '[38;5;141m❯[0m [38;5;141m[1mYes[0m'
+      OUT '  No'
+   detect opencode: {"installed":true}
+      HANDSHAKE HTTP/1.1 101 Switching Protocols
+      OUT '[?2031h]10;?]11;?[>0q[?25l[s[6nP+q4d73\\[?1016$p[?2027$p[?2031$p[?1004$p[?2004$p[?2026$p[?u]99;i=opentui-notifications:p=?;\\]1337;Capabilities\\[H]66;w=1;
