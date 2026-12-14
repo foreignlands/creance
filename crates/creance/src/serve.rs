@@ -145,6 +145,7 @@ fn compose_run_id(counter: u64) -> u64 {
     (nonce << 32) | counter
 }
 
+#[derive(Clone)]
 struct ServeCtx {
     profile: String,
     config_path: String,
@@ -157,9 +158,9 @@ struct ServeCtx {
     /// A security check takes up to its guest budget; concurrent
     /// /api/security-check callers attach to the same check.
     check_state: std::sync::Arc<std::sync::Mutex<UpState>>,
-    /// Serializes the check+begin pair for setup/up. Separate job states alone
-    /// still allow each side to pass its "other job" check before either marks
-    /// itself in-flight.
+    /// Serializes the check+begin pair for setup/up and the security check
+    /// (F-178). Separate job states alone still allow each side to pass its
+    /// "other job" check before either marks itself in-flight.
     lifecycle_lock: std::sync::Arc<std::sync::Mutex<()>>,
     /// 变更请求令牌：serve 启动时生成的随机值，只注入它自己返回的页面。
     /// 跨域调用方读不到；带自定义头的跨域请求需预检，serve 不响应预检。
@@ -275,7 +276,7 @@ fn handle(mut stream: std::net::TcpStream, ctx: ServeCtx) {
         .find(|(k, _)| k.eq_ignore_ascii_case("x-creance-token"))
         .map(|(_, v)| v.as_str())
         .unwrap_or_default();
-    if method == "POST" {
+    if token_required(&method, &path) {
         if !host_is_loopback(host) {
             return reply(&mut stream, 403, "loopback Host required");
         }
@@ -647,6 +648,14 @@ fn query_param(query: &str, name: &str) -> Option<String> {
 /// channel). A browser `WebSocket()` cannot set custom headers, so the token
 /// travels in the query. Host and Origin are held to the POST gate's rule: a
 /// rebinding page carries the attacker's name in both.
+/// Whether a request must bring the token. Every mutation does, and so does
+/// the one read that is more than status: a security check's report names
+/// paths, environment variables and the first bytes of a stray secret
+/// (F-181). Every other GET is status, there for any local process that asks.
+fn token_required(method: &str, path: &str) -> bool {
+    method == "POST" || (method == "GET" && path.split('?').next() == Some("/api/security-check"))
+}
+
 fn ws_gate(ctx: &ServeCtx, host: &str, origin: &str, query: &str) -> bool {
     query_param(query, "token").is_some_and(|t| token_matches(&t, &ctx.token))
         && host_is_loopback(host)
@@ -786,11 +795,8 @@ fn route(
         }
         ("POST", "/api/setup") => typed_action::<api::SetupRequest>(body, |v| {
             let _lifecycle = ctx.lifecycle_lock.lock().unwrap_or_else(|e| e.into_inner());
-            if up_in_flight(ctx) {
-                return (
-                    409,
-                    api::error_json("环境正在启动；等待本次启动完成后再重建"),
-                );
+            if let Some(said) = lifecycle_wait(ctx, Lifecycle::Setup) {
+                return (409, api::error_json(said));
             }
             let (run_id, already_running) = begin_job(&ctx.setup_state);
             if already_running {
@@ -841,13 +847,8 @@ fn route(
         }),
         ("POST", "/api/up") => {
             let _lifecycle = ctx.lifecycle_lock.lock().unwrap_or_else(|e| e.into_inner());
-            if setup_in_flight(ctx) {
-                return api_bytes(
-                    409,
-                    &api::ErrorResponse {
-                        error: "环境正在创建；等待创建完成后再启动".into(),
-                    },
-                );
+            if let Some(said) = lifecycle_wait(ctx, Lifecycle::Up) {
+                return api_bytes(409, &api::ErrorResponse { error: said.into() });
             }
             // VM start blocks for minutes; accept and report through events.
             // A reload/double-click attaches to the same run_id instead of
@@ -902,13 +903,8 @@ fn route(
             )
         }
         ("POST", "/api/stop") => {
-            if up_in_flight(ctx) || setup_in_flight(ctx) {
-                return api_bytes(
-                    409,
-                    &api::ErrorResponse {
-                        error: "环境正在创建或启动；等待完成后再停止".into(),
-                    },
-                );
+            if let Some(said) = lifecycle_wait(ctx, Lifecycle::Stop) {
+                return api_bytes(409, &api::ErrorResponse { error: said.into() });
             }
             let (status, value) = cli_json(|| cmds::cmd_stop(false));
             ctx.push_event("stop", status, &value);
@@ -1191,6 +1187,10 @@ fn route(
             api_bytes(200, &reply)
         }
         ("POST", "/api/security-check") => {
+            // Creating or starting the environment asks whether a check is
+            // running under this same lock (F-178): each side sees the other
+            // before either begins.
+            let _lifecycle = ctx.lifecycle_lock.lock().unwrap_or_else(|e| e.into_inner());
             if up_in_flight(ctx) || setup_in_flight(ctx) {
                 return api_bytes(
                     409,
@@ -1639,6 +1639,51 @@ fn setup_in_flight(ctx: &ServeCtx) -> bool {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .in_flight
+}
+
+fn check_in_flight(ctx: &ServeCtx) -> bool {
+    ctx.check_state
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .in_flight
+}
+
+/// What a request asks for in `route`: the environment created, started
+/// or stopped.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Lifecycle {
+    Setup,
+    Up,
+    Stop,
+}
+
+/// Why such a request has to wait, if it does. One thing it waits for is a
+/// security check (F-178): the guard used to work one way only — a check
+/// gave way to an environment being created or started, while the
+/// environment could be rebuilt or started under a running check, whose
+/// guest probes then could not run and were written down as escapes.
+fn lifecycle_wait(ctx: &ServeCtx, action: Lifecycle) -> Option<&'static str> {
+    let (busy, said, check) = match action {
+        Lifecycle::Setup => (
+            up_in_flight(ctx),
+            "环境正在启动；等待本次启动完成后再重建",
+            "安全检查正在跑；等它完成（通常几秒）再重建环境",
+        ),
+        Lifecycle::Up => (
+            setup_in_flight(ctx),
+            "环境正在创建；等待创建完成后再启动",
+            "安全检查正在跑；等它完成（通常几秒）再启动环境",
+        ),
+        Lifecycle::Stop => (
+            up_in_flight(ctx) || setup_in_flight(ctx),
+            "环境正在创建或启动；等待完成后再停止",
+            "安全检查正在跑；等它完成（通常几秒）再停止环境",
+        ),
+    };
+    if busy {
+        return Some(said);
+    }
+    check_in_flight(ctx).then_some(check)
 }
 
 fn typed_action<T: serde::de::DeserializeOwned>(
@@ -2957,6 +3002,179 @@ mod tests {
             v["report"]["items"]
         );
         std::fs::remove_dir_all(&profile).unwrap();
+    }
+
+    /// F-178. Creating, starting and stopping the environment used to wait
+    /// for each other only; a running security check was not looked at, and
+    /// a check that ran while the environment was rebuilt could not reach
+    /// the guest and wrote that down as an escape.
+    #[test]
+    fn a_running_check_is_waited_for_by_rebuilding_starting_and_stopping() {
+        let ctx = test_ctx();
+        let asks = [Lifecycle::Setup, Lifecycle::Up, Lifecycle::Stop];
+        for ask in asks {
+            assert_eq!(lifecycle_wait(&ctx, ask), None);
+        }
+        // What each one already waited for is said the same way as before.
+        ctx.up_state.lock().unwrap().in_flight = true;
+        assert_eq!(
+            lifecycle_wait(&ctx, Lifecycle::Setup),
+            Some("环境正在启动；等待本次启动完成后再重建")
+        );
+        assert_eq!(
+            lifecycle_wait(&ctx, Lifecycle::Stop),
+            Some("环境正在创建或启动；等待完成后再停止")
+        );
+        assert_eq!(lifecycle_wait(&ctx, Lifecycle::Up), None);
+        ctx.up_state.lock().unwrap().in_flight = false;
+        ctx.setup_state.lock().unwrap().in_flight = true;
+        assert_eq!(
+            lifecycle_wait(&ctx, Lifecycle::Up),
+            Some("环境正在创建；等待创建完成后再启动")
+        );
+        assert_eq!(
+            lifecycle_wait(&ctx, Lifecycle::Stop),
+            Some("环境正在创建或启动；等待完成后再停止")
+        );
+        assert_eq!(lifecycle_wait(&ctx, Lifecycle::Setup), None);
+        ctx.setup_state.lock().unwrap().in_flight = false;
+        // The other thing they wait for.
+        ctx.check_state.lock().unwrap().in_flight = true;
+        for (ask, ends) in [
+            (Lifecycle::Setup, "再重建环境"),
+            (Lifecycle::Up, "再启动环境"),
+            (Lifecycle::Stop, "再停止环境"),
+        ] {
+            let said = lifecycle_wait(&ctx, ask)
+                .unwrap_or_else(|| panic!("{ask:?} does not wait for a check"));
+            assert!(said.starts_with("安全检查正在跑"), "{ask:?}: {said}");
+            assert!(said.ends_with(ends), "{ask:?}: {said}");
+        }
+        ctx.check_state.lock().unwrap().in_flight = false;
+        for ask in asks {
+            assert_eq!(lifecycle_wait(&ctx, ask), None);
+        }
+    }
+
+    /// These arms run real commands on the profile the process is configured
+    /// with, so a test must not get past their first line (it would touch
+    /// the owner's own environment): what is pinned here is that the first
+    /// thing each does is ask and return what it is told to wait for, and
+    /// that the security check decides under the lock they decide under.
+    #[test]
+    fn each_lifecycle_request_asks_what_to_wait_for_before_it_begins() {
+        let src = include_str!("serve.rs");
+        let prod = src.split("\n#[cfg(test)]\nmod tests {").next().unwrap();
+        for (arm, action, begins) in [
+            (
+                "(\"POST\", \"/api/setup\") => typed_action::<api::SetupRequest>(body, |v| {",
+                "Lifecycle::Setup",
+                "begin_job(&ctx.setup_state)",
+            ),
+            (
+                "(\"POST\", \"/api/up\") => {",
+                "Lifecycle::Up",
+                "begin_job(&ctx.up_state)",
+            ),
+            (
+                "(\"POST\", \"/api/stop\") => {",
+                "Lifecycle::Stop",
+                "cli_json(|| cmds::cmd_stop",
+            ),
+        ] {
+            let at = prod.find(arm).unwrap_or_else(|| panic!("{arm} is gone"));
+            let rest = &prod[at + arm.len()..];
+            let ask = rest
+                .find(&format!("lifecycle_wait(ctx, {action})"))
+                .unwrap_or_else(|| panic!("{arm} does not ask: {}", &rest[..rest.len().min(400)]));
+            let after = &rest[ask..];
+            let returned = after.find("return").expect("nothing returned");
+            let began = after.find(begins).expect("nothing begins");
+            assert!(
+                returned < began,
+                "{arm}: something begins before what was said is returned"
+            );
+            // Creating and starting decide under the lifecycle lock, before
+            // they ask; stopping begins nothing that outlives its request.
+            if action != "Lifecycle::Stop" {
+                let locked = rest
+                    .find("lifecycle_lock.lock()")
+                    .expect("no lifecycle lock");
+                assert!(locked < ask, "{arm} asks before it holds the lock");
+            }
+        }
+        // The check decides under that same lock, and looks before it begins.
+        let arm = "(\"POST\", \"/api/security-check\") => {";
+        let rest = &prod[prod.find(arm).unwrap() + arm.len()..];
+        let locked = rest
+            .find("lifecycle_lock.lock()")
+            .expect("no lifecycle lock");
+        let looked = rest
+            .find("up_in_flight(ctx) || setup_in_flight(ctx)")
+            .expect("the check does not look");
+        let began = rest
+            .find("begin_job(&ctx.check_state)")
+            .expect("nothing begins");
+        assert!(
+            locked < looked && looked < began,
+            "the check begins too early"
+        );
+    }
+
+    #[test]
+    fn a_check_does_not_begin_while_the_lifecycle_lock_is_held() {
+        let ctx = test_ctx();
+        // Someone is deciding about the environment and holds the lock.
+        let held = ctx.lifecycle_lock.lock().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let asker = ctx.clone();
+        std::thread::spawn(move || {
+            let (code, _, _) = route(&asker, "POST", "/api/security-check", b"", None);
+            let _ = tx.send(code);
+        });
+        assert!(
+            rx.recv_timeout(Duration::from_millis(300)).is_err(),
+            "the check began while the lock was held"
+        );
+        drop(held);
+        let code = rx
+            .recv_timeout(Duration::from_secs(30))
+            .expect("the check never began");
+        assert_eq!(code, 202);
+        // Let the run it started end before the test's profile goes away.
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while ctx.check_state.lock().unwrap().in_flight && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!ctx.check_state.lock().unwrap().in_flight);
+    }
+
+    /// F-181. The report names paths, environment variables and the first
+    /// bytes of a stray secret; any local process could read it. Status is
+    /// still there for whoever asks.
+    #[test]
+    fn the_security_checks_report_is_asked_for_with_a_token() {
+        let asked = |head: &str| {
+            roundtrip(&format!(
+                "GET /api/security-check HTTP/1.1\r\nHost: 127.0.0.1:9999\r\n{head}\r\n"
+            ))
+        };
+        let refused = asked("");
+        assert!(refused.starts_with("HTTP/1.1 403"), "{refused}");
+        assert!(
+            refused.contains("missing or invalid mutation token"),
+            "{refused}"
+        );
+        let wrong = asked("x-creance-token: not-the-one\r\n");
+        assert!(wrong.starts_with("HTTP/1.1 403"), "{wrong}");
+        let admitted = asked("x-creance-token: test-mutation-token\r\n");
+        assert!(admitted.starts_with("HTTP/1.1 200"), "{admitted}");
+        // The rest of what is read without a token is status.
+        let status = roundtrip("GET /api/status HTTP/1.1\r\nHost: 127.0.0.1:9999\r\n\r\n");
+        assert!(status.starts_with("HTTP/1.1 200"), "{status}");
+        assert!(!token_required("GET", "/api/status"));
+        assert!(!token_required("GET", "/api/security-checks"));
+        assert!(token_required("GET", "/api/security-check?x=1"));
     }
 
     #[test]
