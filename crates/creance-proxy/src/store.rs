@@ -374,6 +374,30 @@ impl Store {
     pub fn runtime_yaml(&self, profile: &str) -> Result<Vec<u8>, String> {
         crate::runtime::generate(self, profile)
     }
+
+    /// Removes one source by name, its nodes with it. The current route must
+    /// not run through it: the owner applies another node first, the rule a
+    /// refresh follows too ([`Store::import`]). Answers how many nodes left.
+    pub fn remove_source(&mut self, name: &str) -> Result<usize, String> {
+        let name = name.trim();
+        // The bound every source name is created under; it also bounds what
+        // the refusal echoes back.
+        if name.is_empty() || name.len() > 100 {
+            return Err("来源名称须为 1–100 字节".to_owned());
+        }
+        let Some(i) = self.sources.iter().position(|s| s.name == name) else {
+            return Err(format!("来源 {name:?} 不存在"));
+        };
+        let route = if self.selected.is_empty() {
+            Vec::new()
+        } else {
+            self.route()?
+        };
+        if self.sources[i].nodes.iter().any(|n| route.contains(&n.id)) {
+            return Err("当前出口或中转节点在这个来源里：请先应用其他节点，再删除来源".to_owned());
+        }
+        Ok(self.sources.remove(i).nodes.len())
+    }
 }
 
 /// An exclusive flock on the profile's store lock file. Hold it across a
@@ -460,6 +484,37 @@ pub fn select_and_apply(profile: &str, config_path: &str, node: &str) -> Result<
         .map(|n| n.id.clone())
         .ok_or_else(|| format!("节点 {node} 不存在于任何来源"))?;
     store.selected = resolved;
+    save_rotating_revision(profile, config_path, &mut store)?;
+    Ok(store)
+}
+
+/// Removes one source, its nodes with it, and applies that the way a
+/// selection is applied: the revision rotates into the config. A running
+/// core still lists the removed nodes — [`crate::service::running`] compares the
+/// selection, the port and the rules, never the node list — so the caller
+/// is the one that stops and starts it. Refuses when the current route runs
+/// through that source.
+pub fn remove_source_and_apply(
+    profile: &str,
+    config_path: &str,
+    name: &str,
+) -> Result<usize, String> {
+    let _guard = store_lock(profile)?;
+    let mut store = load(profile)?;
+    let removed = store.remove_source(name)?;
+    save_rotating_revision(profile, config_path, &mut store)?;
+    Ok(removed)
+}
+
+/// Persists `store` with a rotated revision and writes that revision into the
+/// config. The pair must never disagree (see [`applied`]): the config is read
+/// before anything is written, and the store is rolled back when the config
+/// cannot be written. The caller holds the store lock.
+fn save_rotating_revision(
+    profile: &str,
+    config_path: &str,
+    store: &mut Store,
+) -> Result<(), String> {
     store.revision = token();
     // Load the config before touching the store: an unreadable config must
     // never leave a half-applied selection behind (FINDING-014).
@@ -469,9 +524,8 @@ pub fn select_and_apply(profile: &str, config_path: &str, node: &str) -> Result<
     // 里的秘密本身，字段保持引用。失败则在任何持久化之前中止
     // （keychain 已写而 config 回滚的残余 = applied 比对失败 =
     // 闸保持关闭，安全方向）。
-    let endpoint = store.endpoint();
-    assign_endpoint(&mut config, &endpoint)?;
-    save(profile, &store)?;
+    assign_endpoint(&mut config, &store.endpoint())?;
+    save(profile, store)?;
     config.proxy_revision = store.revision.clone();
     if let Err(e) = creance_vm::config::write_private_config(config_path, &config) {
         // Roll the store back so applied() never sees a mismatched pair.
@@ -490,7 +544,7 @@ pub fn select_and_apply(profile: &str, config_path: &str, node: &str) -> Result<
         }
         return Err(format!("代理配置写入失败，选择已回滚：{e}"));
     }
-    Ok(store)
+    Ok(())
 }
 
 /// Starts the managed core for the profile's applied node. An already
@@ -566,6 +620,22 @@ mod tests {
                 nodes,
                 skipped: Vec::new(),
             }],
+        }
+    }
+
+    /// A source with nothing but an id, a name and its nodes.
+    fn source(id: &str, name: &str, nodes: Vec<Node>) -> Source {
+        Source {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            url: String::new(),
+            interval_hours: 0,
+            updated_at: String::new(),
+            attempted_at: String::new(),
+            error: String::new(),
+            usage: String::new(),
+            nodes,
+            skipped: Vec::new(),
         }
     }
 
@@ -779,6 +849,97 @@ mod tests {
         let after = load(&profile).unwrap();
         assert_eq!(after.selected, "exit", "selection unchanged");
         assert_eq!(after.revision, "old-rev", "revision unchanged");
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    /// A removed source takes its own nodes and nothing else. The sources
+    /// the current route walks through stay — the exit's and a transit hop's
+    /// — and a name nothing has is refused.
+    #[test]
+    fn remove_source_takes_its_nodes_and_spares_the_route() {
+        let mut s = store_with(vec![node("exit", "exit", "transit")], "exit", Vec::new());
+        s.sources.push(source(
+            "route",
+            "Route",
+            vec![node("transit", "transit", "")],
+        ));
+        s.sources.push(source(
+            "spare",
+            "Spare",
+            vec![node("a", "a", ""), node("b", "b", "")],
+        ));
+        assert_eq!(s.remove_source("Spare").unwrap(), 2, "two nodes left");
+        assert_eq!(s.sources.len(), 2);
+        assert!(
+            s.remove_source("Route").is_err(),
+            "a transit hop's source stays"
+        );
+        assert!(
+            s.remove_source("Test Source").is_err(),
+            "the exit's source stays"
+        );
+        assert!(
+            s.remove_source("No Such").is_err(),
+            "an unknown name is refused"
+        );
+        assert!(s.remove_source("").is_err(), "no name is refused");
+        assert!(
+            s.remove_source(&"x".repeat(101)).is_err(),
+            "a name over the bound is refused without being echoed"
+        );
+        assert_eq!(s.sources.len(), 2, "a refusal removes nothing");
+        assert!(s.route().is_ok(), "the route still walks");
+        s.selected = String::new();
+        assert_eq!(
+            s.remove_source("Test Source").unwrap(),
+            1,
+            "no route, nothing to spare"
+        );
+    }
+
+    /// remove_source_and_apply is a selection's equal: the revision turns up
+    /// in the config, and a config that cannot be read leaves the source in
+    /// place with the revision it had.
+    #[test]
+    fn remove_source_and_apply_rotates_the_revision_or_leaves_everything() {
+        let tmp = std::env::temp_dir().join(format!("cage-rm-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let profile = tmp.to_string_lossy().into_owned();
+        let mut s = store_with(vec![node("exit", "exit", "")], "exit", Vec::new());
+        s.sources
+            .push(source("spare", "Spare", vec![node("a", "a", "")]));
+        save(&profile, &s).unwrap();
+        let missing = creance_vm::paths::join(&profile, "missing.json");
+        assert!(
+            remove_source_and_apply(&profile, &missing, "Spare").is_err(),
+            "an unreadable config must fail the removal"
+        );
+        let after = load(&profile).unwrap();
+        assert_eq!(after.sources.len(), 2, "the source is still there");
+        assert_eq!(after.revision, "rev-1", "revision unchanged");
+        let config_path = creance_vm::paths::join(&profile, "config.json");
+        std::fs::write(
+            &config_path,
+            serde_json::to_vec(&creance_vm::config::default_config()).unwrap(),
+        )
+        .unwrap();
+        assert!(
+            remove_source_and_apply(&profile, &config_path, "Test Source").is_err(),
+            "the exit's source stays, config or no config"
+        );
+        assert_eq!(
+            remove_source_and_apply(&profile, &config_path, "Spare").unwrap(),
+            1
+        );
+        let after = load(&profile).unwrap();
+        assert_eq!(after.sources.len(), 1);
+        assert_eq!(after.selected, "exit", "the selection is not touched");
+        assert_ne!(after.revision, "rev-1", "the revision rotated");
+        let config = creance_vm::config::load(&config_path).unwrap();
+        assert_eq!(
+            config.proxy_revision, after.revision,
+            "the config says so too"
+        );
         std::fs::remove_dir_all(&tmp).unwrap();
     }
 }

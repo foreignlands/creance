@@ -165,9 +165,20 @@ const GATE_SYNC_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
 const GATE_SYNC_WINDOW: std::time::Duration = std::time::Duration::from_secs(20);
 
 pub fn cmd_escape_test() -> i32 {
-    let profile = profile();
-    let config_path = config::config_path();
-    let instance = instance();
+    run_security_check(&profile(), &config::config_path(), &instance())
+}
+
+/// One security check of a profile: the host's probes, then the guest's when
+/// the environment exists (the flag file on the host is the oracle). The
+/// report is persisted; the answer is the code the CLI exits with, and the
+/// lines are printed as the CLI always printed them. serve runs this same
+/// function on a thread of its own — one check, one reading.
+pub fn run_security_check(profile: &str, config_path: &str, instance: &str) -> i32 {
+    let (profile, config_path, instance) = (
+        profile.to_owned(),
+        config_path.to_owned(),
+        instance.to_owned(),
+    );
     let instance_exists =
         std::path::Path::new(&creance_vm::vm::instance_marker(&profile, &instance)).exists();
     if existing_stopped_instance(&profile, &instance) {

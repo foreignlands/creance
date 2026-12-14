@@ -53,6 +53,7 @@ fn main() {
         } => cmd_proxy_import(name, file, url, interval, select, host_download),
         Commands::ProxyRefresh => cmd_proxy_refresh(),
         Commands::ProxySelect { node } => cmd_proxy_select(node),
+        Commands::ProxyRemove { name } => cmd_proxy_remove(name),
         Commands::Setup { memory, cpus } => cmd_setup(memory, cpus),
         Commands::RuntimeMode { mode } => cmd_runtime_mode(mode.as_deref()),
         Commands::List => creance_vm::vm::list(&profile()),
@@ -159,6 +160,9 @@ enum Commands {
     ProxyRefresh,
     /// Apply a node as the exit and record it in config.json.
     ProxySelect { node: String },
+    /// Remove a source and its nodes. Refused while the applied node or a
+    /// transit hop is among them: apply another node first.
+    ProxyRemove { name: String },
     /// Show or persist the runtime network mode for NEW boots.
     /// `none` means the experimental sealed no-NIC shape and automatically
     /// pairs it with the required vsock control transport.
