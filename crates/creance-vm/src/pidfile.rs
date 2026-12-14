@@ -188,17 +188,54 @@ pub fn alive(path: &str) -> bool {
     load(path).is_some_and(|e| entry_alive(&e))
 }
 
+/// Signals the process a pid file proves is ours — start time included
+/// (FINDING-021) — and hands its entry back, for the caller that spawned
+/// it and will want it reaped once it is gone ([`reap_later`]). Never
+/// touches the file. A stale or forged file signals nothing.
+pub(crate) fn signal(path: &str, signal: i32) -> Option<Entry> {
+    let entry = load(path)?;
+    if entry_alive(&entry) {
+        unsafe {
+            libc::kill(entry.pid, signal);
+        }
+        Some(entry)
+    } else {
+        None
+    }
+}
+
+/// Reaps a child this process has just signalled, on a thread of its own,
+/// so the caller neither waits nor leaves a zombie behind (F-169). The
+/// gate daemon spawns the tunnel's ssh and drops the handle; a tunnel it
+/// stopped used to stay under it as a zombie until the daemon left, and
+/// `kill -0` on that pid kept answering. Polls, and gives up: once the
+/// child is reaped, once the pid no longer answers or is no longer the
+/// process the entry recorded, or after five minutes.
+pub(crate) fn reap_later(entry: Entry) {
+    std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
+        loop {
+            // Only ever our own child, and only while the pid is still the
+            // process the entry recorded: a pid that was reused is someone
+            // else's to wait on.
+            let still_ours =
+                entry.started.is_empty() || process_start_token(entry.pid) == entry.started;
+            if !still_ours || reaped_zombie(entry.pid) || !signal_alive(entry.pid) {
+                return;
+            }
+            if std::time::Instant::now() >= deadline {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    });
+}
+
 /// Stops the recorded process (SIGTERM) when the file still proves it is
 /// ours — start time included — then removes the file either way. A stale
 /// or forged file never signals a victim (FINDING-021).
 pub fn stop(path: &str) {
-    if let Some(entry) = load(path)
-        && entry_alive(&entry)
-    {
-        unsafe {
-            libc::kill(entry.pid, libc::SIGTERM);
-        }
-    }
+    signal(path, libc::SIGTERM);
     let _ = std::fs::remove_file(path);
 }
 
@@ -286,6 +323,49 @@ mod tests {
         assert!(status.is_none(), "victim was killed by a forged file");
         let _ = victim.kill();
         let _ = victim.wait();
+    }
+
+    #[test]
+    fn the_reaper_only_reaps_the_process_the_entry_recorded() {
+        // F-169's guard. Between the signal and the reaping the pid could
+        // have become another process's child: the reaper acts only while
+        // the pid still carries the start time the entry recorded. A
+        // zombie nobody holds a handle to is the proof: it answers
+        // kill(pid, 0) until our process reaps it, so whether it still does
+        // says whether the reaper did.
+        let file = tmp_file("reap-guard");
+        let child = spawn_sleep();
+        write(&file, child.id() as i32).unwrap();
+        let pid = child.id() as i32;
+        let started = process_start_token(pid);
+        unsafe {
+            libc::kill(pid, libc::SIGKILL);
+        }
+        // The handle is let go: nothing can reap this child but the reaper.
+        drop(child);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(process_alive(pid), "the zombie is not there to begin with");
+        // An entry that does not describe the process: left alone.
+        reap_later(Entry {
+            pid,
+            started: "0 0".to_owned(),
+        });
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        assert!(
+            process_alive(pid),
+            "a child was reaped under an entry that does not describe it"
+        );
+        // The entry that does: reaped.
+        reap_later(Entry {
+            pid,
+            started: started.clone(),
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while process_alive(pid) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(!process_alive(pid), "the zombie stayed: {started:?}");
+        std::fs::remove_file(&file).unwrap();
     }
 
     #[test]
