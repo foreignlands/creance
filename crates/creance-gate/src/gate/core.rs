@@ -97,12 +97,17 @@ impl Gate {
     /// reports as ended well is a push the guest took — not merely one
     /// that came back in time (F-150: a script whose write had failed
     /// still exited zero, because a forwarder restart that tolerates
-    /// failure came after it). The file is created under `umask 077`, so
-    /// it is the session user's alone (F-156). `before` runs ahead of the
-    /// write; `after` runs behind it and never decides the exit.
+    /// failure came after it). Whatever stands at the path goes first —
+    /// a file left from an earlier push, a symlink, a FIFO with no reader
+    /// (which held the write until the push ran out of time: `up` waited
+    /// 223 seconds on a real machine, 2026-12-14). What lands is created
+    /// under `umask 077` and made 0600 outright, so it is the session
+    /// user's alone whether or not a file was there (F-156, F-164).
+    /// `before` runs ahead of the write; `after` runs behind it and never
+    /// decides the exit.
     pub(super) fn landing(before: &str, file: &str, write: &str, after: &str) -> String {
         format!(
-            "{before}umask 077; {write} > \"{file}\" && [ \"$(cat \"{file}\")\" = \"$({write})\" ] && {{ {after}; }}"
+            "{before}umask 077; rm -f \"{file}\" && {write} > \"{file}\" && chmod 600 \"{file}\" && [ \"$(cat \"{file}\")\" = \"$({write})\" ] && {{ {after}; }}"
         )
     }
 

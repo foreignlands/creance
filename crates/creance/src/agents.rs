@@ -99,6 +99,28 @@ macro_rules! installer {
     };
 }
 
+/// Stands in front of an installer whose package needs something the
+/// guest may not have, on the architectures where its package is built
+/// that way: says what is missing and stops, instead of letting the
+/// installer fail further down in words that read like a network problem
+/// (F-163).
+macro_rules! needs_on {
+    ($what:literal, $architectures:literal, $said:literal, $install:expr) => {
+        concat!(
+            "case \"$(uname -m)\" in ",
+            $architectures,
+            ") ",
+            "command -v ",
+            $what,
+            " >/dev/null 2>&1 || ",
+            "{ echo \"creance: ",
+            $said,
+            "\" >&2; exit 1; } ;; esac && ",
+            $install,
+        )
+    };
+}
+
 /// 首期内置注册表。核实口径（2026-11-27 联网核实）：
 /// 全部开源或有官方 Linux 渠道；star 数为那时值。
 pub const REGISTRY: &[AgentEntry] = &[
@@ -160,12 +182,20 @@ pub const REGISTRY: &[AgentEntry] = &[
         kind: "cli",
         detect: "which goose",
         // The repository moved, and its releases no longer carry
-        // install.sh (2026-12-14: a 404 where the panel pointed).
-        install: installer!(
-            "https://github.com/aaif-goose/goose/releases/latest/download/download_cli.sh"
+        // install.sh (2026-12-14: a 404 where the panel pointed). Its
+        // Linux arm64 package is a .tar.bz2 and the guest has no bzip2
+        // (2026-12-14, on a real guest): said before the installer
+        // starts, naming what is missing.
+        install: needs_on!(
+            "bzip2",
+            "aarch64|arm64",
+            "goose 的 arm64 安装包是 .tar.bz2，解包要 bzip2，这个环境里没有——装不了",
+            installer!(
+                "https://github.com/aaif-goose/goose/releases/latest/download/download_cli.sh"
+            )
         ),
         launch: "goose",
-        note: "开源（aaif-goose/goose，原 block/goose）",
+        note: "开源（aaif-goose/goose，原 block/goose）。arm64 的环境里没有 bzip2 就装不了",
         home_bins: LOCAL_BIN,
     },
     AgentEntry {
@@ -557,6 +587,67 @@ mod tests {
     }
 
     #[test]
+    fn an_installer_that_needs_what_is_missing_says_so_before_it_starts() {
+        // F-163, executed. goose's Linux arm64 package is a .tar.bz2; on
+        // a real guest without bzip2 the installer died inside tar and the
+        // panel blamed the network. The guard stands in for any such
+        // installer: on the architectures named, with the tool missing, it
+        // says what is missing and nothing runs; otherwise it steps aside.
+        let dir = scratch("needs-on");
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let stand_in = |name: &str, body: &str| {
+            use std::os::unix::fs::PermissionsExt as _;
+            let path = bin.join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let run = |arch: &str, bzip2: bool| {
+            stand_in("uname", &format!("echo {arch}"));
+            let _ = std::fs::remove_file(bin.join("bzip2"));
+            if bzip2 {
+                stand_in("bzip2", "exit 0");
+            }
+            let guarded = needs_on!("bzip2", "aarch64|arm64", "缺 bzip2", "echo ran");
+            std::process::Command::new("/bin/sh")
+                .args(["-c", &format!("set -eo pipefail; {guarded}")])
+                .env("PATH", &bin)
+                .output()
+                .unwrap()
+        };
+        // Only the stand-ins are on the PATH: the machine running the test
+        // has no say in whether bzip2 is there.
+        let said = run("aarch64", false);
+        assert!(!said.status.success(), "ran without bzip2");
+        assert_eq!(String::from_utf8_lossy(&said.stderr), "creance: 缺 bzip2\n");
+        assert!(said.stdout.is_empty(), "the installer ran");
+        let said = run("arm64", false);
+        assert!(!said.status.success(), "ran without bzip2");
+        let aside = run("aarch64", true);
+        assert!(aside.status.success(), "{:?}", aside.stderr);
+        assert_eq!(String::from_utf8_lossy(&aside.stdout), "ran\n");
+        let aside = run("x86_64", false);
+        assert!(aside.status.success(), "{:?}", aside.stderr);
+        assert_eq!(String::from_utf8_lossy(&aside.stdout), "ran\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn goose_is_guarded_where_its_package_needs_bzip2() {
+        // F-163. On a real arm64 guest (2026-12-14) goose's installer
+        // died inside tar for want of bzip2, and the entry did not say so.
+        let goose = find("goose").expect("goose");
+        assert!(
+            goose
+                .install
+                .starts_with("case \"$(uname -m)\" in aarch64|arm64) command -v bzip2 "),
+            "{}",
+            goose.install
+        );
+        assert!(goose.note.contains("bzip2"), "{}", goose.note);
+    }
+
+    #[test]
     fn commands_carry_no_shell_interpolation_points() {
         // 安装/启动命令是常量模板；若未来支持参数化，必须走 argv 而非拼接
         for a in REGISTRY {
@@ -576,10 +667,15 @@ mod tests {
     /// A stand-in for curl that hands out whatever the test says the
     /// network answered — and a failure when the test says the download
     /// failed. Bounded: an installer that does not download to a file gets
-    /// a refusal from it, never a standstill.
+    /// a refusal from it, never a standstill. bzip2 is stood in for too:
+    /// an installer's guard looks for it, and whether the machine running
+    /// the tests has it is not the tests' business.
     fn stand_in_for_curl(dir: &std::path::Path) {
         use std::os::unix::fs::PermissionsExt;
         std::fs::create_dir_all(dir.join("bin")).unwrap();
+        let bzip2 = dir.join("bin/bzip2");
+        std::fs::write(&bzip2, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&bzip2, std::fs::Permissions::from_mode(0o755)).unwrap();
         let curl = dir.join("bin/curl");
         std::fs::write(
             &curl,

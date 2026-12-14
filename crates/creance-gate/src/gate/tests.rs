@@ -1866,11 +1866,92 @@ fn material_lands_private_and_only_its_own_write_decides() {
     assert_eq!(
         landing_script("", "$HOME/.creance-gate", &write, ":"),
         concat!(
-            "umask 077; printf '%s\\n%s\\n' '43121' 'tok' > \"$HOME/.creance-gate\"",
+            "umask 077; rm -f \"$HOME/.creance-gate\"",
+            " && printf '%s\\n%s\\n' '43121' 'tok' > \"$HOME/.creance-gate\"",
+            " && chmod 600 \"$HOME/.creance-gate\"",
             " && [ \"$(cat \"$HOME/.creance-gate\")\" = \"$(printf '%s\\n%s\\n' '43121' 'tok')\" ]",
             " && { :; }"
         )
     );
+}
+
+#[test]
+fn what_stood_in_the_way_goes_and_the_file_is_private_either_way() {
+    // F-164, executed with the real `sh`. `umask 077` is for files that
+    // do not exist yet: a file left with a looser mode kept it through
+    // every later push. And a FIFO with no reader where the file should
+    // go held the write until the push ran out of time (`up` waited 223
+    // seconds on a real machine, 2026-12-14). Whatever stands at the path
+    // goes first; the file that lands is made 0600 outright.
+    use std::os::unix::fs::PermissionsExt as _;
+    let home =
+        std::env::temp_dir().join(format!("creance-landing-in-the-way-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&home);
+    fs::create_dir_all(&home).unwrap();
+    let guest = LandingGuest { home: home.clone() };
+    let file = home.join(".creance-gate");
+    let landing = Gate::landing("", "$HOME/.creance-gate", "printf '%s\\n' '43121'", ":");
+    let mode = || fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+
+    // A file from an earlier time, readable by its group.
+    fs::write(&file, "stale\n").unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    guest
+        .push_material(&landing, Duration::from_secs(10))
+        .unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), "43121\n");
+    assert_eq!(mode(), 0o600, "a file that was already there kept its mode");
+
+    // A symlink to another of the user's files: not written through.
+    let other = home.join("other");
+    fs::write(&other, "keep\n").unwrap();
+    fs::remove_file(&file).unwrap();
+    std::os::unix::fs::symlink(&other, &file).unwrap();
+    guest
+        .push_material(&landing, Duration::from_secs(10))
+        .unwrap();
+    assert_eq!(fs::read_to_string(&other).unwrap(), "keep\n", "followed");
+    assert!(file.is_file(), "still a symlink");
+
+    // A FIFO with no reader: gone before the write, not written into. The
+    // budget is what a landing that waited on it would have spent.
+    fs::remove_file(&file).unwrap();
+    assert!(
+        std::process::Command::new("/usr/bin/mkfifo")
+            .arg(&file)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let started = Instant::now();
+    guest
+        .push_material(&landing, Duration::from_secs(5))
+        .unwrap();
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "the landing waited on the FIFO: {:?}",
+        started.elapsed()
+    );
+    assert!(file.is_file(), "not a regular file");
+    assert_eq!(fs::read_to_string(&file).unwrap(), "43121\n");
+    assert_eq!(mode(), 0o600);
+
+    // The reading back is what decides, not the write: material that does
+    // not read the same twice does not land (F-150). This write says one
+    // thing into an empty file and another into one that has content, so
+    // its reading back differs from what it wrote.
+    let two_readings = Gate::landing(
+        "",
+        "$HOME/.creance-gate",
+        "if [ -s \"$HOME/.creance-gate\" ]; then echo second; else echo first; fi",
+        ":",
+    );
+    let answer = guest.push_material(&two_readings, Duration::from_secs(10));
+    assert!(
+        matches!(&answer, Err(e) if e.contains("ended with")),
+        "a landing that does not read back the same was taken: {answer:?}"
+    );
+    let _ = fs::remove_dir_all(&home);
 }
 
 /// A guest that really runs what is pushed to it — in a directory of the
@@ -2030,19 +2111,23 @@ fn the_marker_follows_a_push_the_guest_really_took() {
         "the forwarder was fired for material that never landed"
     );
 
-    // Written and gone: the file is a symlink to /dev/null. The write
-    // succeeds and nothing is there to stay — only reading it back can
-    // tell.
+    // A symlink to /dev/null where the file goes: the shape in which a
+    // write used to succeed and leave nothing behind. It goes first now
+    // (F-164), so the material lands for real — and the marker and the
+    // forwarder step rightly say so. That the reading back decides is
+    // `what_stood_in_the_way_goes_and_the_file_is_private_either_way`'s
+    // last word.
     fs::remove_dir(home.join(".creance-gate")).unwrap();
     std::os::unix::fs::symlink("/dev/null", home.join(".creance-gate")).unwrap();
     push("taken again");
-    assert!(
-        !marker.exists(),
-        "a push whose material did not stay was recorded as taken"
+    assert_eq!(
+        fs::read_to_string(home.join(".creance-gate")).unwrap(),
+        "43121\ntok\n"
     );
+    assert_eq!(fs::read_to_string(&marker).unwrap(), "taken again");
     assert!(
-        !fired.exists(),
-        "the forwarder was fired for material that did not stay"
+        fired.exists(),
+        "the forwarder step did not run behind a landing that worked"
     );
     drop(handle);
     let _ = fs::remove_dir_all(&profile);

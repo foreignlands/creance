@@ -1047,28 +1047,14 @@ fn route(
                     }
                     (200, api::json(&api::OkResponse { ok: true }))
                 }
-                Ok(out) => {
-                    let err_tail = String::from_utf8_lossy(&out.stderr);
-                    let out_tail = String::from_utf8_lossy(&out.stdout);
-                    let pick = if err_tail.trim().is_empty() {
-                        out_tail
-                    } else {
-                        err_tail
-                    };
-                    let tail = pick
-                        .lines()
-                        .rfind(|l| !l.trim().is_empty())
-                        .unwrap_or("未知原因")
-                        .chars()
-                        .take(140)
-                        .collect::<String>();
-                    (
-                        409,
-                        api::error_json(format!(
-                            "安装失败：{tail} → 检查 guest 出口连通性（节点是否已应用并启动核心）"
-                        )),
-                    )
-                }
+                Ok(out) => (
+                    409,
+                    api::error_json(installer_failure(
+                        &out.stderr,
+                        &out.stdout,
+                        network_now(ctx),
+                    )),
+                ),
                 Err(e) => (409, api::error_json(e)),
             }
         }),
@@ -1618,6 +1604,136 @@ fn runtime_status(instance_dir: Option<&str>) -> api::RuntimeStatusResponse {
         boot_network_mode: boot.as_ref().map(|c| c.network_mode.clone()),
         boot_control_transport: boot.as_ref().map(|c| c.control_transport.clone()),
         boot_network_ownership,
+    }
+}
+
+/// What the network was when an installer failed: the panel's own one
+/// fact about the cause, next to the installer's words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NetworkNow {
+    /// The gate is closed: the guest has no way out at all.
+    GateClosed,
+    /// Open, and the wire does not say ready: the guest's path is down or
+    /// still coming up.
+    WireDown,
+    /// Open, and the wire says ready.
+    WireUp,
+}
+
+fn network_now(ctx: &ServeCtx) -> NetworkNow {
+    use creance_gate::gate::{GateState, WireState};
+    let instance = vm::instance_name(&ctx.profile, &vm::environment_dir(&ctx.profile));
+    let instance_dir =
+        creance_vm::paths::join(&creance_vm::vm::instances_root(&ctx.profile), &instance);
+    // No daemon, no record, no answer: the gate is closed. Closing the
+    // gate takes the daemon with it (seen on a real machine, 2026-12-15:
+    // the first wording here reported "unknown" for a closed gate).
+    let Some(status) = creance_gate::gate::GateClient::open(&instance_dir)
+        .ok()
+        .and_then(|client| client.status().ok())
+    else {
+        return NetworkNow::GateClosed;
+    };
+    match (status.state, status.wire.state) {
+        (GateState::Closed, _) | (_, WireState::Off) => NetworkNow::GateClosed,
+        (_, WireState::Ready) => NetworkNow::WireUp,
+        _ => NetworkNow::WireDown,
+    }
+}
+
+/// What the panel says when an installer failed: the installer's own last
+/// words, then one hint that those words support. Every failure used to
+/// get "check the guest's connectivity" — a missing bzip2 included — and
+/// only the last line of output, which for one installer was a progress
+/// bar (F-163).
+fn installer_failure(stderr: &[u8], stdout: &[u8], network: NetworkNow) -> String {
+    let words = last_words(stderr, stdout);
+    format!("安装失败：{words}{}", hint(&words, network))
+}
+
+/// The last things an installer said: of both streams, each line taken
+/// after its last carriage return (a progress bar redraws on one line),
+/// without the lines that are only a progress bar; at most four, each cut
+/// to 160 characters.
+fn last_words(stderr: &[u8], stdout: &[u8]) -> String {
+    let lines = |bytes: &[u8], out: &mut Vec<String>| {
+        out.extend(
+            String::from_utf8_lossy(bytes)
+                .split(['\n', '\r'])
+                .map(str::trim)
+                .filter(|l| !l.is_empty() && !only_a_progress_bar(l))
+                .map(|l| l.chars().take(160).collect::<String>()),
+        );
+    };
+    let mut all = Vec::new();
+    lines(stderr, &mut all);
+    lines(stdout, &mut all);
+    if all.is_empty() {
+        return "安装器没有说明原因".to_owned();
+    }
+    all[all.len().saturating_sub(4)..].join(" | ")
+}
+
+/// Whether a line is made of nothing but what a download's progress bar
+/// is made of: digits, hashes, percent signs and the like.
+fn only_a_progress_bar(line: &str) -> bool {
+    !line.is_empty()
+        && line
+            .chars()
+            .all(|c| c.is_ascii_digit() || " #O=-*|.:%/,:kMGT".contains(c))
+}
+
+/// The one hint an installer's words support, and no other.
+fn hint(words: &str, network: NetworkNow) -> &'static str {
+    use NetworkNow::*;
+    // Said by a guard of ours, or by the shebang check: complete as it is.
+    if words.contains("creance: ") || words.contains("已拒绝执行") {
+        return "";
+    }
+    const MISSING: &[&str] = &[
+        "bzip2",
+        "tar:",
+        "gzip:",
+        "xz:",
+        "unzip:",
+        "dpkg",
+        "apt-get",
+        "npm",
+        "npx",
+        "pip",
+        "command not found",
+        "not installed",
+        "No such file or directory",
+    ];
+    if MISSING.iter().any(|m| words.contains(m)) {
+        return " → 不是网络问题：安装器在解包或缺东西上失败了，缺什么见上";
+    }
+    if words.contains("curl: (22)") {
+        return " → 下载地址没有给出文件（HTTP 错误）：地址可能变了";
+    }
+    const NETWORK: &[&str] = &[
+        "Could not resolve host",
+        "curl: (",
+        "SSL_ERROR_SYSCALL",
+        "Connection timed out",
+        "Connection refused",
+        "Connection reset",
+        "Network is unreachable",
+        "Download failed",
+        "Failed to connect",
+        "timed out",
+        "name resolution",
+    ];
+    if NETWORK.iter().any(|m| words.contains(m)) {
+        return match network {
+            GateClosed => " → 闸是关着的，客体没有网络：先连接网络（开闸），再装",
+            WireDown => " → 客体的通路此刻是断的：等它恢复，或者收闸再开一次，再装",
+            WireUp => " → 安装器报的是网络错误，但此刻通路是通的：多半是暂时的，可以再试一次",
+        };
+    }
+    match network {
+        GateClosed => " → 闸是关着的，客体没有网络：先连接网络（开闸），再装",
+        _ => " → 安装器的话里看不出原因",
     }
 }
 
@@ -2900,5 +3016,107 @@ mod tests {
                 .starts_with("HTTP/1.1 400"),
             "duplicated Content-Length must be refused"
         );
+    }
+
+    #[test]
+    fn an_installer_that_died_inside_tar_is_not_blamed_on_the_network() {
+        // F-163. What goose's installer said on a real guest (2026-12-14):
+        // the cause sits three lines above the end, and none of it is the
+        // network — which is what the panel used to tell everyone to check.
+        let stderr = concat!(
+            "Detected OS: linux with ARCH aarch64\n",
+            "Downloading stable release: goose-aarch64-unknown-linux-gnu.tar.bz2...\n",
+            "Error: Failed to extract goose-aarch64-unknown-linux-gnu.tar.bz2. ",
+            "'bzip2' is required but not installed. See details below:\n",
+            "tar (child): bzip2: Cannot exec: No such file or directory\n",
+            "tar (child): Error is not recoverable: exiting now\n",
+            "tar: Child returned status 2\n",
+            "tar: Error is not recoverable: exiting now\n",
+        );
+        let said = installer_failure(stderr.as_bytes(), b"", NetworkNow::WireUp);
+        assert!(said.starts_with("安装失败："), "{said}");
+        assert!(said.contains("bzip2: Cannot exec"), "{said}");
+        assert!(said.contains("不是网络问题"), "{said}");
+        assert!(!said.contains("通路"), "{said}");
+        assert!(!said.contains("开闸"), "{said}");
+    }
+
+    #[test]
+    fn a_network_error_is_said_next_to_what_the_network_is() {
+        let curl = b"curl: (6) Could not resolve host: cli.kiro.dev\n";
+        let said = installer_failure(curl, b"", NetworkNow::GateClosed);
+        assert!(said.contains("闸是关着的"), "{said}");
+        let said = installer_failure(curl, b"", NetworkNow::WireDown);
+        assert!(said.contains("通路此刻是断的"), "{said}");
+        let said = installer_failure(curl, b"", NetworkNow::WireUp);
+        assert!(said.contains("此刻通路是通的"), "{said}");
+        let said = installer_failure(
+            b"curl: (22) The requested URL returned error: 404\n",
+            b"",
+            NetworkNow::WireUp,
+        );
+        assert!(said.contains("HTTP 错误"), "{said}");
+        assert!(!said.contains("通路"), "{said}");
+        // With nothing to go on and the gate open, no diagnosis at all.
+        let said = installer_failure(b"something went wrong\n", b"", NetworkNow::WireUp);
+        assert!(said.ends_with("看不出原因"), "{said}");
+    }
+
+    #[test]
+    fn a_progress_bar_is_not_an_installer_s_last_words() {
+        // What opencode's installer left on a real guest: a piece of its
+        // download's progress bar, redrawn on one line — and the reason
+        // was never among the lines the panel kept.
+        let stderr = "  0     0    0     0    0      0      0 --:--:-- --:--:-- --:--:--     0\r#=#=#    \r##O#-#                                             12%\r";
+        let stdout = "fetching latest version\nError: no binary for this platform\n";
+        assert_eq!(
+            last_words(stderr.as_bytes(), stdout.as_bytes()),
+            "fetching latest version | Error: no binary for this platform"
+        );
+        assert!(only_a_progress_bar("##O#-#   12%"));
+        assert!(!only_a_progress_bar("tar: Error is not recoverable"));
+        assert!(!only_a_progress_bar("404 Not Found"));
+        let said = installer_failure(stderr.as_bytes(), stdout.as_bytes(), NetworkNow::WireUp);
+        assert!(said.contains("no binary for this platform"), "{said}");
+        assert!(!said.contains('#'), "{said}");
+    }
+
+    #[test]
+    fn no_gate_daemon_is_a_closed_gate() {
+        // Seen on a real machine (2026-12-15): after `gate-close` the
+        // daemon is gone, and an installer that failed for that reason was
+        // told to look at the workbench's network state.
+        assert_eq!(network_now(&test_ctx()), NetworkNow::GateClosed);
+    }
+
+    #[test]
+    fn what_is_already_complete_gets_no_hint() {
+        let guard = installer_failure(
+            "creance: goose 的 arm64 安装包是 .tar.bz2，解包要 bzip2，这个环境里没有——装不了\n"
+                .as_bytes(),
+            b"",
+            NetworkNow::WireUp,
+        );
+        assert_eq!(
+            guard,
+            "安装失败：creance: goose 的 arm64 安装包是 .tar.bz2，解包要 bzip2，这个环境里没有——装不了"
+        );
+        let refused = installer_failure(
+            "creance: 安装地址返回的不是脚本，已拒绝执行\n".as_bytes(),
+            b"",
+            NetworkNow::GateClosed,
+        );
+        assert_eq!(
+            refused,
+            "安装失败：creance: 安装地址返回的不是脚本，已拒绝执行"
+        );
+        assert_eq!(
+            installer_failure(b"", b"", NetworkNow::WireUp),
+            "安装失败：安装器没有说明原因 → 安装器的话里看不出原因"
+        );
+        // The longest a line is kept: a progress bar longer than that is
+        // not what makes it long.
+        let long = format!("{}\n", "x".repeat(400));
+        assert!(last_words(long.as_bytes(), b"").chars().count() <= 160);
     }
 }
