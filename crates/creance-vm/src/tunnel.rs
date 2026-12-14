@@ -80,24 +80,27 @@ pub fn stop(profile: &str) -> Result<(), String> {
 /// to need this repair may not be in a state to honour a SIGTERM.
 /// Nothing is waited on here: on the real machine (2026-12-15) a tunnel
 /// killed this way was released by the guest at once and raised again
-/// within three seconds. As with [`stop`], a stale or forged file never
-/// signals a victim (FINDING-021).
+/// within three seconds. It is reaped all the same, on a thread of its
+/// own — this daemon spawned it and holds no handle, so nobody else would
+/// (F-169). As with [`stop`], a stale or forged file never signals a
+/// victim (FINDING-021).
 pub fn stop_now(profile: &str) {
     let pid_file = pidfile::proxy_pid_file(profile, "tunnel.pid");
-    if let Some(entry) = pidfile::load(&pid_file)
-        && pidfile::entry_alive(&entry)
-    {
-        unsafe {
-            libc::kill(entry.pid, libc::SIGKILL);
-        }
+    if let Some(entry) = pidfile::signal(&pid_file, libc::SIGKILL) {
+        pidfile::reap_later(entry);
     }
     let _ = std::fs::remove_file(pid_file);
 }
 
 /// Stops one named forward (e.g. the guest gate bridge) without touching the
-/// proxy wire's pid file.
+/// proxy wire's pid file. The ssh is this process's own child with no handle
+/// kept, so it is reaped here too (F-169).
 pub fn stop_named(profile: &str, tag: &str) -> Result<(), String> {
-    pidfile::stop(&pidfile::proxy_pid_file(profile, &format!("{tag}.pid")));
+    let pid_file = pidfile::proxy_pid_file(profile, &format!("{tag}.pid"));
+    if let Some(entry) = pidfile::signal(&pid_file, libc::SIGTERM) {
+        pidfile::reap_later(entry);
+    }
+    let _ = std::fs::remove_file(&pid_file);
     Ok(())
 }
 
@@ -195,17 +198,48 @@ mod tests {
     /// A process that is killed, come what may, when the test ends — a
     /// stand-in left alive by a failed assertion would outlive the test and
     /// keep the test runner's pipes open.
-    struct KillOnDrop(std::process::Child);
+    struct KillOnDrop(Option<std::process::Child>);
 
     impl Drop for KillOnDrop {
         fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
+            if let Some(mut child) = self.0.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
         }
     }
 
     fn running(child: &mut KillOnDrop) -> bool {
-        child.0.try_wait().unwrap().is_none()
+        child
+            .0
+            .as_mut()
+            .map(|c| c.try_wait().unwrap().is_none())
+            .unwrap_or(false)
+    }
+
+    /// A stand-in nobody holds a handle to — the way `ensure` leaves the
+    /// real tunnel. Nothing in this process can ever reap it except the
+    /// reaper under test.
+    fn unwatched(command: &str) -> i32 {
+        let child = Command::new("sh")
+            .args(["-c", command])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id() as i32;
+        drop(child);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        pid
+    }
+
+    /// Waits until no process of that pid answers `kill(pid, 0)` any more.
+    fn gone(pid: i32) -> bool {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while pidfile::process_alive(pid) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        !pidfile::process_alive(pid)
     }
 
     #[test]
@@ -226,9 +260,9 @@ mod tests {
             .stdout(Stdio::null())
             .spawn()
             .unwrap();
-        let mut tunnel = KillOnDrop(wedged);
+        let mut tunnel = KillOnDrop(Some(wedged));
         std::thread::sleep(std::time::Duration::from_millis(200));
-        let pid = tunnel.0.id() as i32;
+        let pid = tunnel.0.as_ref().unwrap().id() as i32;
         let pid_file = pidfile::proxy_pid_file(&profile, "tunnel.pid");
         pidfile::write(&pid_file, pid).unwrap();
         // The polite stop leaves it standing.
@@ -238,15 +272,15 @@ mod tests {
 
         // A file naming a process that is not the one it recorded gets
         // nothing killed.
-        let mut bystander = KillOnDrop(
+        let mut bystander = KillOnDrop(Some(
             Command::new("tail")
                 .args(["-f", "/dev/null"])
                 .stdout(Stdio::null())
                 .spawn()
                 .unwrap(),
-        );
+        ));
         let forged = pidfile::Entry {
-            pid: bystander.0.id() as i32,
+            pid: bystander.0.as_ref().unwrap().id() as i32,
             started: pidfile::process_start_token(pid),
         };
         std::fs::write(&pid_file, serde_json::to_vec(&forged).unwrap()).unwrap();
@@ -258,14 +292,16 @@ mod tests {
             "a forged file got a bystander killed"
         );
 
-        // The real record: gone, and the file with it.
+        // The real record: gone, and the file with it. The handle is let
+        // go first — nobody may compete with the reaper for the exit
+        // status — so "gone" is read off the pid itself.
         pidfile::write(&pid_file, pid).unwrap();
+        drop(tunnel.0.take());
         stop_now(&profile);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while running(&mut tunnel) && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        assert!(!running(&mut tunnel), "the tunnel outlived stop_now");
+        assert!(
+            gone(pid),
+            "the tunnel outlived stop_now, or was left behind as a zombie"
+        );
         assert!(
             !std::path::Path::new(&pid_file).exists(),
             "the pid file stayed behind"
@@ -273,6 +309,61 @@ mod tests {
         // Nothing to stop any more: a second call is harmless.
         stop_now(&profile);
         assert!(running(&mut bystander));
+        std::fs::remove_dir_all(&profile).unwrap();
+    }
+
+    #[test]
+    fn a_tunnel_that_was_stopped_is_reaped_not_left_as_a_zombie() {
+        // F-169: the gate daemon spawns the tunnel's ssh and keeps no
+        // handle, so a tunnel it stops — outright for the wire's repair,
+        // politely when the gate closes — stayed under it as a zombie
+        // until the daemon left, and `kill -0` on that pid kept answering
+        // (the real-machine log of 2026-12-15 has a line that fell for
+        // it). What is watched here is the pid alone.
+        let profile = std::env::temp_dir()
+            .join(format!("creance-tun-{}", crate::token()[..10].to_owned()))
+            .to_string_lossy()
+            .into_owned();
+        std::fs::create_dir_all(crate::proxy_dir(&profile)).unwrap();
+
+        // First that the reading is honest: a child this process killed
+        // and never waited for does keep answering `kill -0` — that is
+        // what a zombie is — until something reaps it.
+        let zombie = unwatched("exec tail -f /dev/null");
+        unsafe {
+            libc::kill(zombie, libc::SIGKILL);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(
+            pidfile::process_alive(zombie),
+            "the test cannot see a zombie, so it could not miss one"
+        );
+        pidfile::reap_later(pidfile::Entry {
+            pid: zombie,
+            started: pidfile::process_start_token(zombie),
+        });
+        assert!(gone(zombie), "a reaped child still answers kill(pid, 0)");
+
+        // Outright: the wire's own repair.
+        let outright = unwatched("exec tail -f /dev/null");
+        let pid_file = pidfile::proxy_pid_file(&profile, "tunnel.pid");
+        pidfile::write(&pid_file, outright).unwrap();
+        stop_now(&profile);
+        assert!(gone(outright), "stop_now left a zombie behind");
+        assert!(!std::path::Path::new(&pid_file).exists());
+
+        // Politely: the stop that follows every gate close.
+        let polite = unwatched("exec tail -f /dev/null");
+        pidfile::write(&pid_file, polite).unwrap();
+        stop_named(&profile, "tunnel").unwrap();
+        assert!(gone(polite), "the polite stop left a zombie behind");
+        assert!(!std::path::Path::new(&pid_file).exists());
+
+        // A file that names a process already gone signals nothing and
+        // reaps nothing that is not its own.
+        pidfile::write(&pid_file, i32::MAX - 1).unwrap();
+        stop_now(&profile);
+        assert!(!std::path::Path::new(&pid_file).exists());
         std::fs::remove_dir_all(&profile).unwrap();
     }
 }

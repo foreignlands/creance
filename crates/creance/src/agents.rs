@@ -85,13 +85,20 @@ impl AgentEntry {
 /// a retry cannot cut the file out from under an install that is still
 /// running in the guest: the workbench gives up on a stalled install, the
 /// guest does not (F-154).
+///
+/// The download itself takes no setting from the session user (F-172):
+/// no `~/.curlrc`, no proxy variable. The panel reads the installer's last
+/// words for its hint, and a curlrc pointing at a dead port used to let
+/// the session user choose which network error it was shown. What the
+/// installer script runs inside itself is that script's own business and
+/// cannot be sealed from here.
 macro_rules! installer {
     ($url:literal) => {
         concat!(
             "mkdir -p \"$HOME/.cache/creance\" && ",
             "f=\"$(mktemp \"$HOME/.cache/creance/install.XXXXXXXX\")\" && ",
             "trap 'rm -f \"$f\"' EXIT && ",
-            "curl -fsSL --connect-timeout 30 -m 120 -o \"$f\" ", $url, " && ",
+            "curl -q --noproxy '*' -fsSL --connect-timeout 30 -m 120 -o \"$f\" ", $url, " && ",
             "{ head -n 1 \"$f\" | grep -q \"^#!\" || ",
             "{ echo \"creance: 安装地址返回的不是脚本，已拒绝执行\" >&2; false; }; } && ",
             "bash \"$f\""
@@ -864,6 +871,159 @@ mod tests {
             "the first install ran on from a file that was not its own"
         );
         assert!(leftovers(&dir).is_empty(), "{:?}", leftovers(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn every_installer_download_is_sealed_against_the_guest_users_settings() {
+        // F-172: one spelling for all of them, and it is the probe's own.
+        let fetched: Vec<&AgentEntry> = REGISTRY
+            .iter()
+            .filter(|a| a.install.contains("curl"))
+            .collect();
+        assert_eq!(fetched.len(), 4, "one per fetched installer");
+        for agent in fetched {
+            assert_eq!(agent.install.matches("curl ").count(), 1, "{}", agent.id);
+            assert!(
+                agent.install.contains(
+                    "&& curl -q --noproxy '*' -fsSL --connect-timeout 30 -m 120 -o \"$f\" "
+                ),
+                "{}: {}",
+                agent.id,
+                agent.install
+            );
+        }
+    }
+
+    #[test]
+    fn the_installer_download_takes_no_setting_from_the_guest_user() {
+        // F-172, executed with the real curl. The download line of an
+        // installer — its URL pointed at a stand-in on loopback — runs in
+        // a home whose `~/.curlrc` names a dead proxy, with the proxy
+        // variables on the same dead port. It must still fetch what the
+        // stand-in serves. The same line without `-q --noproxy '*'` fails
+        // on that proxy: that is how the test shows it would notice the
+        // options gone, and how the panel's hint used to be steered.
+        use std::io::{Read, Write};
+        let agent = REGISTRY
+            .iter()
+            .find(|a| a.id == "claude-code")
+            .expect("a fetched installer");
+        let sealed = "curl -q --noproxy '*' -fsSL";
+        let at = agent.install.find(sealed).expect("the sealed download");
+        let line = &agent.install[at..];
+        let line = &line[..line.find(" && ").expect("the download ends")];
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let body = "#!/bin/sh\necho stood-in installer\n";
+        // The stand-in answers until the test says it is done (it ends by
+        // its deadline if nothing ever comes).
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let server = {
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                listener.set_nonblocking(true).unwrap();
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                let mut answered = 0usize;
+                while answered < 2
+                    && !stop.load(std::sync::atomic::Ordering::SeqCst)
+                    && std::time::Instant::now() < deadline
+                {
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            stream
+                                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                                .unwrap();
+                            let mut request = Vec::new();
+                            let mut buf = [0u8; 2048];
+                            loop {
+                                let n = stream.read(&mut buf).unwrap_or(0);
+                                if n == 0 {
+                                    break;
+                                }
+                                request.extend_from_slice(&buf[..n]);
+                                if request.windows(4).any(|w| w == b"\r\n\r\n") {
+                                    break;
+                                }
+                            }
+                            let _ = stream.write_all(
+                            format!(
+                                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                                body.len()
+                            )
+                            .as_bytes(),
+                        );
+                            answered += 1;
+                        }
+                        Err(_) => std::thread::sleep(std::time::Duration::from_millis(10)),
+                    }
+                }
+                answered
+            })
+        };
+        // A port nothing listens on, for the curlrc and the variables.
+        let dead = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let dir = scratch("installer-curlrc");
+        std::fs::write(
+            dir.join(".curlrc"),
+            format!("proxy = \"http://127.0.0.1:{dead}\"\nuser-agent = \"from-curlrc\"\n"),
+        )
+        .unwrap();
+        let out = dir.join("downloaded");
+        let run = |line: &str| {
+            let line = line.replace(
+                "https://claude.ai/install.sh",
+                &format!("http://127.0.0.1:{port}/install.sh"),
+            );
+            assert!(line.contains(&format!("127.0.0.1:{port}")), "{line}");
+            // Read as the shell source it is in an installer: the quotes
+            // around `*` are the shell's to take.
+            std::process::Command::new("perl")
+                .args([
+                    "-e",
+                    "alarm shift; exec @ARGV",
+                    "30",
+                    "sh",
+                    "-c",
+                    "f=\"$1\"; eval \"$2\"",
+                    "curl",
+                ])
+                .arg(out.display().to_string())
+                .arg(&line)
+                .env("HOME", &dir)
+                .env("http_proxy", format!("http://127.0.0.1:{dead}"))
+                .env("HTTP_PROXY", format!("http://127.0.0.1:{dead}"))
+                .env("https_proxy", format!("http://127.0.0.1:{dead}"))
+                .env("HTTPS_PROXY", format!("http://127.0.0.1:{dead}"))
+                .env("all_proxy", format!("http://127.0.0.1:{dead}"))
+                .env("ALL_PROXY", format!("http://127.0.0.1:{dead}"))
+                .env("no_proxy", "")
+                .env("NO_PROXY", "")
+                .output()
+                .unwrap()
+        };
+        let sealed = run(line);
+        assert!(
+            sealed.status.success(),
+            "a sealed download failed: {:?} / {:?}",
+            sealed.stdout,
+            sealed.stderr
+        );
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), body);
+        let _ = std::fs::remove_file(&out);
+        let unsealed = run(&line.replace("curl -q --noproxy '*' ", "curl "));
+        assert!(
+            !unsealed.status.success(),
+            "a download that honours ~/.curlrc went through: {:?}",
+            unsealed.stdout
+        );
+        assert!(!out.exists(), "the unsealed download left a file");
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(server.join().unwrap() >= 1, "the stand-in was never asked");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

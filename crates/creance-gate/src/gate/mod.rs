@@ -308,7 +308,23 @@ impl GateInner {
         }
     }
 
+    /// Whether the gate is open under authorization `epoch` — whether a
+    /// snapshot taken while it was open still describes what is open now.
+    /// A close advances the epoch, so a closed authorization never answers
+    /// for the one after it (F-168).
+    fn open_under(&self, epoch: u64) -> bool {
+        self.state == GateState::Open && self.epoch == epoch
+    }
+
+    /// Closes the gate. Closing a closed gate is nothing (F-168): callers
+    /// on several threads each believe they are first — the watchdog on
+    /// its lease, its fuse and its repairs, a serve thread on the owner's
+    /// word — and a second close used to advance the epoch again, count
+    /// again, and overwrite the reason with one that did not close it.
     fn close(&mut self, reason: &str) {
+        if self.state == GateState::Closed {
+            return;
+        }
         self.state = GateState::Closed;
         self.reason = truncate_utf8(reason, 200).to_owned();
         self.epoch += 1;

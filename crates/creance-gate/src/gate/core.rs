@@ -1,6 +1,6 @@
 use super::probe::{
-    GuestVerdict, Observed, PROBE_BUDGET, PUSH_BUDGET, RESTART_BUDGET, SessionGuest, WireFacts,
-    parse_verdict, wire_health,
+    CONFIRM_BUDGET, GuestVerdict, Observed, PROBE_BUDGET, PUSH_BUDGET, RESTART_BUDGET,
+    SessionGuest, WireFacts, parse_verdict, wire_health,
 };
 use super::*;
 
@@ -35,16 +35,18 @@ impl Gate {
 
     /// The host's own facts about the wire: whether the material marker says
     /// the guest holds the current material, whether the transport is alive,
-    /// and whether that transport is the vsock bridge.
+    /// and whether that transport is the vsock bridge. The bridge is the
+    /// transport exactly while it is held: it is only ever started in the
+    /// vsock form, and the closed branch and the path's repair both drop it.
     fn host_facts(&self) -> (bool, bool, bool) {
         let vsock_active = lock_or_recover(&self.vbridge).is_some();
         let tunnel_pid = creance_vm::pidfile::proxy_pid_file(&self.profile_dir, "tunnel.pid");
-        let transport_ready = if self.hw_cid != 0 && vsock_active {
+        let transport_ready = if vsock_active {
             true
         } else {
             creance_vm::pidfile::alive(&tunnel_pid)
         };
-        let expected = if self.hw_cid != 0 && vsock_active {
+        let expected = if vsock_active {
             format!("PORT={}", self.proxy_port)
         } else {
             format!("PORT={}\nMIGRATE-v1", self.proxy_port)
@@ -56,11 +58,7 @@ impl Gate {
             .and_then(|m| std::fs::read_to_string(m).ok())
             .map(|m| m.trim() == expected)
             .unwrap_or(false);
-        (
-            material_ready,
-            transport_ready,
-            self.hw_cid != 0 && vsock_active,
-        )
+        (material_ready, transport_ready, vsock_active)
     }
 
     /// Attaches the wire health to a status snapshot. Host facts come from
@@ -532,20 +530,29 @@ impl Gate {
                 // 自己说：闸开着时在客体里实测，结论按授权代际记录。客体
                 // 报告「路由缺失」时，以客体会话用户自己的身份结束出口核心
                 // 进程，由 systemd 重起它——客体里没有特权可用，也不需要。
-                // 报告隧道不通时，停掉宿主这一头的 ssh，下一个 tick 重新拉起。
-                // 两种修复都要连着两次探针都这么说（F-160）；修复的次数用完
-                // 了客体还说不通，就收闸（F-159）。
+                // 报告隧道不通时，把通路的宿主这一头重新拉起。
+                // 两种修复都要连着两次探针都这么说（F-160），第二次等得更久，
+                // 把「挤」从「坏」里分出去（F-170）；修复的次数用完了客体还说
+                // 不通，就收闸（F-159）。材料重推不占次数（F-166）。
                 // 只影响呈现与自愈，不参与授权。锁序：绝不持有 probe 再取
                 // inner（serve 路径是 inner → probe）。
                 if open {
                     let epoch = lock_or_recover(&watchdog.inner).epoch;
-                    let (material_ready, transport_ready, _) = watchdog.host_facts();
+                    let (material_ready, transport_ready, on_vsock) = watchdog.host_facts();
                     let tick = {
                         let mut probe = lock_or_recover(&watchdog.probe);
                         probe.tick(epoch, material_ready && transport_ready, Instant::now())
                     };
                     {
                         let mut inner = lock_or_recover(&watchdog.inner);
+                        // 这份快照所属的授权还开着，它说的才算数（F-168）：看门狗
+                        // 取快照到这里之间，serve 线程可能已经收了闸（租期、硬上
+                        // 限、用户的关闭指令），甚至已经为新的授权重新开过。旧授
+                        // 权的修复动不了新授权的世界，旧授权的「修不好」更收不了
+                        // 新授权的闸：都不做，留给下一个 tick。
+                        if !inner.open_under(epoch) {
+                            continue;
+                        }
                         if let Some(verdict) = tick.judged {
                             *inner
                                 .counts
@@ -556,23 +563,28 @@ impl Gate {
                             (tick.restart, "wire_heal_restart"),
                             (tick.retunnel, "wire_heal_retunnel"),
                             (tick.repush, "wire_heal_repush"),
-                            (tick.give_up, "wire_give_up"),
                         ] {
                             if done {
                                 *inner.counts.entry(key.to_owned()).or_default() += 1;
                             }
                         }
                         // 修复用完了，客体还是说不通：收闸，把「重新联网」交
-                        // 到用户手上，而不是开着闸挂到硬上限。
+                        // 到用户手上，而不是开着闸挂到硬上限。上面刚在锁里复核
+                        // 过，这份快照说的就是此刻开着的这一次授权。
                         if tick.give_up {
                             watchdog.close_with(&mut inner, WIRE_GIVE_UP);
+                            *inner.counts.entry("wire_give_up".to_owned()).or_default() += 1;
                         }
                     }
                     if tick.give_up {
                         // 闸已经收了：这一次 tick 不再对客体做任何事。
                         continue;
                     }
-                    if tick.repush {
+                    // vsock 形态下通路的宿主这一头是桥，不是 ssh：重新拉起通路的
+                    // 办法是放下桥（上面下一个 tick 见桥不在就重新起），再把材料
+                    // 推一遍——客体那一头的转发器随材料重推重起（F-171）。
+                    let repush = tick.repush || (tick.retunnel && on_vsock);
+                    if repush {
                         // 撤掉「已同步」标记：上面的下发逻辑会重新推材料，
                         // 客体的 path 单元随之把核心带起来。
                         let marker = Path::new(&watchdog.record_path)
@@ -584,10 +596,14 @@ impl Gate {
                         wire_sync_ticks = 19;
                     }
                     if tick.retunnel {
-                        // 只结束 pid 文件证明是我们的那一个进程，当场结束、不等它
-                        // 退：看门狗不为任何东西停住（F-146）。上面每个 tick 的
-                        // ensure 下一次见到 pid 文件不在，就重新拉起。
-                        creance_vm::tunnel::stop_now(&watchdog.profile_dir);
+                        if on_vsock {
+                            lock_or_recover(&watchdog.vbridge).take();
+                        } else {
+                            // 只结束 pid 文件证明是我们的那一个进程，当场结束、不等
+                            // 它退：看门狗不为任何东西停住（F-146）。上面每个 tick
+                            // 的 ensure 下一次见到 pid 文件不在，就重新拉起。
+                            creance_vm::tunnel::stop_now(&watchdog.profile_dir);
+                        }
                     }
                     if tick.restart || tick.launch {
                         let weak = Arc::downgrade(&watchdog);
@@ -607,7 +623,14 @@ impl Gate {
                                     return;
                                 };
                                 let verdict = guest
-                                    .probe(PROBE_BUDGET)
+                                    .probe(
+                                        tick.confirming,
+                                        if tick.confirming {
+                                            CONFIRM_BUDGET
+                                        } else {
+                                            PROBE_BUDGET
+                                        },
+                                    )
                                     .map(|out| parse_verdict(&out))
                                     .unwrap_or(GuestVerdict::Unreachable);
                                 // Tagged with the epoch the probe was LAUNCHED

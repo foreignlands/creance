@@ -119,28 +119,38 @@ impl Profile {
         Ok(())
     }
 
-    /// Loads the profile of a profile directory; generates and persists one
-    /// when absent. Never overwrites: a file that exists but cannot be read
-    /// or parsed (F-022) is an error, not a reason to reset the identity.
-    pub fn load_or_create(profile_dir: &str) -> Result<Profile, String> {
+    /// The profile of a profile directory when one exists; `None` when
+    /// there is none. Writes nothing, for callers that only report. A file
+    /// that exists but cannot be read or parsed (F-022) is an error.
+    pub fn load(profile_dir: &str) -> Result<Option<Profile>, String> {
         let path = crate::paths::join(profile_dir, FILENAME);
         match std::fs::read(&path) {
             Ok(bytes) => {
                 let p: Profile =
                     serde_json::from_slice(&bytes).map_err(|_| "客机配置格式无效".to_owned())?;
                 p.validate()?;
-                Ok(p)
+                Ok(Some(p))
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                let fresh = Profile::generate();
-                fresh.validate()?;
-                crate::write_private_atomic(&path, &serde_json::to_vec_pretty(&fresh).unwrap())?;
-                Ok(fresh)
-            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(format!(
                 "客机配置不可读（{e}），拒绝重置身份；请修复权限或手动轮换"
             )),
         }
+    }
+
+    /// Loads the profile of a profile directory; generates and persists one
+    /// when absent. Never overwrites: a file that exists but cannot be read
+    /// or parsed (F-022) is an error, not a reason to reset the identity.
+    pub fn load_or_create(profile_dir: &str) -> Result<Profile, String> {
+        if let Some(found) = Profile::load(profile_dir)? {
+            return Ok(found);
+        }
+        // `load` answered `None`: there is no file.
+        let path = crate::paths::join(profile_dir, FILENAME);
+        let fresh = Profile::generate();
+        fresh.validate()?;
+        crate::write_private_atomic(&path, &serde_json::to_vec_pretty(&fresh).unwrap())?;
+        Ok(fresh)
     }
 
     /// Rotates the session token (revocation): the old token dies with the
@@ -187,6 +197,32 @@ mod tests {
         let rotated = Profile::rotate_token(&dir).unwrap();
         assert_ne!(rotated.session_token, first.session_token);
         assert_eq!(rotated.hostname, first.hostname);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn load_reports_and_never_creates() {
+        let dir = std::env::temp_dir()
+            .join(format!("creance-gp-{}", crate::token()[..12].to_owned()))
+            .to_string_lossy()
+            .into_owned();
+        std::fs::create_dir_all(&dir).unwrap();
+        // Nothing there: nothing — and still nothing afterwards. A reader
+        // (the status) must not be the one that makes an identity.
+        assert_eq!(Profile::load(&dir).unwrap(), None);
+        assert!(
+            !std::path::Path::new(&dir).join(FILENAME).exists(),
+            "a reader wrote an identity"
+        );
+        let made = Profile::load_or_create(&dir).unwrap();
+        assert_eq!(Profile::load(&dir).unwrap(), Some(made));
+        // A file that is there but wrong is an error, never "none".
+        std::fs::write(
+            std::path::Path::new(&dir).join(FILENAME),
+            b"{\"hostname\": \"x\"}",
+        )
+        .unwrap();
+        assert!(Profile::load(&dir).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

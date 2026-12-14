@@ -7,6 +7,7 @@
 
 pub mod fetch;
 pub mod import;
+pub mod region;
 pub mod runtime;
 pub mod service;
 
