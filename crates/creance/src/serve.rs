@@ -1746,7 +1746,10 @@ fn status_json(ctx: &ServeCtx) -> api::StatusResponse {
         .filter(|_| std::path::Path::new(&ctx.config_path).exists());
     let store = creance_proxy::load(&ctx.profile).unwrap_or_default();
     let instance = vm::instance_name(&ctx.profile, &vm::environment_dir(&ctx.profile));
-    let vm_running = vm::instance_running(&ctx.profile, &instance);
+    // One question to the backend serves both: whether it runs and what
+    // it says it runs with.
+    let vm_facts = vm::instance_facts(&ctx.profile, &instance);
+    let vm_running = vm_facts.as_ref().is_some_and(|facts| facts.running);
     let vm_state = if vm_running {
         api::VmState::Running
     } else if std::path::Path::new(&creance_vm::vm::instance_marker(&ctx.profile, &instance))
@@ -1793,6 +1796,7 @@ fn status_json(ctx: &ServeCtx) -> api::StatusResponse {
     ))
     .exists();
     let ready = environment_ready(&ctx.profile);
+    let exit_drift = exit_drift_of(gate.counts.as_ref());
     let mut value = api::StatusResponse {
         instance,
         configured: cfg.is_ok(),
@@ -1819,6 +1823,15 @@ fn status_json(ctx: &ServeCtx) -> api::StatusResponse {
         exit_bind: None,
         security: crate::escape::load_report(&ctx.profile),
         runtime: Some(runtime_status(vm_running.then_some(instance_dir.as_str()))),
+        environment: api::EnvironmentResponse {
+            name: environment_name(cfg.as_ref().ok()),
+            hostname: creance_vm::guestprofile::Profile::load(&ctx.profile)
+                .ok()
+                .flatten()
+                .map(|profile| profile.hostname),
+            specs: vm_facts.as_ref().and_then(specs_of),
+        },
+        exit_drift,
     };
     if let Ok(cfg) = cfg {
         let applied = cfg
@@ -1856,20 +1869,49 @@ fn status_json(ctx: &ServeCtx) -> api::StatusResponse {
     value
 }
 
+/// The environment's name as its configuration records it: `None` when
+/// there is no configuration or no name.
+fn environment_name(cfg: Option<&Config>) -> Option<String> {
+    let name = cfg?.name.trim();
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
+/// What the backend reported, in the status's shape. `None` unless all
+/// three sizes are there: half a specification is not one.
+fn specs_of(facts: &vm::InstanceFacts) -> Option<api::SpecsResponse> {
+    Some(api::SpecsResponse {
+        cpus: facts.cpus?,
+        memory_bytes: facts.memory_bytes?,
+        disk_bytes: facts.disk_bytes?,
+        arch: facts.arch.clone().unwrap_or_default(),
+    })
+}
+
+/// Whether the gate daemon counted a sample that left through an exit
+/// other than the one authorized, since it started. No daemon, no answer.
+fn exit_drift_of(counts: Option<&std::collections::BTreeMap<String, u64>>) -> Option<bool> {
+    counts.map(|counts| counts.get("exit_ip_drift").copied().unwrap_or(0) > 0)
+}
+
 fn nodes_json(ctx: &ServeCtx) -> Vec<api::NodeInfo> {
     let store = creance_proxy::load(&ctx.profile).unwrap_or_default();
     store
         .sources
         .iter()
-        .flat_map(|s| {
-            s.nodes.iter().map(|n| api::NodeInfo {
-                id: n.id.clone(),
-                name: n.name.clone(),
-                node_type: n.node_type.clone(),
-                source: s.name.clone(),
-            })
-        })
+        .flat_map(|s| s.nodes.iter().map(move |n| node_info(&s.name, n)))
         .collect()
+}
+
+/// One node as the interface lists it. The region is what the name
+/// claims, nothing more.
+fn node_info(source: &str, node: &creance_proxy::Node) -> api::NodeInfo {
+    api::NodeInfo {
+        id: node.id.clone(),
+        name: node.name.clone(),
+        node_type: node.node_type.clone(),
+        source: source.to_owned(),
+        region: creance_proxy::region::of(&node.name).map(str::to_owned),
+    }
 }
 
 fn reason(status: u16) -> &'static str {
@@ -2348,6 +2390,148 @@ mod tests {
         let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(v["onboarding_complete"], true);
         std::fs::remove_dir_all(&profile).unwrap();
+    }
+
+    #[test]
+    fn the_status_says_what_the_environment_is_and_invents_nothing() {
+        // P1: the status bar shows the environment's name, hostname and
+        // what it runs with. Each is a fact the backend has, or a null — and
+        // reading the status must not make a fact.
+        let dir =
+            std::env::temp_dir().join(format!("creance-environment-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let profile = dir.to_string_lossy().into_owned();
+        let config_path = creance_vm::paths::join(&profile, "config.json");
+        let mut cfg = config::default_config();
+        std::fs::write(&config_path, serde_json::to_vec(&cfg).unwrap()).unwrap();
+        let ctx = ServeCtx {
+            profile: profile.clone(),
+            config_path,
+            events: std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
+            up_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
+            setup_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
+            lifecycle_lock: std::sync::Arc::new(std::sync::Mutex::new(())),
+            token: "test-mutation-token".into(),
+        };
+        let status = |ctx: &ServeCtx| {
+            let (_, _, body) = route(ctx, "GET", "/api/status", b"", None);
+            serde_json::from_slice::<api::StatusResponse>(&body).unwrap()
+        };
+        let first = status(&ctx);
+        assert_eq!(
+            first.environment,
+            api::EnvironmentResponse {
+                name: None,
+                hostname: None,
+                specs: None
+            }
+        );
+        assert!(first.exit_drift.is_none(), "no daemon, no answer");
+        assert!(
+            !std::path::Path::new(&creance_vm::paths::join(
+                &profile,
+                creance_vm::guestprofile::FILENAME
+            ))
+            .exists(),
+            "reading the status made an identity"
+        );
+
+        // A name in the configuration is the environment's name.
+        cfg.name = "工作".to_owned();
+        config::write_private_config(&ctx.config_path, &cfg).unwrap();
+        assert_eq!(status(&ctx).environment.name.as_deref(), Some("工作"));
+
+        // The hostname is the one it was provisioned with.
+        let made = creance_vm::guestprofile::Profile::load_or_create(&profile).unwrap();
+        assert_eq!(
+            status(&ctx).environment.hostname.as_deref(),
+            Some(made.hostname.as_str())
+        );
+        // Specs come from the VM backend alone; a profile with no instance
+        // has none, and nothing is put in their place.
+        assert_eq!(status(&ctx).environment.specs, None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn half_a_specification_is_no_specification() {
+        let whole = vm::InstanceFacts {
+            running: true,
+            cpus: Some(4),
+            memory_bytes: Some(8),
+            disk_bytes: Some(24),
+            arch: Some("aarch64".to_owned()),
+        };
+        assert_eq!(
+            specs_of(&whole),
+            Some(api::SpecsResponse {
+                cpus: 4,
+                memory_bytes: 8,
+                disk_bytes: 24,
+                arch: "aarch64".to_owned(),
+            })
+        );
+        // No arch is an empty arch; a missing size is no specification.
+        let mute = vm::InstanceFacts {
+            arch: None,
+            ..whole.clone()
+        };
+        assert_eq!(specs_of(&mute).map(|s| s.arch), Some(String::new()));
+        for partial in [
+            vm::InstanceFacts {
+                cpus: None,
+                ..whole.clone()
+            },
+            vm::InstanceFacts {
+                memory_bytes: None,
+                ..whole.clone()
+            },
+            vm::InstanceFacts {
+                disk_bytes: None,
+                ..whole
+            },
+        ] {
+            assert_eq!(specs_of(&partial), None, "{partial:?}");
+        }
+    }
+
+    #[test]
+    fn exit_drift_is_scoped_to_the_daemon_and_never_guessed() {
+        let counts = |pairs: &[(&str, u64)]| {
+            pairs
+                .iter()
+                .map(|(key, n)| ((*key).to_owned(), *n))
+                .collect::<std::collections::BTreeMap<String, u64>>()
+        };
+        assert_eq!(exit_drift_of(None), None, "no daemon, no answer");
+        assert_eq!(exit_drift_of(Some(&counts(&[]))), Some(false));
+        assert_eq!(exit_drift_of(Some(&counts(&[("closed", 3)]))), Some(false));
+        assert_eq!(
+            exit_drift_of(Some(&counts(&[("exit_ip_drift", 2)]))),
+            Some(true)
+        );
+        assert_eq!(
+            exit_drift_of(Some(&counts(&[("exit_corrob_lost", 1)]))),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn a_node_says_the_region_its_name_claims_and_nothing_else() {
+        let node = |name: &str| creance_proxy::Node {
+            id: "id".to_owned(),
+            name: name.to_owned(),
+            node_type: "ss".to_owned(),
+            config: serde_json::Map::new(),
+        };
+        let said = node_info("来源", &node("🇭🇰 HK-01"));
+        assert_eq!(said.region.as_deref(), Some("HK"));
+        assert_eq!(said.source, "来源");
+        assert_eq!(said.node_type, "ss");
+        for name in ["Premium 01", "US via JP", "AI 优化"] {
+            assert!(node_info("来源", &node(name)).region.is_none(), "{name}");
+        }
     }
 
     #[test]

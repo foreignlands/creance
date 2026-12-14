@@ -1194,26 +1194,80 @@ pub fn delete(profile: &str, instance: &str) -> i32 {
     }
 }
 
-/// Whether the named instance reports itself running.
-pub fn instance_running(profile: &str, instance: &str) -> bool {
+/// What the backend reports of one instance, for whoever only reports it
+/// (the status). A `None` member is a fact this backend does not have —
+/// never filled in from what was asked for at setup.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InstanceFacts {
+    pub running: bool,
+    pub cpus: Option<u32>,
+    pub memory_bytes: Option<u64>,
+    pub disk_bytes: Option<u64>,
+    pub arch: Option<String>,
+}
+
+/// The instance's facts, or `None` when the backend cannot be asked.
+pub fn instance_facts(profile: &str, instance: &str) -> Option<InstanceFacts> {
     #[cfg(target_os = "macos")]
     {
-        let Ok(text) = lima_instances(profile, None) else {
-            return false;
-        };
-        for line in text.lines() {
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(line)
-                && v["name"] == instance
-            {
-                return v["status"] == "Running";
-            }
-        }
-        false
+        let text = lima_instances(profile, None).ok()?;
+        facts_from_list(&text, instance)
     }
     #[cfg(not(target_os = "macos"))]
     {
-        crate::qemu::instance_running(profile, instance)
+        // The QEMU backend answers only whether it runs; its sizes are
+        // not read here (no Linux machine to verify that on).
+        Some(InstanceFacts {
+            running: crate::qemu::instance_running(profile, instance),
+            ..Default::default()
+        })
     }
+}
+
+/// One instance's facts out of `limactl list --json` output: one JSON
+/// object per line, the instance's own report of what it runs with.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn facts_from_list(text: &str, instance: &str) -> Option<InstanceFacts> {
+    text.lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|v| v["name"] == instance)
+        .map(|v| InstanceFacts {
+            running: v["status"] == "Running",
+            cpus: v["cpus"].as_u64().and_then(|n| u32::try_from(n).ok()),
+            memory_bytes: v["memory"]
+                .as_u64()
+                .or_else(|| v["memory"].as_str().and_then(size_bytes)),
+            disk_bytes: v["disk"]
+                .as_u64()
+                .or_else(|| v["disk"].as_str().and_then(size_bytes)),
+            arch: v["arch"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
+        })
+}
+
+/// Lima 2.3 writes sizes as a number of bytes; older versions wrote
+/// `8GiB` or `512MiB`. Anything else is not a size this can read.
+#[cfg(any(target_os = "macos", test))]
+fn size_bytes(s: &str) -> Option<u64> {
+    let at = s.find(|c: char| c.is_ascii_alphabetic()).unwrap_or(s.len());
+    let (number, unit) = s.split_at(at);
+    let n: u64 = number.trim().parse().ok()?;
+    let power = match unit.trim() {
+        "" | "B" => 0,
+        "KiB" | "KB" | "K" => 1,
+        "MiB" | "MB" | "M" => 2,
+        "GiB" | "GB" | "G" => 3,
+        "TiB" | "TB" | "T" => 4,
+        _ => return None,
+    };
+    n.checked_mul(1024u64.checked_pow(power)?)
+}
+
+/// Whether the named instance reports itself running.
+pub fn instance_running(profile: &str, instance: &str) -> bool {
+    instance_facts(profile, instance).is_some_and(|facts| facts.running)
 }
 
 /// How many workspace mounts this instance's config declares — the escape
@@ -1277,6 +1331,52 @@ mod tests {
 
     fn listed(instance: &str, status: &str) -> String {
         format!(r#"{{"name":"{instance}","status":"{status}"}}"#)
+    }
+
+    #[test]
+    fn the_facts_of_an_instance_are_what_it_says_not_what_was_asked_for() {
+        let text = format!(
+            "{}\n{}\n{}\n",
+            listed("env-other", "Running"),
+            r#"{"name":"env-downloads-1","status":"Running","cpus":4,"memory":8589934592,"disk":25769803776,"arch":"aarch64"}"#,
+            r#"{"name":"env-old","status":"Stopped","cpus":2,"memory":"8GiB","disk":"512MiB"}"#,
+        );
+        assert_eq!(
+            facts_from_list(&text, "env-downloads-1"),
+            Some(InstanceFacts {
+                running: true,
+                cpus: Some(4),
+                memory_bytes: Some(8 * 1024 * 1024 * 1024),
+                disk_bytes: Some(24 * 1024 * 1024 * 1024),
+                arch: Some("aarch64".to_owned()),
+            })
+        );
+        // An older Lima wrote sizes as strings; one with no arch has none.
+        assert_eq!(
+            facts_from_list(&text, "env-old"),
+            Some(InstanceFacts {
+                running: false,
+                cpus: Some(2),
+                memory_bytes: Some(8 * 1024 * 1024 * 1024),
+                disk_bytes: Some(512 * 1024 * 1024),
+                arch: None,
+            })
+        );
+        assert_eq!(facts_from_list(&text, "env-never"), None);
+        assert_eq!(facts_from_list("", "env-downloads-1"), None);
+        assert_eq!(facts_from_list("not json", "env-downloads-1"), None);
+    }
+
+    #[test]
+    fn a_size_this_cannot_read_is_no_size() {
+        assert_eq!(size_bytes("1024"), Some(1024));
+        assert_eq!(size_bytes("2GiB"), Some(2 * 1024 * 1024 * 1024));
+        assert_eq!(size_bytes("1TiB"), Some(1 << 40));
+        for unreadable in ["GiB", "-1GiB", "1PiB", "many GiB", "1 GiB extra"] {
+            assert_eq!(size_bytes(unreadable), None, "{unreadable}");
+        }
+        // More than a u64 holds is not a size either.
+        assert_eq!(size_bytes("18446744073709551616"), None);
     }
 
     #[test]

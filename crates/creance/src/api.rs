@@ -229,6 +229,29 @@ pub struct RuntimeStatusResponse {
     pub boot_network_ownership: Option<String>,
 }
 
+/// What the environment runs with, as its VM backend reports it — not
+/// what was asked for when it was created.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct SpecsResponse {
+    pub cpus: u32,
+    pub memory_bytes: u64,
+    pub disk_bytes: u64,
+    /// Empty when the backend does not say.
+    pub arch: String,
+}
+
+/// The environment itself, as far as the backend knows it. A `null` is a
+/// fact it does not have; nothing stands in for it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct EnvironmentResponse {
+    /// What the owner named it. `null`: it has no name.
+    pub name: Option<String>,
+    /// The hostname it was provisioned with.
+    pub hostname: Option<String>,
+    /// `null` while the backend cannot be asked, or does not say.
+    pub specs: Option<SpecsResponse>,
+}
+
 /// One of the four answers a fact can give, ordered from best to worst
 /// so that the worst line decides the shield. Three are the design spec's
 /// shield states; `Unknown` is for a fact the backend does not have, or
@@ -370,6 +393,15 @@ pub struct StatusResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub runtime: Option<RuntimeStatusResponse>,
+    /// The environment itself: its name, its hostname, what it runs with.
+    pub environment: EnvironmentResponse,
+    /// Whether a sample taken since the gate daemon started left through
+    /// an exit other than the one authorized. Scoped to the daemon's
+    /// life: `false` says none did, not that the exit was checked now.
+    /// Absent when no daemon is serving.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub exit_drift: Option<bool>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
@@ -405,6 +437,10 @@ pub struct NodeInfo {
     #[serde(rename = "type")]
     pub node_type: String,
     pub source: String,
+    /// The ISO 3166-1 alpha-2 code the node's name says, when it says one
+    /// thing. What the name claims — not where the node was checked to
+    /// be. `null` when the name does not say, or says two things.
+    pub region: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
@@ -562,6 +598,8 @@ pub fn typescript_declarations() -> String {
     decl::<ReadinessRowId>(&mut out, &cfg);
     decl::<ReadinessRow>(&mut out, &cfg);
     decl::<ReadinessResponse>(&mut out, &cfg);
+    decl::<SpecsResponse>(&mut out, &cfg);
+    decl::<EnvironmentResponse>(&mut out, &cfg);
     decl::<StatusResponse>(&mut out, &cfg);
     decl::<CheckStageState>(&mut out, &cfg);
     decl::<CheckStage>(&mut out, &cfg);
@@ -657,6 +695,12 @@ mod tests {
             exit_bind: None,
             security: None,
             runtime: None,
+            environment: EnvironmentResponse {
+                name: None,
+                hostname: None,
+                specs: None,
+            },
+            exit_drift: None,
         };
         let v = serde_json::to_value(&status).unwrap();
         assert_eq!(
@@ -683,9 +727,32 @@ mod tests {
         assert_eq!(v["up_in_flight"], false);
         assert_eq!(v["vm_state"], "missing");
         assert!(v.get("config_drift").is_none());
-        for absent in ["timezone", "locale", "route"] {
+        for absent in ["timezone", "locale", "route", "exit_drift"] {
             assert!(v.get(absent).is_none(), "{absent} must be absent");
         }
+        // What is not known is said as null, not left out and not guessed.
+        assert_eq!(
+            v["environment"],
+            serde_json::json!({"name": null, "hostname": null, "specs": null})
+        );
+        let named = StatusResponse {
+            environment: EnvironmentResponse {
+                name: Some("工作".into()),
+                hostname: Some("h".into()),
+                specs: Some(SpecsResponse {
+                    cpus: 4,
+                    memory_bytes: 8,
+                    disk_bytes: 24,
+                    arch: "aarch64".into(),
+                }),
+            },
+            exit_drift: Some(false),
+            ..status.clone()
+        };
+        let v = serde_json::to_value(&named).unwrap();
+        assert_eq!(v["environment"]["specs"]["cpus"], 4);
+        assert_eq!(v["environment"]["name"], "工作");
+        assert_eq!(v["exit_drift"], false);
         let event = serde_json::to_value(Event {
             at: 1,
             action: "up".into(),
@@ -707,9 +774,11 @@ mod tests {
             name: "n".into(),
             node_type: "ss".into(),
             source: "s".into(),
+            region: None,
         })
         .unwrap();
         assert_eq!(node["type"], "ss");
         assert!(node.get("node_type").is_none());
+        assert_eq!(node["region"], serde_json::Value::Null);
     }
 }

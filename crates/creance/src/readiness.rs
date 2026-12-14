@@ -893,6 +893,12 @@ mod tests {
             vm_running: false,
             vm_state: api::VmState::Running,
             config_drift: Some(false),
+            environment: api::EnvironmentResponse {
+                name: None,
+                hostname: None,
+                specs: None,
+            },
+            exit_drift: None,
             readiness: api::ReadinessResponse::unknown("", ""),
             gate: api::GateStatusResponse {
                 state: ApiGateState::Closed,
