@@ -438,9 +438,15 @@ fn flags(name: &str) -> impl Iterator<Item = &'static str> + use<'_> {
                 b'A' + (first - 0x1F1E6) as u8,
                 b'A' + (second - 0x1F1E6) as u8,
             ];
-            let code: &'static str = CODES
+            // A pair that spells no country (AA, ZZ, XK…) is decoration: it
+            // ends the pair, not the name — a region may still be said
+            // further on.
+            let Some(code) = CODES
                 .split_whitespace()
-                .find(|known| known.as_bytes() == letters)?;
+                .find(|known| known.as_bytes() == letters)
+            else {
+                continue;
+            };
             // Subscriptions raise the U.S. Minor Outlying Islands' flag for
             // the United States as often as its own; read it the same way.
             return Some(if code == "UM" { "US" } else { code });
@@ -509,6 +515,9 @@ mod tests {
             ("vn-01", None),
             ("JP-Osaka", Some("JP")),
             ("Tokyo，Japan", Some("JP")),
+            // A flag pair that is no country does not end the name (176).
+            ("🇦🇦🇯🇵 01", Some("JP")),
+            ("🇽🇽 relay 🇭🇰", Some("HK")),
         ] {
             assert_eq!(region(name), code.map(str::to_owned), "{name}");
         }

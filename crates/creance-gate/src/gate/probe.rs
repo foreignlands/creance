@@ -313,6 +313,9 @@ pub struct ProbePolicy {
     /// The least time between two repairs, and between two re-sends of
     /// the material.
     pub heal_spacing: Duration,
+    /// How many times in a row a fault may come back as only `slow` before
+    /// the wire says that is what is happening (F-173).
+    pub slow_rounds: u32,
 }
 
 impl Default for ProbePolicy {
@@ -327,13 +330,14 @@ impl Default for ProbePolicy {
             stuck: Duration::from_secs(30),
             max_heals: 3,
             heal_spacing: Duration::from_secs(20),
+            slow_rounds: 3,
         }
     }
 }
 
 /// What a verdict says is broken, and so what is done about it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Fault {
+pub(crate) enum Fault {
     /// The guest's own route: its egress core is restarted.
     Route,
     /// The tunnel or what is beyond it: the tunnel is raised again on the
@@ -413,6 +417,9 @@ pub struct ProbeState {
     heal_epoch: Option<u64>,
     heals: u32,
     last_heal: Option<Instant>,
+    /// The authorization and how many times in a row its fault came back
+    /// from the confirming probe as only `slow` (F-173).
+    slow: Option<(u64, u32)>,
     /// The authorization and time of the last re-send of the material —
     /// its own clock, so that a re-send neither spends nor delays a repair
     /// (F-166).
@@ -488,6 +495,16 @@ impl ProbeState {
         })
     }
 
+    /// How many times in a row a fault of authorization `epoch` came back
+    /// from the confirming probe as only `slow`; zero for an authorization
+    /// that had none (F-173).
+    pub fn slow_rounds(&self, epoch: u64) -> u32 {
+        match self.slow {
+            Some((at, rounds)) if at == epoch => rounds,
+            _ => 0,
+        }
+    }
+
     /// One watchdog tick, for authorization `epoch`. `host_ready` says
     /// whether the host's own facts already hold (material synced,
     /// transport alive): until they do, the host-side mapping reports for
@@ -513,6 +530,16 @@ impl ProbeState {
             self.confirmed = Some((observed.verdict, now));
             self.confirmed_epoch = Some(epoch);
             tick.judged = Some(observed.verdict);
+            // 一次故障被复核成「挤」，记一轮；通路五秒内就走通，从头数（F-173）。
+            // 要在 said_in_a_row 之前看：它一更新，「上一次说的是故障」就没了。
+            let was_a_fault = self.confirming(epoch);
+            if observed.verdict == GuestVerdict::Slow {
+                if was_a_fault {
+                    self.slow = Some((epoch, self.slow_rounds(epoch) + 1));
+                }
+            } else if observed.verdict == GuestVerdict::Route {
+                self.slow = Some((epoch, 0));
+            }
             let said = self.said_in_a_row(epoch, observed.verdict);
             // 路由缺失 → 重起客体的出口核心；隧道不通 → 重新拉起反向隧道；
             // 材料缺失 → 重新下发。前两种要连着两次探针都这么说才动手，而且第二次
@@ -548,6 +575,7 @@ impl ProbeState {
                             tick.retunnel = !restart;
                         } else if self.exhausted(epoch) {
                             tick.give_up = true;
+                            tick.fault = Some(fault);
                         }
                     }
                 }
@@ -635,6 +663,9 @@ pub struct WireFacts {
     pub guest: Option<(GuestVerdict, Duration)>,
     /// How the repair of a missing guest route stands.
     pub repair: Repair,
+    /// How many times in a row a fault came back from the confirming probe
+    /// as only `slow` (F-173).
+    pub slow_rounds: u32,
 }
 
 /// The one place wire state is decided. Host facts come first and keep
@@ -647,7 +678,9 @@ pub struct WireFacts {
 /// - `NoRoute` / `CoreDown` / `NoTunnel` → `Degraded`, saying which layer
 ///   is down and whether it is being confirmed, repaired or given up;
 /// - `Slow` → `Degraded`: the guest gets out, only slowly; nothing is
-///   being done about it and nothing needs to be;
+///   being done about it — and after that has happened several times in a
+///   row, the status says so, because the session user can bring it about
+///   on purpose (F-173);
 /// - no usable answer (`Unreachable`, or one too old to trust) → `Unknown`.
 pub fn wire_health(f: &WireFacts, policy: &ProbePolicy) -> WireHealth {
     let health = |state, detail: &str| WireHealth {
@@ -687,9 +720,19 @@ pub fn wire_health(f: &WireFacts, policy: &ProbePolicy) -> WireHealth {
             WireState::Ready,
             &format!("{transport}；客体已确认请求经托管核心出网"),
         ),
+        // 不断言原因（F-173）：会话用户和探针同一个 uid，看得见探针的进程，可以平时
+        // 停住核心、复核探针来的时候再放开，把人为的断网造成「挤」。话只说量到的：
+        // 要等二十秒左右才走通。连着几轮都这样，就把这个形状说出来，让业主自己判断。
         GuestVerdict::Slow => health(
             WireState::Degraded,
-            "客体经托管核心出网时断时续或很慢，多半是下载把通路占满；自动修复不介入",
+            &if f.slow_rounds >= policy.slow_rounds {
+                format!(
+                    "通路反复很慢：连续 {} 次都是探测要等二十秒左右才走通。环境里没有在跑大下载的话，请检查是不是有进程在停住客体的出口核心；自动修复不介入，闸不收",
+                    f.slow_rounds
+                )
+            } else {
+                "客体经托管核心出网时断时续或很慢（探测要等二十秒左右才走通）；可能是下载占满了通路，也可能是客体里的出口核心时断时续；自动修复不介入".to_owned()
+            },
         ),
         GuestVerdict::NoRoute => match f.repair {
             Repair::Confirming => health(WireState::Degraded, "客体里的出口路由缺失，正在确认"),
@@ -756,6 +799,11 @@ pub struct Tick {
     /// allowed has been tried and the guest still says its way out is
     /// broken.
     pub give_up: bool,
+    /// The fault every repair was spent on; means something only with
+    /// `give_up`. The route's own repair restarts the guest's core, so a
+    /// route that is still missing afterwards is not a network problem, and
+    /// the close says which of the two it was (F-177).
+    pub(crate) fault: Option<Fault>,
     /// Launch a probe.
     pub launch: bool,
     /// The probe to launch is the confirming one, which waits longer at
@@ -810,6 +858,7 @@ mod tests {
 
     fn facts() -> WireFacts {
         WireFacts {
+            slow_rounds: 0,
             closed: false,
             material_ready: true,
             transport_ready: true,
@@ -1035,6 +1084,123 @@ mod tests {
         // The next authorization gets a fresh budget.
         assert!(ps.may_heal(5, t0), "the budget does not carry over");
         assert_eq!(ps.repair_for(5), Repair::UnderWay);
+    }
+
+    /// F-177: the give-up carries the fault the repairs were spent on, so
+    /// the close can tell a core that stayed broken after its restarts from
+    /// a way out that is down.
+    #[test]
+    fn the_give_up_names_the_fault_it_was_spent_on() {
+        let now = Instant::now();
+        for (verdict, fault) in [
+            (GuestVerdict::NoRoute, Fault::Route),
+            (GuestVerdict::CoreDown, Fault::Path),
+            (GuestVerdict::NoTunnel, Fault::Path),
+        ] {
+            let mut ps = ProbeState::default();
+            // Every repair of this authorization is spent, spaced out, and
+            // the guest has said the same thing once too often.
+            ps.heal_epoch = Some(9);
+            ps.heals = ps.policy.max_heals;
+            ps.last_heal = Some(now - ps.policy.heal_spacing);
+            ps.same = Some((9, verdict, ps.policy.confirm));
+            ps.in_flight = Some(Flight {
+                epoch: 9,
+                written_off: now + Duration::from_secs(3600),
+            });
+            ps.land(Observed { epoch: 9, verdict });
+            let tick = ps.tick(9, true, now);
+            assert!(tick.give_up, "{verdict:?}");
+            assert_eq!(tick.fault, Some(fault), "{verdict:?}");
+            assert!(
+                !tick.restart && !tick.retunnel,
+                "nothing is repaired on the tick that gives up"
+            );
+        }
+        // With a repair left the same answer repairs, and gives up on nothing.
+        let mut ps = ProbeState::default();
+        ps.same = Some((9, GuestVerdict::NoRoute, ps.policy.confirm));
+        ps.in_flight = Some(Flight {
+            epoch: 9,
+            written_off: now + Duration::from_secs(3600),
+        });
+        ps.land(Observed {
+            epoch: 9,
+            verdict: GuestVerdict::NoRoute,
+        });
+        let tick = ps.tick(9, true, now);
+        assert!(tick.restart && !tick.give_up);
+        assert_eq!(tick.fault, None);
+    }
+
+    /// F-173. The confirming form can be brought about on purpose: the
+    /// session user sees the probe's processes (same uid), keeps the core
+    /// stopped while an ordinary probe runs and lets go of it for the long
+    /// step. What comes out is `slow` every time — no repair, no close — so
+    /// the status must stop blaming a download and name the shape instead.
+    #[test]
+    fn a_fault_that_keeps_coming_back_as_slow_is_counted_and_then_said() {
+        let now = Instant::now();
+        let policy = ProbePolicy::default();
+        let mut ps = ProbeState::default();
+        let mut f = facts();
+        let health = |f: &WireFacts| wire_health(f, &policy).detail;
+        for round in 1..=policy.slow_rounds {
+            // An ordinary probe says the route is missing; the long one gets through.
+            ps.land(Observed {
+                epoch: 4,
+                verdict: GuestVerdict::NoRoute,
+            });
+            ps.tick(4, true, now);
+            assert!(ps.confirming(4), "the next probe is the long one");
+            ps.land(Observed {
+                epoch: 4,
+                verdict: GuestVerdict::Slow,
+            });
+            let tick = ps.tick(4, true, now);
+            assert!(!tick.restart && !tick.retunnel && !tick.give_up);
+            assert_eq!(ps.slow_rounds(4), round);
+            assert_eq!(ps.slow_rounds(5), 0, "the next authorization starts clean");
+            f.guest = Some((GuestVerdict::Slow, Duration::from_secs(1)));
+            f.slow_rounds = ps.slow_rounds(4);
+            let detail = health(&f);
+            assert!(detail.contains("不介入"), "{detail}");
+            assert!(
+                !detail.contains("多半是下载"),
+                "no cause is asserted: {detail}"
+            );
+            if round < policy.slow_rounds {
+                assert!(detail.contains("时断时续"), "round {round}: {detail}");
+                assert!(!detail.contains("反复很慢"), "round {round}: {detail}");
+            } else {
+                assert!(
+                    detail.contains("反复很慢") && detail.contains("停住客体的出口核心"),
+                    "round {round}: {detail}"
+                );
+                assert!(!detail.contains("时断时续"), "round {round}: {detail}");
+            }
+        }
+        // A path that answers within the short wait is itself again: the
+        // count starts over.
+        ps.land(Observed {
+            epoch: 4,
+            verdict: GuestVerdict::Route,
+        });
+        ps.tick(4, true, now);
+        assert_eq!(ps.slow_rounds(4), 0);
+        // `slow` twice with no fault in between is one long download, not
+        // the shape: only a fault answered by `slow` is a round.
+        ps.land(Observed {
+            epoch: 4,
+            verdict: GuestVerdict::Slow,
+        });
+        ps.tick(4, true, now);
+        ps.land(Observed {
+            epoch: 4,
+            verdict: GuestVerdict::Slow,
+        });
+        ps.tick(4, true, now);
+        assert_eq!(ps.slow_rounds(4), 0, "no fault, no round");
     }
 
     #[test]

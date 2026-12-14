@@ -133,6 +133,12 @@ pub fn reap_orphans(profile: &str, instance: &str, port: u16) {
                 .unwrap_or(-1);
             if pid != owned && pid > 1 {
                 unsafe { libc::kill(pid, libc::SIGTERM) };
+                // Reaped if it turns out to be a child of ours (F-175): the
+                // reaper stops at once for any process that is not.
+                pidfile::reap_later(pidfile::Entry {
+                    pid,
+                    started: String::new(),
+                });
             }
         }
     }
@@ -158,37 +164,50 @@ mod tests {
         let alias = vm::host_key_alias(&instance);
         let signature = format!("HostKeyAlias={alias} -N -R {port}:127.0.0.1:{port}");
 
-        let mut owned = Command::new("tail")
-            .args(["-f", "/dev/null", &signature])
-            .spawn()
-            .unwrap();
+        let mut owned = KillOnDrop(Some(
+            Command::new("tail")
+                .args(["-f", "/dev/null", &signature])
+                .spawn()
+                .unwrap(),
+        ));
         pidfile::write(
             &pidfile::proxy_pid_file(&profile, "tunnel.pid"),
-            owned.id() as i32,
+            owned.0.as_ref().unwrap().id() as i32,
         )
         .unwrap();
         let mut orphan = Command::new("tail")
             .args(["-f", "/dev/null", &signature])
             .spawn()
             .unwrap();
+        let orphan_pid = orphan.id() as i32;
         // The interactive-shell shape: alias without the reverse-forward
         // spec. It must never match the sweep.
-        let mut shell_client = Command::new("tail")
-            .args(["-f", "/dev/null", &format!("HostKeyAlias={alias}")])
-            .spawn()
-            .unwrap();
+        let mut shell_client = KillOnDrop(Some(
+            Command::new("tail")
+                .args(["-f", "/dev/null", &format!("HostKeyAlias={alias}")])
+                .spawn()
+                .unwrap(),
+        ));
 
         reap_orphans(&profile, &instance, port);
-        std::thread::sleep(std::time::Duration::from_millis(300));
-
-        let orphan_dead = orphan.try_wait().unwrap().is_some();
-        let owned_alive = owned.try_wait().unwrap().is_none();
-        let shell_alive = shell_client.try_wait().unwrap().is_none();
-        let _ = owned.kill();
-        let _ = owned.wait();
+        // The sweep reaps an orphan that turns out to be its own child
+        // (F-175), so whichever of the two of us gets there first has the
+        // status: the orphan's death is read off the pid, never off a handle.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while pidfile::process_alive(orphan_pid) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let orphan_dead = !pidfile::process_alive(orphan_pid);
+        let owned_alive = owned.0.as_mut().unwrap().try_wait().unwrap().is_none();
+        let shell_alive = shell_client
+            .0
+            .as_mut()
+            .unwrap()
+            .try_wait()
+            .unwrap()
+            .is_none();
+        let _ = orphan.kill();
         let _ = orphan.wait();
-        let _ = shell_client.kill();
-        let _ = shell_client.wait();
         assert!(orphan_dead, "orphan must be reaped");
         assert!(owned_alive, "the owned tunnel must survive the sweep");
         assert!(shell_alive, "a shell-shaped client must never be reaped");

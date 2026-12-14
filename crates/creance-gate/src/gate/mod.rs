@@ -45,6 +45,11 @@ const OPEN_LEASE: Duration = Duration::from_secs(60);
 /// Why the gate closes itself when the guest's way out stayed broken through
 /// every repair one authorization gets (F-159).
 const WIRE_GIVE_UP: &str = "客体的网络通路不通，自动修复没有成功；请重新联网，仍未恢复时重启环境";
+/// The give-up after every restart of the guest's egress core (F-177): the
+/// way out itself was fine each time — the route was missing with the tunnel
+/// answering — so 「请重新联网」 would send the owner where nothing is wrong.
+const WIRE_GIVE_UP_CORE: &str =
+    "客体的出口核心重起了几次仍然不通；网络本身正常时，环境里可能有进程在停住它：请重启环境并检查";
 /// One authorization may never live longer than this, however many samples
 /// pass: the owner must re-run the full gate-open flow. Held per gate as
 /// `GateInner::open_max` so a test can shorten the one clock CI cannot wait out.

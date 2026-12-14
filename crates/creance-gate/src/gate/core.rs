@@ -1,5 +1,5 @@
 use super::probe::{
-    CONFIRM_BUDGET, GuestVerdict, Observed, PROBE_BUDGET, PUSH_BUDGET, RESTART_BUDGET,
+    CONFIRM_BUDGET, Fault, GuestVerdict, Observed, PROBE_BUDGET, PUSH_BUDGET, RESTART_BUDGET,
     SessionGuest, WireFacts, parse_verdict, wire_health,
 };
 use super::*;
@@ -68,12 +68,13 @@ impl Gate {
     /// holds the probe lock while it takes the inner one.
     fn attach_wire(&self, status: GateStatus) -> GateStatus {
         let (material_ready, transport_ready, vsock) = self.host_facts();
-        let (policy, guest, repair) = {
+        let (policy, guest, repair, slow_rounds) = {
             let probe = lock_or_recover(&self.probe);
             (
                 probe.policy,
                 probe.confirmed_for(status.epoch),
                 probe.repair_for(status.epoch),
+                probe.slow_rounds(status.epoch),
             )
         };
         let wire = wire_health(
@@ -84,6 +85,7 @@ impl Gate {
                 vsock,
                 guest,
                 repair,
+                slow_rounds,
             },
             &policy,
         );
@@ -572,7 +574,14 @@ impl Gate {
                         // 到用户手上，而不是开着闸挂到硬上限。上面刚在锁里复核
                         // 过，这份快照说的就是此刻开着的这一次授权。
                         if tick.give_up {
-                            watchdog.close_with(&mut inner, WIRE_GIVE_UP);
+                            // 花在哪一种修法上，就照那一种说（F-177）：出口核心每重起一次
+                            // 路由仍然缺失，这不是网络的问题，别让业主去「重新联网」。
+                            let reason = if tick.fault == Some(Fault::Route) {
+                                WIRE_GIVE_UP_CORE
+                            } else {
+                                WIRE_GIVE_UP
+                            };
+                            watchdog.close_with(&mut inner, reason);
                             *inner.counts.entry("wire_give_up".to_owned()).or_default() += 1;
                         }
                     }

@@ -3051,6 +3051,7 @@ fn fast_probe_policy() -> ProbePolicy {
         max_heals: 2,
         heal_spacing: Duration::from_secs(1),
         confirm: 2,
+        slow_rounds: 3,
     }
 }
 
@@ -3204,7 +3205,11 @@ fn repairs_spent_and_the_guest_still_broken_the_gate_closes_itself() {
         "the gate stayed open over a guest it could not repair",
     );
     let inner = lock_or_recover(&handle.gate.inner);
-    assert_eq!(inner.reason, WIRE_GIVE_UP, "the close says what happened");
+    assert_eq!(
+        inner.reason, WIRE_GIVE_UP_CORE,
+        "the close says what happened: the core's restarts were spent"
+    );
+    assert!(inner.reason.len() <= 200, "fits the reason whole");
     assert_eq!(inner.epoch, epoch + 1, "one close, one authorization later");
     drop(inner);
     assert_eq!(
@@ -3226,7 +3231,7 @@ fn repairs_spent_and_the_guest_still_broken_the_gate_closes_itself() {
         .unwrap()
         .close("the owner, a moment too late")
         .unwrap();
-    assert_eq!(closed.reason, WIRE_GIVE_UP, "{closed:?}");
+    assert_eq!(closed.reason, WIRE_GIVE_UP_CORE, "{closed:?}");
     assert_eq!(closed.epoch, epoch + 1);
     assert_eq!(closed.counts.get("closed"), Some(&1), "{closed:?}");
     assert_eq!(closed.counts.get("wire_give_up"), Some(&1), "{closed:?}");
@@ -3617,12 +3622,16 @@ fn wire_verdict_source_pins() {
     // it, counts what it did, and closes the gate when told to give up.
     assert!(core.contains("creance_vm::tunnel::stop_now(&watchdog.profile_dir);"));
     assert!(core.contains("(tick.retunnel, \"wire_heal_retunnel\"),"));
-    assert!(core.contains("watchdog.close_with(&mut inner, WIRE_GIVE_UP);"));
+    // The reason follows the repair that was spent (F-177).
+    assert!(core.contains("if tick.fault == Some(Fault::Route) {"));
+    assert!(core.contains("watchdog.close_with(&mut inner, reason);"));
     // The watchdog raises the tunnel again by stopping the host's end of
     // it, counts what it did, and closes the gate when told to give up.
     assert!(core.contains("creance_vm::tunnel::stop_now(&watchdog.profile_dir);"));
     assert!(core.contains("(tick.retunnel, \"wire_heal_retunnel\"),"));
-    assert!(core.contains("watchdog.close_with(&mut inner, WIRE_GIVE_UP);"));
+    // The reason follows the repair that was spent (F-177).
+    assert!(core.contains("if tick.fault == Some(Fault::Route) {"));
+    assert!(core.contains("watchdog.close_with(&mut inner, reason);"));
     // The give-up is the one close in this block, and nothing reaches the
     // guest on the tick that closed the gate.
     let block = &core[core.find("客体侧通路确认（F-144）").unwrap()
@@ -3725,31 +3734,56 @@ fn a_squeezed_path_is_neither_raised_again_nor_given_up_on() {
     let handle = open_gate_with_report(&profile, &config_path, "wire-squeezed", OPEN_LEASE);
     let guest = FakeGuest::always(ROUTE_LINE).squeezed();
     install_guest(&handle, guest.clone());
+    // A probe every three seconds: each round of "fault, then slow" takes
+    // six, so the status can be read between them.
     lock_or_recover(&handle.gate.probe).policy = ProbePolicy {
-        every: 2,
+        every: 6,
         ..fast_probe_policy()
     };
     let (_tunnel, pid_file) = host_wire_ready(&handle, &instance_dir);
 
     // The download runs.
-    let degraded = wait_wire(&handle, WireState::Degraded, 6);
+    let degraded = wait_wire(&handle, WireState::Degraded, 10);
     assert!(degraded.detail.contains("正在确认"), "{degraded:?}");
+    // The first time the long one gets through the path is merely slow
+    // (F-173): said as what was measured, with no cause asserted.
+    wait_until(
+        || {
+            count_of(&handle, "wire_probe_slow") >= 1
+                && wire_of(&handle).detail.contains("时断时续")
+        },
+        15,
+        &format!(
+            "the status never said the path was merely slow: {:?}",
+            wire_of(&handle).detail
+        ),
+    );
+    assert!(
+        !wire_of(&handle).detail.contains("多半是下载"),
+        "{:?}",
+        wire_of(&handle)
+    );
     wait_until(
         || {
             guest.probes() >= 6
                 && count_of(&handle, "wire_probe_coredown") == 3
                 && count_of(&handle, "wire_probe_slow") == 3
         },
-        20,
+        50,
         "the watchdog did not keep probing a squeezed path",
     );
     // Each probe after a fault verdict was the long one, and each long one
-    // got through: the path is slow, not broken.
+    // got through: the path is slow, not broken. The third time in a row
+    // the status names the shape — a fault that keeps coming back as slow
+    // can be brought about on purpose (F-173).
     assert_eq!(guest.confirms(), 3);
     wait_until(
-        || wire_of(&handle).detail.contains("很慢"),
-        8,
-        "the status never said the path was merely slow: {:?}",
+        || wire_of(&handle).detail.contains("反复很慢"),
+        10,
+        &format!(
+            "the status never said the path was slow again and again: {:?}",
+            wire_of(&handle).detail
+        ),
     );
     assert!(
         wire_of(&handle).detail.contains("不介入"),
