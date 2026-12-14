@@ -13,6 +13,17 @@
 //! own account — the egress core runs as that user under `Restart=always`,
 //! so ending its own process is a restart that needs no privilege in the
 //! guest (which has none to give: provisioning retires sudo).
+//!
+//! Two things the eighth night audit found (F-159, F-160), 2026-12-15:
+//! a repair used to follow one probe's word, and a tunnel that did not
+//! answer got no repair at all — the gate then stayed open over a guest
+//! with no way out until the hard cap. Now a route or tunnel fault needs
+//! two probes in a row to say the same thing before anything is touched
+//! (each probe step allows five seconds, and a download in flight can
+//! squeeze a healthy path past them); the tunnel is repaired by raising
+//! it again on the host; and when every repair one authorization gets
+//! has been tried and the guest still says broken, the watchdog is told
+//! to close the gate rather than leave it open.
 
 use super::{WireHealth, WireState};
 use std::time::{Duration, Instant};
@@ -28,6 +39,11 @@ pub enum GuestVerdict {
     NoRoute,
     /// Not even the reverse-tunnel path answers: tunnel, host core or exit.
     CoreDown,
+    /// The tunnel's own port inside the guest will not take the request —
+    /// nothing listens there, or what listens cuts the connection at once.
+    /// Whatever the host's ssh process says, the guest's end of the tunnel
+    /// is not serving.
+    NoTunnel,
     /// The wire material is missing inside the guest.
     NoMaterial,
     /// The guest did not answer the probe, or answered in an unknown shape.
@@ -40,6 +56,7 @@ impl GuestVerdict {
             GuestVerdict::Route => "wire_probe_route",
             GuestVerdict::NoRoute => "wire_probe_noroute",
             GuestVerdict::CoreDown => "wire_probe_coredown",
+            GuestVerdict::NoTunnel => "wire_probe_notunnel",
             GuestVerdict::NoMaterial => "wire_probe_nomaterial",
             GuestVerdict::Unreachable => "wire_probe_unreachable",
         }
@@ -64,6 +81,7 @@ pub fn parse_verdict(stdout: &str) -> GuestVerdict {
             "route" => Some(GuestVerdict::Route),
             "noroute" => Some(GuestVerdict::NoRoute),
             "coredown" => Some(GuestVerdict::CoreDown),
+            "notunnel" => Some(GuestVerdict::NoTunnel),
             "nomaterial" => Some(GuestVerdict::NoMaterial),
             _ => None,
         }
@@ -85,6 +103,17 @@ pub fn parse_verdict(stdout: &str) -> GuestVerdict {
 /// from a dead tunnel/core/exit. The tunnel probe reads the wire material
 /// the core itself runs on; it goes to curl through a file descriptor so
 /// the credential never appears on a command line.
+///
+/// The last step goes by curl's own status, which tells three things
+/// apart (measured with curl 8.5 and 8.7, 2026-12-15). A request that goes
+/// through is a missing route (`noroute`). Status 7 — it could not connect
+/// to the port, or the connection was cut before anything was said — is
+/// the tunnel not serving at the guest's end (`notunnel`). Status 28 (a
+/// step that waited out its five seconds) and 97 (the proxy took the
+/// connection and did not serve) are `coredown`: the path beyond the guest
+/// is down, or too squeezed to answer, which one probe cannot tell apart.
+/// A tunnel whose far end is gone can come out as 7 or as 97 by timing
+/// alone; the two are worded apart and repaired the same way.
 ///
 /// The answer is the guest's word for its own route, so nothing the session
 /// user can write may put words in its mouth (F-149). Programs are looked
@@ -113,7 +142,14 @@ proxy = "socks5h://127.0.0.1:$PORT"
 proxy-user = "session:$AUTH"
 url = "https://1.1.1.1/cdn-cgi/trace"
 CFG
-[ $? -eq 0 ] && say noroute || say coredown
+# 0：经隧道走得通，是客体自己的路由坏了。7：这个端口没人接，或者一接上就被切断——客体的这一头
+# 没有人在服务。其余（等到超时的 28、接了连接却不成事的 97……）：隧道、核心或出口不通——挤和坏
+# 从这里分不出来。
+case $? in
+  0) say noroute ;;
+  7) say notunnel ;;
+  *) say coredown ;;
+esac
 "#;
 
 /// The repair for a missing guest route. The egress core runs as the
@@ -147,6 +183,10 @@ pub struct ProbePolicy {
     /// Ticks to wait for the probe that follows a repair (the core's
     /// `RestartSec` is five seconds).
     pub after_heal: u32,
+    /// Probes in a row that must say a route or tunnel fault is there
+    /// before it is repaired. Missing material is a look at a file and
+    /// needs one.
+    pub confirm: u32,
     /// A verdict older than this no longer supports `Ready`.
     pub fresh: Duration,
     /// A probe that has not landed by then is written off and the next one
@@ -162,11 +202,36 @@ impl Default for ProbePolicy {
         ProbePolicy {
             every: 30,
             after_heal: 20,
+            confirm: 2,
             fresh: Duration::from_secs(45),
             stuck: Duration::from_secs(30),
             max_heals: 3,
             heal_spacing: Duration::from_secs(20),
         }
+    }
+}
+
+/// What a verdict says is broken, and so what is done about it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fault {
+    /// The guest's own route: its egress core is restarted.
+    Route,
+    /// The tunnel or what is beyond it: the tunnel is raised again on the
+    /// host. The tunnel step of the probe bypasses the guest's egress
+    /// core by design — that is what tells a dead route from a dead
+    /// tunnel — so restarting that core is not the repair here.
+    Path,
+    /// The wire material: it is sent again.
+    Material,
+}
+
+fn fault_of(verdict: GuestVerdict) -> Option<(Fault, bool)> {
+    // 材料在不在，看一眼就知道，不用第二次佐证；前两种要。
+    match verdict {
+        GuestVerdict::NoRoute => Some((Fault::Route, true)),
+        GuestVerdict::CoreDown | GuestVerdict::NoTunnel => Some((Fault::Path, true)),
+        GuestVerdict::NoMaterial => Some((Fault::Material, false)),
+        GuestVerdict::Route | GuestVerdict::Unreachable => None,
     }
 }
 
@@ -180,6 +245,9 @@ pub struct Observed {
 /// How the repair of a missing guest route stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Repair {
+    /// One probe said something is broken; the next one confirms it
+    /// before anything is touched.
+    Confirming,
     /// A repair is under way or is due; the limit has not been reached.
     UnderWay,
     /// Every repair this authorization was allowed has been issued.
@@ -207,6 +275,9 @@ pub struct ProbeState {
     heal_epoch: Option<u64>,
     heals: u32,
     last_heal: Option<Instant>,
+    /// The authorization, the verdict and the count of probes in a row
+    /// that said the same thing — the last judged one included.
+    same: Option<(u64, GuestVerdict, u32)>,
 }
 
 impl ProbeState {
@@ -227,6 +298,12 @@ impl ProbeState {
             && self
                 .last_heal
                 .is_none_or(|t| now.duration_since(t) >= self.policy.heal_spacing)
+    }
+
+    /// Whether every repair authorization `epoch` was allowed has been
+    /// issued.
+    pub fn exhausted(&self, epoch: u64) -> bool {
+        self.heal_epoch == Some(epoch) && self.heals >= self.policy.max_heals
     }
 
     /// Records a repair issued for authorization `epoch` and returns the
@@ -266,18 +343,25 @@ impl ProbeState {
             self.confirmed = Some((observed.verdict, now));
             self.confirmed_epoch = Some(epoch);
             tick.judged = Some(observed.verdict);
-            // 路由缺失 → 重起客体的出口核心；材料缺失 → 重新下发。
-            let repair = match observed.verdict {
-                GuestVerdict::NoRoute => Some(true),
-                GuestVerdict::NoMaterial => Some(false),
-                _ => None,
-            };
-            if let Some(restart_core) = repair
-                && self.may_heal(epoch, now)
+            let said = self.said_in_a_row(epoch, observed.verdict);
+            // 路由缺失 → 重起客体的出口核心；隧道不通 → 重新拉起反向隧道；
+            // 材料缺失 → 重新下发。前两种要连着两次探针都这么说才动手：
+            // 探针的每一步只有五秒，下载把它挤超时是「挤」，不是「坏」
+            // （F-160）。修复的次数用完了客体还这么说，就交给看门狗
+            // 收闸，不再开着闸挂到硬上限（F-159）。
+            if let Some((fault, needs_a_second)) = fault_of(observed.verdict)
+                && (said >= self.policy.confirm || !needs_a_second)
             {
-                self.due = self.healed(epoch, now).after_heal;
-                tick.restart = restart_core;
-                tick.repush = !restart_core;
+                if self.may_heal(epoch, now) {
+                    self.due = self.healed(epoch, now).after_heal;
+                    match fault {
+                        Fault::Route => tick.restart = true,
+                        Fault::Path => tick.retunnel = true,
+                        Fault::Material => tick.repush = true,
+                    }
+                } else if self.exhausted(epoch) {
+                    tick.give_up = true;
+                }
             }
         }
         let free = self
@@ -292,6 +376,22 @@ impl ProbeState {
         tick
     }
 
+    /// How many probes in a row, under authorization `epoch`, said
+    /// `verdict` — the one just judged included. A probe of another
+    /// authorization, or with another verdict, starts the count again.
+    fn said_in_a_row(&mut self, epoch: u64, verdict: GuestVerdict) -> u32 {
+        let said = match self.same {
+            Some((said_epoch, said_verdict, said))
+                if said_epoch == epoch && said_verdict == verdict =>
+            {
+                said.saturating_add(1)
+            }
+            _ => 1,
+        };
+        self.same = Some((epoch, verdict, said));
+        said
+    }
+
     /// A probe thread lands its answer. A late answer of an earlier
     /// authorization must not displace what a later one already landed.
     pub fn land(&mut self, observed: Observed) {
@@ -304,12 +404,18 @@ impl ProbeState {
         }
     }
 
-    /// How the repair of authorization `epoch`'s missing route stands. A
-    /// verdict that has just landed and not been judged yet already counts
-    /// as being repaired: the next tick issues it.
+    /// How the repair of authorization `epoch`'s fault stands. Nothing is
+    /// said to be under way before it is: a fault that waits for its
+    /// second probe is `Confirming`.
     pub fn repair_for(&self, epoch: u64) -> Repair {
-        if self.heal_epoch == Some(epoch) && self.heals >= self.policy.max_heals {
+        if self.exhausted(epoch) {
             Repair::Exhausted
+        } else if self.same.is_some_and(|(said_epoch, verdict, said)| {
+            said_epoch == epoch
+                && said < self.policy.confirm
+                && fault_of(verdict).is_some_and(|(_, second)| second)
+        }) {
+            Repair::Confirming
         } else {
             Repair::UnderWay
         }
@@ -338,7 +444,8 @@ pub struct WireFacts {
 /// - no answer for this authorization → still `Syncing`, never a hopeful
 ///   `Ready`;
 /// - `Route`, fresh → `Ready`;
-/// - `NoRoute` / `CoreDown` → `Degraded`, saying which layer is down;
+/// - `NoRoute` / `CoreDown` / `NoTunnel` → `Degraded`, saying which layer
+///   is down and whether it is being confirmed, repaired or given up;
 /// - no usable answer (`Unreachable`, or one too old to trust) → `Unknown`.
 pub fn wire_health(f: &WireFacts, policy: &ProbePolicy) -> WireHealth {
     let health = |state, detail: &str| WireHealth {
@@ -377,6 +484,7 @@ pub fn wire_health(f: &WireFacts, policy: &ProbePolicy) -> WireHealth {
             &format!("{transport}；客体已确认请求经托管核心出网"),
         ),
         GuestVerdict::NoRoute => match f.repair {
+            Repair::Confirming => health(WireState::Degraded, "客体里的出口路由缺失，正在确认"),
             Repair::UnderWay => health(
                 WireState::Degraded,
                 "客体里的出口路由缺失，正在重起客体出口核心",
@@ -386,10 +494,34 @@ pub fn wire_health(f: &WireFacts, policy: &ProbePolicy) -> WireHealth {
                 "客体里的出口路由缺失，自动修复未能恢复；请重启环境，仍未恢复则重建环境",
             ),
         },
-        GuestVerdict::CoreDown => health(
-            WireState::Degraded,
-            "客体经反向隧道连不到托管核心：隧道、核心或出口节点不通",
-        ),
+        GuestVerdict::CoreDown => match f.repair {
+            Repair::Confirming => health(
+                WireState::Degraded,
+                "客体经反向隧道连不到托管核心（隧道、核心或出口节点不通），正在确认",
+            ),
+            Repair::UnderWay => health(
+                WireState::Degraded,
+                "客体经反向隧道连不到托管核心（隧道、核心或出口节点不通），正在重新拉起反向隧道",
+            ),
+            Repair::Exhausted => health(
+                WireState::Degraded,
+                "客体经反向隧道连不到托管核心（隧道、核心或出口节点不通），重新拉起反向隧道没有用",
+            ),
+        },
+        GuestVerdict::NoTunnel => match f.repair {
+            Repair::Confirming => health(
+                WireState::Degraded,
+                "客体里没有人接反向隧道的这一头，正在确认",
+            ),
+            Repair::UnderWay => health(
+                WireState::Degraded,
+                "客体里没有人接反向隧道的这一头，正在重新拉起反向隧道",
+            ),
+            Repair::Exhausted => health(
+                WireState::Degraded,
+                "客体里没有人接反向隧道的这一头，重新拉起反向隧道没有成功",
+            ),
+        },
         GuestVerdict::NoMaterial => health(WireState::Syncing, "客体里缺少通路材料，正在重新下发"),
         GuestVerdict::Unreachable => health(WireState::Unknown, "客体没有回应通路探测"),
     }
@@ -405,6 +537,12 @@ pub struct Tick {
     pub restart: bool,
     /// Send the wire material to the guest again.
     pub repush: bool,
+    /// Stop the host's end of the reverse tunnel; the watchdog raises it
+    /// again on its next tick.
+    pub retunnel: bool,
+    /// Close the gate: every repair this authorization was allowed has
+    /// been tried and the guest still says its way out is broken.
+    pub give_up: bool,
     /// Launch a probe.
     pub launch: bool,
 }
@@ -475,6 +613,7 @@ mod tests {
         for (verdict, expected) in [
             (GuestVerdict::NoRoute, WireState::Degraded),
             (GuestVerdict::CoreDown, WireState::Degraded),
+            (GuestVerdict::NoTunnel, WireState::Degraded),
             (GuestVerdict::NoMaterial, WireState::Syncing),
             (GuestVerdict::Unreachable, WireState::Unknown),
         ] {
@@ -485,6 +624,7 @@ mod tests {
         // Degraded says which layer is down.
         assert!(seen["NoRoute"].contains("出口路由缺失"));
         assert!(seen["CoreDown"].contains("托管核心"));
+        assert!(seen["NoTunnel"].contains("反向隧道"));
         f.guest = None;
         assert_eq!(state(&f), WireState::Syncing, "unconfirmed is not ready");
 
@@ -509,21 +649,64 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_route_is_reported_as_being_repaired_until_the_repairs_run_out() {
+    fn a_fault_says_whether_it_is_being_confirmed_repaired_or_given_up() {
+        let policy = ProbePolicy::default();
         let mut f = facts();
-        f.guest = Some((GuestVerdict::NoRoute, Duration::from_secs(1)));
-        f.repair = Repair::UnderWay;
-        assert!(
-            wire_health(&f, &ProbePolicy::default())
-                .detail
-                .contains("正在重起")
-        );
-        f.repair = Repair::Exhausted;
-        assert!(
-            wire_health(&f, &ProbePolicy::default())
-                .detail
-                .contains("未能恢复")
-        );
+        // A route that is missing: confirmed, then the core is restarted.
+        for (verdict, confirming, under_way, spent) in [
+            (
+                GuestVerdict::NoRoute,
+                "正在确认",
+                "正在重起客体出口核心",
+                "未能恢复",
+            ),
+            (
+                GuestVerdict::CoreDown,
+                "正在确认",
+                "正在重新拉起反向隧道",
+                "没有用",
+            ),
+            (
+                GuestVerdict::NoTunnel,
+                "正在确认",
+                "正在重新拉起反向隧道",
+                "没有成功",
+            ),
+        ] {
+            f.guest = Some((verdict, Duration::from_secs(1)));
+            let details: Vec<(Repair, String)> =
+                [Repair::Confirming, Repair::UnderWay, Repair::Exhausted]
+                    .into_iter()
+                    .map(|repair| {
+                        f.repair = repair;
+                        (repair, wire_health(&f, &policy).detail)
+                    })
+                    .collect();
+            assert_eq!(state(&f), WireState::Degraded, "{verdict:?}");
+            let detail = |repair: Repair| {
+                details
+                    .iter()
+                    .find(|(at, _)| *at == repair)
+                    .expect("asked for")
+                    .1
+                    .as_str()
+            };
+            assert!(
+                detail(Repair::Confirming).contains(confirming),
+                "{verdict:?}"
+            );
+            let under = detail(Repair::UnderWay);
+            assert!(under.contains(under_way), "{verdict:?}: {under}");
+            assert!(
+                !under.contains("正在确认"),
+                "a repair under way is not still being confirmed"
+            );
+            assert!(detail(Repair::Exhausted).contains(spent), "{verdict:?}");
+        }
+        // Missing material is sent again; there is nothing to confirm.
+        f.guest = Some((GuestVerdict::NoMaterial, Duration::from_secs(1)));
+        f.repair = Repair::Confirming;
+        assert_eq!(state(&f), WireState::Syncing);
     }
 
     #[test]
@@ -543,6 +726,10 @@ mod tests {
         assert_eq!(
             parse_verdict("creance-wire-probe v1 nomaterial\n"),
             GuestVerdict::NoMaterial
+        );
+        assert_eq!(
+            parse_verdict("creance-wire-probe v1 notunnel\n"),
+            GuestVerdict::NoTunnel
         );
         for unreadable in [
             "",
@@ -716,6 +903,84 @@ mod tests {
     }
 
     #[test]
+    fn the_tunnels_port_refusing_is_told_apart_from_a_path_that_waits() {
+        // F-159: the tunnel step used to have one answer for everything
+        // that was not a route. The real script's last step is run here
+        // against two loopback stand-ins: a port nothing listens on (the
+        // tunnel is gone at the guest's end) and a listener that takes the
+        // connection and never answers (a wedged or squeezed path). The
+        // step's own timeout is shortened from five seconds to two so the
+        // waiting case does not cost five. A listener that cuts the
+        // connection at once is not a third case: whether curl then says 7
+        // or 97 depends on a race, and the two are repaired alike.
+        // The step from its first line to the end of the script.
+        let step = format!(
+            "curl -q -s -m 2 --config /dev/fd/3{}",
+            PROBE_SCRIPT
+                .split("curl -q -s -m 5 --config /dev/fd/3")
+                .nth(1)
+                .expect("the tunnel step")
+        );
+        let verdict_for = |port: u16| {
+            let script = format!(
+                "say() {{ echo \"creance-wire-probe v1 $1\"; exit 0; }}\nPORT={port}\nAUTH=stand-in\n{step}"
+            );
+            let out = std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(&script)
+                .env("HOME", std::env::temp_dir())
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        // A port that was listening a moment ago and is not any more — the
+        // listener is dropped before the step runs, so the connection is
+        // refused, not merely left waiting.
+        let dead = {
+            let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = held.local_addr().unwrap().port();
+            drop(held);
+            port
+        };
+        let refused = verdict_for(dead);
+        assert_eq!(
+            refused, "creance-wire-probe v1 notunnel\n",
+            "a port that refuses is the tunnel not serving at the guest's end"
+        );
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        silent.set_nonblocking(true).unwrap();
+        // Takes every connection and says nothing, until the test is
+        // done with it; it ends by its deadline if nothing ever comes.
+        let silent_port = silent.local_addr().unwrap().port();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let taker = {
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                let held = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+                let deadline = Instant::now() + Duration::from_secs(20);
+                while !stop.load(std::sync::atomic::Ordering::SeqCst) && Instant::now() < deadline {
+                    match silent.accept() {
+                        Ok((stream, _)) => held.lock().unwrap().push(stream),
+                        Err(_) => std::thread::sleep(Duration::from_millis(5)),
+                    }
+                }
+            })
+        };
+        let began = Instant::now();
+        let wedged = verdict_for(silent_port);
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(
+            wedged, "creance-wire-probe v1 coredown\n",
+            "a path that only waits is not the tunnel gone"
+        );
+        assert!(
+            began.elapsed() >= Duration::from_millis(1500),
+            "it waited out its timeout"
+        );
+        taker.join().unwrap();
+    }
+
+    #[test]
     fn the_data_plane_request_takes_no_setting_from_the_guest_user() {
         // F-149: curl reads `~/.curlrc`, and honours the environment's proxy
         // variables, unless told not to. Either lets the session user's own
@@ -823,6 +1088,10 @@ mod tests {
             "curl -q --noproxy '*' -s -m 5 -o /dev/null -w '%{http_code}' https://1.1.1.1/cdn-cgi/trace"
         ));
         assert!(PROBE_SCRIPT.contains("curl -q -s -m 5 --config /dev/fd/3"));
+        // The three answers of the tunnel step, by curl's own status.
+        assert!(PROBE_SCRIPT.contains(
+            "case $? in\n  0) say noroute ;;\n  7) say notunnel ;;\n  *) say coredown ;;\nesac\n"
+        ));
     }
 
     #[test]
@@ -873,15 +1142,26 @@ mod tests {
         assert!(ps.confirmed_for(1).is_none());
         assert!(t.launch);
 
-        // Its own answer is judged: a missing route restarts the core and
-        // the next probe follows the repair cadence.
+        // Its own answer is judged. One probe saying the route is missing
+        // is not enough to restart anything (F-160); the second is, and
+        // the next probe then follows the repair cadence.
         ps.land(Observed {
             epoch: 1,
             verdict: GuestVerdict::NoRoute,
         });
         let t = ps.tick(1, true, now + Duration::from_millis(1500));
         assert_eq!(t.judged, Some(GuestVerdict::NoRoute));
-        assert!(t.restart && !t.repush);
+        assert!(
+            !t.restart && !t.retunnel && !t.repush && !t.give_up,
+            "one probe does not restart the core"
+        );
+        assert_eq!(ps.repair_for(1), Repair::Confirming);
+        ps.land(Observed {
+            epoch: 1,
+            verdict: GuestVerdict::NoRoute,
+        });
+        let t = ps.tick(1, true, now + Duration::from_secs(2));
+        assert!(t.restart && !t.retunnel && !t.repush);
         assert_eq!(ps.due, ps.policy.after_heal);
         assert_eq!(ps.repair_for(1), Repair::UnderWay);
 
@@ -896,6 +1176,125 @@ mod tests {
             t.repush && !t.restart,
             "a missing route restarts, missing material is re-sent"
         );
+    }
+
+    /// Lands `verdict` for `epoch` and runs the tick that judges it.
+    fn judge(ps: &mut ProbeState, epoch: u64, verdict: GuestVerdict, at: Instant) -> Tick {
+        ps.land(Observed { epoch, verdict });
+        ps.tick(epoch, true, at)
+    }
+
+    #[test]
+    fn one_probe_saying_broken_touches_nothing() {
+        // F-160: each probe step allows five seconds, and a download in
+        // flight can squeeze a healthy path past them. A repair follows
+        // two probes in a row that say the same thing is broken.
+        let mut ps = ProbeState::default();
+        let now = Instant::now();
+        let mut at = now;
+        for verdict in [
+            GuestVerdict::NoRoute,
+            GuestVerdict::Route,
+            GuestVerdict::NoRoute,
+            GuestVerdict::CoreDown,
+            GuestVerdict::NoRoute,
+            GuestVerdict::NoTunnel,
+            GuestVerdict::CoreDown,
+        ] {
+            at += Duration::from_secs(15);
+            let t = judge(&mut ps, 0, verdict, at);
+            assert_eq!(t.judged, Some(verdict));
+            assert!(
+                !t.restart && !t.retunnel && !t.repush && !t.give_up,
+                "{verdict:?} after another verdict must not be repaired"
+            );
+        }
+        assert!(ps.may_heal(0, at), "nothing was spent on a lone verdict");
+        // The same fault twice in a row: repaired, once.
+        at += Duration::from_secs(15);
+        let t = judge(&mut ps, 0, GuestVerdict::CoreDown, at);
+        assert!(
+            t.retunnel && !t.restart && !t.repush,
+            "the tunnel path is repaired by raising the tunnel again"
+        );
+        assert_eq!(ps.repair_for(0), Repair::UnderWay);
+        // The cadence after a repair is the one that gives the repair time.
+        assert_eq!(ps.due, ps.policy.after_heal);
+        // Missing material is a look at a file: one probe is enough.
+        at += Duration::from_secs(20);
+        let t = judge(&mut ps, 0, GuestVerdict::NoMaterial, at);
+        assert!(t.repush && !t.restart && !t.retunnel, "sent again at once");
+        // A route that is missing restarts the guest's core, never the
+        // tunnel; a tunnel that is down is the other way round.
+        at += Duration::from_secs(20);
+        judge(&mut ps, 0, GuestVerdict::NoRoute, at);
+        at += Duration::from_secs(20);
+        let t = judge(&mut ps, 0, GuestVerdict::NoRoute, at);
+        assert!(t.restart && !t.retunnel && !t.repush);
+    }
+
+    #[test]
+    fn a_verdict_of_the_authorization_before_counts_for_no_streak() {
+        let mut ps = ProbeState::default();
+        let now = Instant::now();
+        judge(&mut ps, 3, GuestVerdict::NoRoute, now);
+        // The authorization closed; its one verdict does not make half a
+        // confirmation for the next one.
+        let t = judge(
+            &mut ps,
+            4,
+            GuestVerdict::NoRoute,
+            now + Duration::from_secs(1),
+        );
+        assert!(!t.restart, "a streak does not cross an authorization");
+        assert_eq!(ps.repair_for(4), Repair::Confirming);
+        let t = judge(
+            &mut ps,
+            4,
+            GuestVerdict::NoRoute,
+            now + Duration::from_secs(2),
+        );
+        assert!(t.restart);
+    }
+
+    #[test]
+    fn repairs_spent_and_still_broken_the_watchdog_is_told_to_give_up() {
+        // F-159: the gate used to stay open over a guest that could not
+        // get out, with nothing left to try, until the hard cap.
+        let mut ps = ProbeState::default();
+        ps.policy.max_heals = 1;
+        ps.policy.heal_spacing = Duration::ZERO;
+        let now = Instant::now();
+        judge(&mut ps, 0, GuestVerdict::NoRoute, now);
+        judge(&mut ps, 0, GuestVerdict::NoRoute, now);
+        assert!(ps.exhausted(0), "the one repair this authorization gets");
+        assert_eq!(ps.repair_for(0), Repair::Exhausted);
+        // A lone verdict of the next fault is not enough to close on.
+        let t = judge(&mut ps, 0, GuestVerdict::CoreDown, now);
+        assert!(!t.give_up, "one probe closes nothing");
+        let t = judge(&mut ps, 0, GuestVerdict::CoreDown, now);
+        assert!(
+            t.give_up && !t.restart && !t.retunnel && !t.repush,
+            "nothing left to try and the guest still says broken"
+        );
+        // Too soon for the next repair is not the same as no repairs left.
+        let mut ps = ProbeState::default();
+        ps.policy.heal_spacing = Duration::from_secs(60);
+        judge(&mut ps, 0, GuestVerdict::NoRoute, now);
+        let t = judge(&mut ps, 0, GuestVerdict::NoRoute, now);
+        assert!(t.restart);
+        assert!(!ps.may_heal(0, now), "the next repair has to wait");
+        let t = judge(&mut ps, 0, GuestVerdict::NoRoute, now);
+        assert!(
+            !t.give_up && !t.restart,
+            "a repair that is merely not due yet closes nothing"
+        );
+        // The next authorization starts with its own budget: its first
+        // confirmed fault is repaired, not given up on.
+        let t = judge(&mut ps, 1, GuestVerdict::NoRoute, now);
+        assert!(!t.give_up);
+        let t = judge(&mut ps, 1, GuestVerdict::NoRoute, now);
+        assert!(t.restart && !t.give_up);
     }
 
     #[test]
