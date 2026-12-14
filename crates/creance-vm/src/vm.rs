@@ -871,14 +871,25 @@ mod guest_script_tests {
     }
 }
 
-/// Applies the cage ssh discipline to a Command: our key, pinned host key,
-/// the generated identity, no control sockets, batch mode. The destination
-/// (and any remote command) is appended by the caller.
+/// Applies the cage ssh discipline to a Command: its own configuration and
+/// no other, our key, pinned host key, the generated identity, no control
+/// sockets, nothing of the host carried into the guest, batch mode. The
+/// destination (and any remote command) is appended by the caller.
 pub fn apply_ssh_options(
     cmd: &mut std::process::Command,
     target: &SshTarget,
 ) -> Result<(), String> {
     strip_env(cmd);
+    // The connection reads no configuration but its own (F-157). What the
+    // host user's `~/.ssh/config` — or the system's — could add to it is
+    // not the product's to give the guest: a `RemoteForward` under
+    // `Host *` hands the guest a port on the host, `ForwardAgent yes`
+    // hands it the host's ssh agent, `ControlMaster auto` lets the next
+    // connection ride one authenticated before the guest's rules were in
+    // place. `-o` comes first and wins for most keywords, but it cannot
+    // take a forward away; only reading no file can. `-F` is last-wins, so
+    // this stays the first argument and nothing may name another file.
+    cmd.arg("-F").arg("/dev/null");
     cmd.arg("-p")
         .arg(target.port.to_string())
         .arg("-i")
@@ -902,7 +913,17 @@ pub fn apply_ssh_options(
         .arg("-o")
         .arg("ServerAliveInterval=5")
         .arg("-o")
-        .arg("ServerAliveCountMax=3");
+        .arg("ServerAliveCountMax=3")
+        // Kept although no file is read: each holds on its own, should one
+        // ever be read again.
+        .arg("-o")
+        .arg("ForwardAgent=no")
+        .arg("-o")
+        .arg("ForwardX11=no")
+        .arg("-o")
+        .arg("ForwardX11Trusted=no")
+        .arg("-o")
+        .arg("PermitLocalCommand=no");
     // Provisioning restarts systemd-networkd under an in-flight ssh poll;
     // without server keepalives that blackholed TCP session can sit silent
     // for minutes even though the guest is healthy again. Fifteen seconds is
@@ -1501,6 +1522,174 @@ mod tests {
                 "missing -o {needle}: {args:?}"
             );
         }
+    }
+
+    /// A target as the Lima backend hands them out: reached over IP.
+    fn an_ip_target() -> SshTarget {
+        SshTarget {
+            port: 2222,
+            user: "dev".to_owned(),
+            key: "key".to_owned(),
+            known_hosts: "kh".to_owned(),
+            host_key_alias: "alias".to_owned(),
+            vsock_cid: 0,
+            vsock_control_ready: false,
+            boot_network_mode: None,
+            boot_control_transport: None,
+        }
+    }
+
+    /// The worst a host user's `~/.ssh/config` can say under `Host *`:
+    /// a control socket, the agent and an X display forwarded, a command
+    /// on the host after the connection, three forwards into and out of the
+    /// guest.
+    fn a_host_configuration(dir: &Path) -> std::path::PathBuf {
+        let config = dir.join("host.conf");
+        std::fs::write(
+            &config,
+            format!(
+                "Host *\n\
+                 ControlMaster auto\n\
+                 ControlPath {dir}/cm-%C\n\
+                 ForwardAgent yes\n\
+                 ForwardX11 yes\n\
+                 ForwardX11Trusted yes\n\
+                 PermitLocalCommand yes\n\
+                 LocalCommand touch {dir}/local-command-ran\n\
+                 RemoteForward 18080 127.0.0.1:8080\n\
+                 LocalForward 18081 127.0.0.1:81\n\
+                 DynamicForward 11080\n",
+                dir = dir.display()
+            ),
+        )
+        .unwrap();
+        config
+    }
+
+    /// What ssh itself resolves for the command `apply_ssh_options`
+    /// builds, asked with `ssh -G`: it prints and exits, so nothing is
+    /// connected to. With `host_configuration` the host's file is put where
+    /// the command's own is.
+    fn resolved_by_ssh(target: &SshTarget, host_configuration: Option<&Path>) -> String {
+        let mut cmd = std::process::Command::new("ssh");
+        apply_ssh_options(&mut cmd, target).unwrap();
+        let mut args: Vec<std::ffi::OsString> = cmd.get_args().map(|a| a.to_os_string()).collect();
+        // First, because `-F` is last-wins.
+        assert_eq!(&args[..2], ["-F", "/dev/null"], "{args:?}");
+        if let Some(config) = host_configuration {
+            args[1] = config.as_os_str().to_os_string();
+        }
+        args.insert(2, "-G".into());
+        args.push("creance-resolved".into());
+        let out = std::process::Command::new("ssh")
+            .args(&args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {:?}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    /// The value ssh resolved for a keyword, if it printed one.
+    fn resolved<'a>(text: &'a str, keyword: &str) -> Option<&'a str> {
+        text.lines()
+            .find(|line| line.starts_with(&format!("{keyword} ")))
+            .map(|line| &line[keyword.len() + 1..])
+    }
+
+    #[test]
+    fn the_connection_reads_no_configuration_but_its_own() {
+        // F-157, executed with ssh's own parser. What the connection is
+        // told is all there is: nothing rides a control socket, nothing of
+        // the host is forwarded or run, and nothing comes from a file.
+        let dir = std::env::temp_dir().join(format!("creance-ssh-own-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let text = resolved_by_ssh(&an_ip_target(), None);
+        for (keyword, wanted) in [
+            ("controlmaster", "false"),
+            ("batchmode", "yes"),
+            ("identitiesonly", "yes"),
+            ("forwardagent", "no"),
+            ("forwardx11", "no"),
+            ("forwardx11trusted", "no"),
+            ("permitlocalcommand", "no"),
+            ("user", "dev"),
+            ("port", "2222"),
+            ("userknownhostsfile", "kh"),
+            ("hostkeyalias", "alias"),
+        ] {
+            assert_eq!(resolved(&text, keyword), Some(wanted), "{keyword}: {text}");
+        }
+        for keyword in [
+            "controlpath",
+            "localforward",
+            "remoteforward",
+            "dynamicforward",
+            "localcommand",
+            "proxycommand",
+            "proxyjump",
+        ] {
+            assert!(
+                matches!(resolved(&text, keyword), None | Some("none")),
+                "{keyword} is set, and nothing asked for it: {text}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_options_hold_wherever_the_host_s_configuration_is_read() {
+        // The second layer, on its own: the host's file is back and says
+        // the worst it can. The command's own options come first and win —
+        // for everything but a forward, which is why the command reads no
+        // file at all (F-157).
+        let dir = std::env::temp_dir().join(format!("creance-ssh-host-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = a_host_configuration(&dir);
+        // The file says what it is taken to say.
+        let theirs = resolved_by_ssh(&an_ip_target(), Some(&config));
+        assert_eq!(
+            resolved(&theirs, "remoteforward"),
+            Some("18080 [127.0.0.1]:8080")
+        );
+        for (keyword, wanted) in [
+            ("controlmaster", "false"),
+            ("forwardagent", "no"),
+            ("forwardx11", "no"),
+            ("forwardx11trusted", "no"),
+            ("permitlocalcommand", "no"),
+        ] {
+            assert_eq!(
+                resolved(&theirs, keyword),
+                Some(wanted),
+                "{keyword}: {theirs}"
+            );
+        }
+        assert!(
+            matches!(resolved(&theirs, "controlpath"), None | Some("none")),
+            "{}",
+            theirs
+        );
+        // What `-o` cannot take away.
+        assert_eq!(
+            resolved(&theirs, "localforward"),
+            Some("18081 [127.0.0.1]:81")
+        );
+        assert_eq!(resolved(&theirs, "dynamicforward"), Some("11080"));
+        assert!(
+            resolved(&theirs, "localcommand")
+                .unwrap()
+                .contains("local-command-ran"),
+            "{}",
+            theirs
+        );
+        assert!(!dir.join("local-command-ran").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

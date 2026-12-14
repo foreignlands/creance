@@ -1856,6 +1856,23 @@ fn a_push_of_a_superseded_daemon_leaves_the_marker_alone() {
     fs::remove_dir_all(&profile).unwrap();
 }
 
+#[test]
+fn material_lands_private_and_only_its_own_write_decides() {
+    // F-150 / F-156: the shape every push lands in, spelled once. The
+    // watchdog and `up` both build their script from here, so what
+    // changes it changes both — and this string first.
+    let write = control_material(43121, "tok");
+    assert_eq!(write, "printf '%s\\n%s\\n' '43121' 'tok'");
+    assert_eq!(
+        landing_script("", "$HOME/.creance-gate", &write, ":"),
+        concat!(
+            "umask 077; printf '%s\\n%s\\n' '43121' 'tok' > \"$HOME/.creance-gate\"",
+            " && [ \"$(cat \"$HOME/.creance-gate\")\" = \"$(printf '%s\\n%s\\n' '43121' 'tok')\" ]",
+            " && { :; }"
+        )
+    );
+}
+
 /// A guest that really runs what is pushed to it — in a directory of the
 /// test's choosing, under the host's `sh`. It stands in for the gap a
 /// scripted double hides: whether a script ended well is for the guest to
@@ -1875,9 +1892,11 @@ impl GuestExec for LandingGuest {
 
     fn push_material(&self, script: &str, budget: Duration) -> Result<String, String> {
         use std::process::Stdio;
+        // Under the session's umask, as in the guest (0002, measured on a
+        // real one): whether the file stays the user's alone is then the
+        // landing's doing, not the machine's (F-156).
         let mut child = std::process::Command::new("/bin/sh")
-            .arg("-c")
-            .arg(script)
+            .args(["-c", "umask 002; exec /bin/sh -c \"$1\"", "landing", script])
             .env("HOME", &self.home)
             // No `systemctl` on the host: the forwarder steps are guarded
             // in the script and amount to nothing here.
@@ -1976,6 +1995,20 @@ fn the_marker_follows_a_push_the_guest_really_took() {
         fs::read_to_string(home.join(".creance-gate")).unwrap(),
         "43121\ntok\n"
     );
+    // And private: the session's umask is 002, which would make the file
+    // group-writable; the landing takes care of that (F-156).
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        assert_eq!(
+            fs::metadata(home.join(".creance-gate"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600,
+            "the material is not the session user's alone"
+        );
+    }
     assert!(
         fired.exists(),
         "the forwarder step did not run behind a landing that worked"

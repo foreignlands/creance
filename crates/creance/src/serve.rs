@@ -324,7 +324,8 @@ fn handle(mut stream: std::net::TcpStream, ctx: ServeCtx) {
                     .unwrap_or(def)
             };
             let params = crate::term::TermParams {
-                launch: agent.launch.to_owned(),
+                // Found where the panel looked for it (F-153).
+                launch: agent.start(),
                 cols: num("cols", 80, 500),
                 rows: num("rows", 24, 200),
             };
@@ -1013,7 +1014,7 @@ fn route(
             let Some(agent) = crate::agents::find(&v.id) else {
                 return (404, api::error_json("unknown agent"));
             };
-            match guest_exec(ctx, agent.detect, GUEST_EXEC_BUDGET) {
+            match guest_exec(ctx, &agent.detect_script(), GUEST_EXEC_BUDGET) {
                 Ok(out) => (
                     200,
                     api::json(&api::AgentDetectResponse {
@@ -1693,6 +1694,7 @@ fn status_json(ctx: &ServeCtx) -> api::StatusResponse {
         vm_running,
         vm_state,
         config_drift: None,
+        readiness: api::ReadinessResponse::unknown("状态未知", "还没有判定"),
         gate,
         timezone: None,
         locale: None,
@@ -1727,6 +1729,14 @@ fn status_json(ctx: &ServeCtx) -> api::StatusResponse {
             value.core_running = creance_proxy::service::running(&ctx.profile, &applied);
         }
     }
+    // Last: the verdict reads what the status says, including the toolchain
+    // record, which it is the only reader of (F-147).
+    let facts = crate::readiness::Facts::from_status(
+        &value,
+        crate::toolchain::recorded(&ctx.profile),
+        std::time::SystemTime::now(),
+    );
+    value.readiness = crate::readiness::judge(&facts);
     value
 }
 
@@ -2221,6 +2231,74 @@ mod tests {
         let (_, _, body) = route(&ctx, "GET", "/api/status", b"", None);
         let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(v["onboarding_complete"], true);
+        std::fs::remove_dir_all(&profile).unwrap();
+    }
+
+    #[test]
+    fn the_status_carries_a_verdict_next_to_the_onboarding_marker() {
+        // F-147: the marker that ends onboarding used to be the only thing
+        // the interface could read, and it says nothing about whether the
+        // agent can work. The verdict is on the status beside it.
+        let dir =
+            std::env::temp_dir().join(format!("creance-readiness-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let profile = dir.to_string_lossy().into_owned();
+        let config_path = creance_vm::paths::join(&profile, "config.json");
+        std::fs::write(
+            &config_path,
+            serde_json::to_vec(&config::default_config()).unwrap(),
+        )
+        .unwrap();
+        let ctx = ServeCtx {
+            profile: profile.clone(),
+            config_path,
+            events: std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
+            up_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
+            setup_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
+            lifecycle_lock: std::sync::Arc::new(std::sync::Mutex::new(())),
+            token: "test-mutation-token".into(),
+        };
+        let status = |ctx: &ServeCtx| -> serde_json::Value {
+            let (code, _, body) = route(ctx, "GET", "/api/status", b"", None);
+            assert_eq!(code, 200);
+            serde_json::from_slice(&body).unwrap()
+        };
+
+        // Nothing set up: not red — there is nothing to be wrong yet — and
+        // with the way forward.
+        let v = status(&ctx);
+        assert_eq!(v["readiness"]["shield"], "unknown");
+        assert_eq!(v["readiness"]["label"], "尚未创建环境");
+        assert_eq!(v["readiness"]["action"]["id"], "create_environment");
+
+        // Onboarding ended, the environment is stopped, and `creance up`
+        // had recorded what the first boot did not install.
+        let state = vm::state_dir(&ctx.profile);
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(
+            creance_vm::paths::join(&state, "environment-ready"),
+            b"ok\n",
+        )
+        .unwrap();
+        std::fs::write(
+            creance_vm::paths::join(&state, "toolchain-missing"),
+            b"missing creance-egress\n",
+        )
+        .unwrap();
+        let instance = vm::instance_name(&ctx.profile, &vm::environment_dir(&ctx.profile));
+        let marker = vm::instance_marker(&ctx.profile, &instance);
+        std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
+        std::fs::write(&marker, b"ok\n").unwrap();
+        let v = status(&ctx);
+        assert_eq!(
+            v["environment_ready"], true,
+            "the marker still says onboarding ended"
+        );
+        assert_eq!(v["readiness"]["shield"], "down");
+        assert_eq!(v["readiness"]["label"], "环境已停止");
+        assert_eq!(v["readiness"]["action"]["id"], "start_environment");
+        assert_eq!(v["readiness"]["rows"][0]["id"], "environment");
         std::fs::remove_dir_all(&profile).unwrap();
     }
 

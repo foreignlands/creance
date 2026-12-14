@@ -97,8 +97,9 @@ impl Gate {
     /// reports as ended well is a push the guest took — not merely one
     /// that came back in time (F-150: a script whose write had failed
     /// still exited zero, because a forwarder restart that tolerates
-    /// failure came after it). `before` runs ahead of the write; `after`
-    /// runs behind it and never decides the exit.
+    /// failure came after it). The file is created under `umask 077`, so
+    /// it is the session user's alone (F-156). `before` runs ahead of the
+    /// write; `after` runs behind it and never decides the exit.
     pub(super) fn landing(before: &str, file: &str, write: &str, after: &str) -> String {
         format!(
             "{before}umask 077; {write} > \"{file}\" && [ \"$(cat \"{file}\")\" = \"$({write})\" ] && {{ {after}; }}"
@@ -371,10 +372,7 @@ impl Gate {
                                 Self::landing(
                                     "",
                                     "$HOME/.creance-gate",
-                                    &format!(
-                                        "printf '%s\\n%s\\n' '{}' '{}'",
-                                        watchdog.tcp_port, watchdog.token
-                                    ),
+                                    &super::control_material(watchdog.tcp_port, &watchdog.token),
                                     restart.trim_start_matches("; "),
                                 ),
                                 &marker,

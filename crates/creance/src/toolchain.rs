@@ -158,44 +158,70 @@ mod tests {
     fn a_program_planted_by_the_session_user_is_not_an_installed_part() {
         // F-149, executed with the real question: the channel's PATH holds
         // two of the product's own parts, planted in a directory of the
-        // session user's making. The answer still says they are missing.
-        let dir = std::env::temp_dir().join(format!("creance-planted-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        // session user's making — and so does the one directory under the
+        // home directory the audit looks in. The answer still says they are
+        // missing.
+        let root = std::env::temp_dir().join(format!("creance-planted-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("on-the-path");
+        let home = root.join("home");
+        let home_bin = home.join(guest::AGENT_HOME_BIN);
         std::fs::create_dir_all(&dir).unwrap();
-        for part in ["creance-egress", "creance-browser"] {
-            let planted = dir.join(part);
-            std::fs::write(&planted, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::create_dir_all(&home_bin).unwrap();
+        let executable = |p: &std::path::Path| {
+            std::fs::write(p, "#!/bin/sh\nexit 0\n").unwrap();
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&planted, std::fs::Permissions::from_mode(0o755)).unwrap();
+                std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        };
+        for part in ["creance-egress", "creance-browser"] {
+            executable(&dir.join(part));
+            executable(&home_bin.join(part));
+        }
+        let ask = |path: &std::path::Path| {
+            use std::io::Write as _;
+            let mut child = std::process::Command::new("/bin/sh")
+                .arg("-s")
+                .env("PATH", path)
+                .env("HOME", &home)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(probe().as_bytes())
+                .unwrap();
+            let out = child.wait_with_output().unwrap();
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        let missing = |text: &str| read(text).expect("the audit ran to its end");
+        // The agent CLI the workbench installs is on no PATH: it is under
+        // the home directory, and the answer knows it (F-153). The strict
+        // before-and-after is the audit's own test; here `/usr/local/bin`
+        // is the machine's, and it may hold an agent.
+        let before = missing(&ask(&dir));
+        assert!(
+            before.agents.iter().all(|a| a == guest::AGENT),
+            "{before:?}"
+        );
+        executable(&home_bin.join(guest::AGENT));
+        let after = missing(&ask(&dir));
+        assert!(after.agents.is_empty(), "{after:?}");
+        for part in ["creance-egress", "creance-browser"] {
+            for answer in [&before, &after] {
+                assert!(
+                    answer.required.iter().any(|m| m == part),
+                    "a planted {part} counted as installed: {answer:?}"
+                );
             }
         }
-        use std::io::Write as _;
-        let mut child = std::process::Command::new("/bin/sh")
-            .arg("-s")
-            .env("PATH", &dir)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(probe().as_bytes())
-            .unwrap();
-        let out = child.wait_with_output().unwrap();
-        let text = String::from_utf8_lossy(&out.stdout).into_owned();
-        let _ = std::fs::remove_dir_all(&dir);
-        let missing = read(&text).expect("the audit ran to its end");
-        for part in ["creance-egress", "creance-browser"] {
-            assert!(
-                missing.required.iter().any(|m| m == part),
-                "a planted {part} counted as installed: {missing:?}"
-            );
-        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

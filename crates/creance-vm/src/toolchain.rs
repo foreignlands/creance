@@ -16,14 +16,27 @@
 pub const TRUSTED_PATH_PREAMBLE: &str =
     "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\nexport PATH\n";
 
+/// The one agent CLI the audit names.
+pub const AGENT: &str = "claude";
+
+/// Where an agent CLI installed from the workbench is put: under the home
+/// directory of whoever ran the installer, in a directory no shell's PATH
+/// carries (F-153). The audit looks there for [`AGENT`] by that one path.
+/// It is never put on the PATH: that one is the administrator's, because
+/// the product's own parts are looked up on it too (F-149).
+pub const AGENT_HOME_BIN: &str = ".local/bin";
+
 /// The audit, as `sh` source for `sh -s`: one `missing <what>` line per
 /// thing that is not there, nothing when the toolchain is complete. It
 /// needs no administrator rights — after provisioning there are none. The
 /// second lookup keeps it true whatever PATH the caller's shell hands over;
 /// a caller speaking for the session user puts it on
-/// [`TRUSTED_PATH_PREAMBLE`] first.
-pub const AUDIT: &str = "for tool in node creance-egress claude creance-browser Xvnc openbox; do type \"$tool\" >/dev/null 2>&1 || [ -x \"/usr/local/bin/$tool\" ] || echo \"missing $tool\"; done\n    \
-[ \"$(ldd /usr/local/lib/creance-chrome/chrome 2>/dev/null | grep -c \"not found\")\" = 0 ] || echo \"missing creance-browser runtime libraries\"";
+/// [`TRUSTED_PATH_PREAMBLE`] first. The third is the agent CLI the
+/// workbench installed, which is on no PATH at all. It spells [`AGENT`]
+/// and [`AGENT_HOME_BIN`] out — `concat!` takes literals only — and a test
+/// keeps the three from drifting apart.
+pub const AUDIT: &str = "for tool in node creance-egress claude creance-browser Xvnc openbox; do type \"$tool\" >/dev/null 2>&1 || [ -x \"/usr/local/bin/$tool\" ] || { [ \"$tool\" = claude ] && [ -x \"$HOME/.local/bin/claude\" ]; } || echo \"missing $tool\"; done\n    \
+    [ \"$(ldd /usr/local/lib/creance-chrome/chrome 2>/dev/null | grep -c \"not found\")\" = 0 ] || echo \"missing creance-browser runtime libraries\"";
 
 /// What the product itself needs to work. None of it can be added after
 /// provisioning. Anything else the audit lists is an agent CLI: optional,
@@ -38,7 +51,7 @@ pub const REQUIRED: &[&str] = &[
 ];
 
 /// What an audit's output says is missing.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Missing {
     /// Parts the product itself needs.
     pub required: Vec<String>,
@@ -110,11 +123,29 @@ mod tests {
         // The lookup does not depend on the caller's PATH: the shell the
         // guest is asked in may or may not carry /usr/local/bin.
         assert!(
-            AUDIT.contains(
-                "type \"$tool\" >/dev/null 2>&1 || [ -x \"/usr/local/bin/$tool\" ] || echo \"missing $tool\""
-            ),
+            AUDIT.contains("type \"$tool\" >/dev/null 2>&1 || [ -x \"/usr/local/bin/$tool\" ] || "),
             "{AUDIT}"
         );
+    }
+
+    #[test]
+    fn only_the_agent_cli_is_looked_for_under_the_home_directory() {
+        // F-153: the agent CLI the workbench installs is under $HOME, on no
+        // PATH, so the audit looks there for it — by that one path, never
+        // by putting the directory on the PATH the product's own parts are
+        // looked up on (F-149).
+        let under_home = AUDIT
+            .split("{ [ \"$tool\" = ")
+            .nth(1)
+            .and_then(|rest| rest.split(" } ||").next())
+            .expect("the audit looks the agent up under $HOME");
+        assert_eq!(
+            under_home,
+            format!("{AGENT} ] && [ -x \"$HOME/{AGENT_HOME_BIN}/{AGENT}\" ];")
+        );
+        assert_eq!(AUDIT.matches("$HOME").count(), 1, "{AUDIT}");
+        assert!(!TRUSTED_PATH_PREAMBLE.contains("HOME"));
+        assert!(!REQUIRED.contains(&AGENT));
     }
 
     #[test]
@@ -134,15 +165,20 @@ mod tests {
         // Executed, not pinned: the audit is handed to `sh -s` in the guest,
         // so it has to run under a stock POSIX shell with nothing installed.
         // What the host has installed decides nothing — the second lookup
-        // is pointed at an empty directory for the run.
-        let bin = std::env::temp_dir().join(format!("creance-audit-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&bin);
+        // is pointed at an empty directory for the run, and HOME at one too:
+        // the third looks under it.
+        let root = std::env::temp_dir().join(format!("creance-audit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let bin = root.join("bin");
+        let home = root.join("home");
         std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
         let audit = AUDIT.replace("/usr/local/bin/", "/nonexistent/");
         let run = |path: std::ffi::OsString| {
             std::process::Command::new("/bin/sh")
                 .arg("-s")
                 .env("PATH", path)
+                .env("HOME", &home)
                 .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped())
@@ -154,12 +190,45 @@ mod tests {
                 })
                 .unwrap()
         };
+        let executable = |p: &std::path::Path| {
+            std::fs::write(p, "#!/bin/sh\nexit 0\n").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        };
         let absent = run(bin.clone().into_os_string());
         assert!(absent.status.success(), "{:?}", absent.stderr);
         assert_eq!(
             String::from_utf8_lossy(&absent.stdout),
             "missing node\nmissing creance-egress\nmissing claude\nmissing creance-browser\nmissing Xvnc\nmissing openbox\nmissing creance-browser runtime libraries\n",
         );
+        // The agent CLI installed from the workbench: under the home
+        // directory, on no PATH. The audit stops listing it (F-153).
+        let home_bin = home.join(AGENT_HOME_BIN);
+        std::fs::create_dir_all(&home_bin).unwrap();
+        executable(&home_bin.join(AGENT));
+        let installed = run(bin.clone().into_os_string());
+        assert!(installed.status.success(), "{:?}", installed.stderr);
+        assert_eq!(
+            String::from_utf8_lossy(&installed.stdout),
+            "missing node\nmissing creance-egress\nmissing creance-browser\nmissing Xvnc\nmissing openbox\nmissing creance-browser runtime libraries\n",
+            "the agent CLI the workbench installed is still called missing"
+        );
+        // A part the product needs, put there by the session user, is not
+        // an installed part (F-149): only the agent is looked for there.
+        for part in ["node", "creance-egress"] {
+            executable(&home_bin.join(part));
+        }
+        let planted = run(bin.clone().into_os_string());
+        let planted = String::from_utf8_lossy(&planted.stdout);
+        for part in ["node", "creance-egress"] {
+            assert!(
+                planted.contains(&format!("missing {part}")),
+                "a {part} under $HOME counted as installed: {planted}"
+            );
+        }
         // Every tool present, and the lookup for the libraries on PATH: the
         // audit has nothing left to say.
         for tool in [
@@ -170,13 +239,7 @@ mod tests {
             "Xvnc",
             "openbox",
         ] {
-            let p = bin.join(tool);
-            std::fs::write(&p, "#!/bin/sh\nexit 0\n").unwrap();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
-            }
+            executable(&bin.join(tool));
         }
         let mut path = bin.clone().into_os_string();
         path.push(":");
@@ -188,6 +251,6 @@ mod tests {
             "",
             "nothing may be missing"
         );
-        let _ = std::fs::remove_dir_all(&bin);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

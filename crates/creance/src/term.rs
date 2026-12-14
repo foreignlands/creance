@@ -79,6 +79,9 @@ fn parse_output_ack(frame: &[u8]) -> Option<usize> {
 }
 
 pub struct TermParams {
+    /// `sh` source that ends by replacing the shell with the agent: the
+    /// registry's `AgentEntry::start()`, never a bare command name — the
+    /// command may be on no PATH but the one it sets (F-153).
     pub launch: String,
     pub cols: u16,
     pub rows: u16,
@@ -138,7 +141,7 @@ pub fn run(
         .arg("-tt")
         .arg("127.0.0.1")
         .arg(format!(
-            "export TERM=xterm-256color; stty rows {} cols {} 2>/dev/null; exec {}",
+            "export TERM=xterm-256color; stty rows {} cols {} 2>/dev/null; {}",
             params.rows, params.cols, params.launch
         ));
     cmd.stdin(Stdio::piped())
