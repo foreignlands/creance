@@ -157,13 +157,33 @@ fn gate_lifecycle_over_the_private_socket() {
         raw.0.starts_with("409"),
         "a stale report must not open: {raw:?}"
     );
-    client.close("F-036 回归收尾").unwrap();
-
     // Close is honored with its reason.
     let status = client.close("测试关闭").unwrap();
     assert_eq!(status.state, GateState::Closed);
     assert_eq!(status.reason, "测试关闭");
     assert_eq!(status.wire.state, WireState::Off);
+
+    // F-168: closing a closed gate is nothing. Threads on several sides
+    // each believe they are first; a second close used to advance the
+    // epoch again, count again, and put its own reason where the one that
+    // closed the gate had been.
+    let closed = client.status().unwrap();
+    let again = client.close("a second close, late").unwrap();
+    assert_eq!(again.state, GateState::Closed);
+    assert_eq!(
+        again.reason, "测试关闭",
+        "the reason stays the one that closed it"
+    );
+    assert_eq!(
+        again.epoch, closed.epoch,
+        "one close, one authorization later"
+    );
+    assert_eq!(
+        again.counts.get("closed"),
+        Some(&1),
+        "one close is counted once: {:?}",
+        again.counts
+    );
 
     // FINDING-008 regressions ------------------------------------
     // A grant while Closed is refused outright (Go: Checking-only).
@@ -1543,11 +1563,15 @@ fn watchdog_fused_gate_cuts_the_wire() {
         .port();
     let mut wire = std::process::Command::new("sleep")
         .arg("300")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
         .spawn()
         .unwrap();
+    let wire_pid = wire.id() as i32;
     creance_vm::pidfile::write(
         &creance_vm::pidfile::proxy_pid_file(&profile, "tunnel.pid"),
-        wire.id() as i32,
+        wire_pid,
     )
     .unwrap();
     let handle = Gate::start(
@@ -1564,19 +1588,26 @@ fn watchdog_fused_gate_cuts_the_wire() {
         inner.opened_at = Some(Instant::now());
         inner.lease = Duration::from_secs(600);
     }
+    // Whether the wire is dead is read off its pid, not off the handle: the
+    // stop reaps the ssh it signalled (F-169), and that reaper may get
+    // there first, leaving `try_wait` nothing to wait for.
     let deadline = Instant::now() + Duration::from_secs(6);
     let mut dead = false;
     while Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(100));
-        if wire.try_wait().unwrap().is_some() {
+        if !creance_vm::pidfile::process_alive(wire_pid) {
             dead = true;
             break;
         }
     }
     assert!(dead, "fused gate must kill the wire process");
     drop(handle);
-    let _ = wire.kill();
-    let _ = wire.wait();
+    // Only a stand-in still alive is killed: a pid that was reaped is
+    // nobody's to signal.
+    if wire.try_wait().ok().flatten().is_none() && creance_vm::pidfile::process_alive(wire_pid) {
+        let _ = wire.kill();
+        let _ = wire.wait();
+    }
     fs::remove_dir_all(&profile).unwrap();
 }
 
@@ -1624,7 +1655,7 @@ impl StallingGuest {
 }
 
 impl GuestExec for StallingGuest {
-    fn probe(&self, _: Duration) -> Result<String, String> {
+    fn probe(&self, _: bool, _: Duration) -> Result<String, String> {
         Ok(ROUTE_LINE.to_owned())
     }
 
@@ -1963,7 +1994,7 @@ struct LandingGuest {
 }
 
 impl GuestExec for LandingGuest {
-    fn probe(&self, _budget: Duration) -> Result<String, String> {
+    fn probe(&self, _: bool, _budget: Duration) -> Result<String, String> {
         Err("this guest only takes material".to_owned())
     }
 
@@ -2420,8 +2451,8 @@ fn watchdog_fuse_source_pins() {
     assert_eq!(
         prod.matches("lock_or_recover(&watchdog.vbridge).take();")
             .count(),
-        1,
-        "the closed branch drops the bridge — the wire must die with the gate"
+        2,
+        "the closed branch drops the bridge — the wire must die with the gate — and so does the path's own repair in the vsock form (F-171)"
     );
     assert!(prod.contains(".wire-synced"), "wire push marker exists");
     assert!(prod.contains(".gate-synced"), "F resync marker exists");
@@ -2796,6 +2827,50 @@ fn status_exposes_wall_open_time_and_lease_remaining() {
     assert_eq!(closed.lease_remaining_s, 0);
 }
 
+#[test]
+fn a_closed_gate_is_not_closed_again_and_a_snapshot_never_answers_for_another_authorization() {
+    // F-168. Threads on several sides close the gate — the watchdog on its
+    // lease, its fuse and its repairs, a serve thread on the owner's word —
+    // and each believes it is first. A second close used to advance the
+    // epoch again, count again, and overwrite the reason with one that did
+    // not close the gate. And a snapshot the watchdog took while one
+    // authorization was open must be worth nothing once another is.
+    let mut inner = GateInner {
+        state: GateState::Open,
+        reason: String::new(),
+        epoch: 7,
+        opened_at: Some(Instant::now()),
+        lease_started_at: Some(Instant::now()),
+        lease: Duration::from_secs(60),
+        authorized_at: Some(Instant::now()),
+        open_max: OPEN_MAX,
+        report: None,
+        check_id: String::new(),
+        counts: std::collections::BTreeMap::new(),
+        recorded: None,
+    };
+    assert!(inner.open_under(7), "the authorization that is open");
+    assert!(
+        !inner.open_under(8),
+        "a snapshot of the authorization after the open one"
+    );
+    inner.close("the lease ran out");
+    assert_eq!(inner.epoch, 8);
+    assert_eq!(inner.counts.get("closed"), Some(&1));
+    assert!(!inner.open_under(7) && !inner.open_under(8));
+
+    // The watchdog's give-up, arriving after the owner's close: nothing.
+    inner.close(WIRE_GIVE_UP);
+    assert_eq!(inner.epoch, 8, "one close, one authorization later");
+    assert_eq!(inner.reason, "the lease ran out");
+    assert_eq!(inner.counts.get("closed"), Some(&1));
+
+    // A check window is not an open authorization either.
+    inner.state = GateState::Checking;
+    inner.epoch = 8;
+    assert!(!inner.open_under(8));
+}
+
 // ---------------------------------------------------------------------------
 // 客体侧通路确认（F-144）。宿主的三件事实（材料标记、隧道 pidfile、核心
 // 监听）在环境重启后可以全部为真，而客体的出口路由已经不在。所以「就绪」
@@ -2814,7 +2889,16 @@ type Answer = Arc<dyn Fn(u32) -> Result<&'static str, &'static str> + Send + Syn
 struct FakeGuest {
     answer: Answer,
     heal_after_restart: bool,
+    /// Says it took whatever material is pushed, the way a guest that is
+    /// there does — so the watchdog's marker comes back and probes go on.
+    takes_material: bool,
+    /// A squeezed path (F-170): an ordinary probe cannot get through it
+    /// and says the path is down; the long one can, and says it is slow.
+    /// A property of the path, so it is the double's — not the answer's.
+    squeezed: std::sync::atomic::AtomicBool,
     probes: std::sync::atomic::AtomicU32,
+    /// Of those, the ones sent in the confirming form (F-170).
+    confirms: std::sync::atomic::AtomicU32,
     restarts: std::sync::atomic::AtomicU32,
 }
 
@@ -2825,7 +2909,10 @@ impl FakeGuest {
         Arc::new(FakeGuest {
             answer: Arc::new(answer),
             heal_after_restart: false,
+            takes_material: false,
+            squeezed: Default::default(),
             probes: Default::default(),
+            confirms: Default::default(),
             restarts: Default::default(),
         })
     }
@@ -2841,8 +2928,32 @@ impl FakeGuest {
         self
     }
 
+    fn taking_material(mut self: Arc<Self>) -> Arc<Self> {
+        Arc::get_mut(&mut self)
+            .expect("not shared yet")
+            .takes_material = true;
+        self
+    }
+
+    fn squeezed(mut self: Arc<Self>) -> Arc<Self> {
+        Arc::get_mut(&mut self)
+            .expect("not shared yet")
+            .squeezed
+            .store(true, Ordering::SeqCst);
+        self
+    }
+
+    /// The path is squeezed no longer.
+    fn unsqueeze(&self) {
+        self.squeezed.store(false, Ordering::SeqCst);
+    }
+
     fn probes(&self) -> u32 {
         self.probes.load(Ordering::SeqCst)
+    }
+
+    fn confirms(&self) -> u32 {
+        self.confirms.load(Ordering::SeqCst)
     }
 
     fn restarts(&self) -> u32 {
@@ -2851,8 +2962,14 @@ impl FakeGuest {
 }
 
 impl GuestExec for FakeGuest {
-    fn probe(&self, _: Duration) -> Result<String, String> {
+    fn probe(&self, confirming: bool, _: Duration) -> Result<String, String> {
         let n = self.probes.fetch_add(1, Ordering::SeqCst) + 1;
+        if confirming {
+            self.confirms.fetch_add(1, Ordering::SeqCst);
+        }
+        if self.squeezed.load(Ordering::SeqCst) {
+            return Ok(if confirming { SLOW_LINE } else { COREDOWN_LINE }.to_owned());
+        }
         if self.heal_after_restart && self.restarts() > 0 {
             return Ok("creance-wire-probe v1 route".to_owned());
         }
@@ -2865,9 +2982,14 @@ impl GuestExec for FakeGuest {
     }
 
     // No guest here, so material pushes fail as they did before they could
-    // be scripted: the synced markers stay whatever the test wrote.
+    // be scripted: the synced markers stay whatever the test wrote — unless
+    // the test asked for one that takes material.
     fn push_material(&self, _: &str, _: Duration) -> Result<String, String> {
-        Err("no guest".to_owned())
+        if !self.takes_material {
+            return Err("no guest".to_owned());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        Ok(String::new())
     }
 }
 
@@ -2876,6 +2998,7 @@ const NOROUTE_LINE: &str = "creance-wire-probe v1 noroute";
 const COREDOWN_LINE: &str = "creance-wire-probe v1 coredown";
 const NOTUNNEL_LINE: &str = "creance-wire-probe v1 notunnel";
 const NOMATERIAL_LINE: &str = "creance-wire-probe v1 nomaterial";
+const SLOW_LINE: &str = "creance-wire-probe v1 slow";
 
 /// A process that is killed and reaped when the guard drops, so a failed
 /// assertion does not leak it.
@@ -2921,6 +3044,8 @@ fn fast_probe_policy() -> ProbePolicy {
     ProbePolicy {
         every: 6,
         after_heal: 2,
+        after_restart: 4,
+        confirm_wait: Duration::from_secs(20),
         fresh: Duration::from_secs(45),
         stuck: Duration::from_secs(30),
         max_heals: 2,
@@ -3095,6 +3220,16 @@ fn repairs_spent_and_the_guest_still_broken_the_gate_closes_itself() {
         epoch + 1,
         "a closed gate is not closed twice"
     );
+    // F-168: nor is it closed again by a close that arrives after — a
+    // serve thread's, the owner's — with another reason and another epoch.
+    let closed = GateClient::open(&instance_dir)
+        .unwrap()
+        .close("the owner, a moment too late")
+        .unwrap();
+    assert_eq!(closed.reason, WIRE_GIVE_UP, "{closed:?}");
+    assert_eq!(closed.epoch, epoch + 1);
+    assert_eq!(closed.counts.get("closed"), Some(&1), "{closed:?}");
+    assert_eq!(closed.counts.get("wire_give_up"), Some(&1), "{closed:?}");
 
     // The next authorization starts with a fresh budget and is repaired, not
     // given up on.
@@ -3383,6 +3518,7 @@ fn wire_verdict_source_pins() {
         "GuestVerdict::NoRoute => match f.repair {",
         "GuestVerdict::CoreDown => match f.repair {",
         "GuestVerdict::NoTunnel => match f.repair {",
+        "GuestVerdict::Slow => health(",
         "GuestVerdict::NoMaterial => health(WireState::Syncing",
         "GuestVerdict::Unreachable => health(WireState::Unknown",
     ] {
@@ -3396,10 +3532,12 @@ fn wire_verdict_source_pins() {
     assert!(prod.contains("landed.epoch <= observed.epoch"));
     // The guest is asked only once the host's own facts hold.
     assert!(prod.contains("if self.ticks >= self.due && free && host_ready {"));
-    // Repairs are budgeted. A route that is missing restarts the guest's
-    // core and only that; a tunnel that is down is raised again on the
-    // host; material is sent again. The first two need two probes in a
-    // row, and giving up needs the budget to be spent, not merely due.
+    // Route and tunnel repairs are budgeted; material is not. A route that
+    // is missing restarts the guest's core and only that; a tunnel that is
+    // down is raised again on the host; material is sent again as often as
+    // it is missing. The first two need two probes in a row, and giving up
+    // needs the budget to be spent, not merely due. A squeezed path is
+    // none of the three.
     assert!(prod.contains("self.heals < self.policy.max_heals"));
     assert!(prod.contains("GuestVerdict::NoRoute => Some((Fault::Route, true)),"));
     assert!(
@@ -3408,16 +3546,46 @@ fn wire_verdict_source_pins() {
         )
     );
     assert!(prod.contains("GuestVerdict::NoMaterial => Some((Fault::Material, false)),"));
+    assert!(
+        prod.contains(
+            "GuestVerdict::Route | GuestVerdict::Slow | GuestVerdict::Unreachable => None,"
+        )
+    );
     assert!(prod.contains("&& (said >= self.policy.confirm || !needs_a_second)"));
+    assert!(prod.contains("Fault::Material => {"));
+    assert!(prod.contains("if self.may_repush(epoch, now) {"));
+    assert!(prod.contains("Fault::Route | Fault::Path => {"));
     assert!(prod.contains("} else if self.exhausted(epoch) {"));
-    assert!(prod.contains("Fault::Route => tick.restart = true,"));
-    assert!(prod.contains("Fault::Path => tick.retunnel = true,"));
-    assert!(prod.contains("Fault::Material => tick.repush = true,"));
+    assert!(prod.contains("let restart = fault == Fault::Route;"));
+    assert!(prod.contains("tick.restart = restart;"));
+    assert!(prod.contains("tick.retunnel = !restart;"));
+    // The wait after a repair counts from the repair.
+    assert_eq!(
+        prod.matches("self.ticks = 0;\n                            self.due = if restart {")
+            .count(),
+        1
+    );
+    assert!(prod.contains("policy.after_restart\n                            } else {\n                                policy.after_heal"));
+    assert!(prod.contains("tick.repush = true;"));
     assert!(prod.contains("let said = self.said_in_a_row(epoch, observed.verdict);"));
+    // Only a route or tunnel repair reaches the give-up: the re-send's arm
+    // has no way there.
+    let material = prod.find("Fault::Material => {").unwrap();
+    let route = prod.find("Fault::Route | Fault::Path => {").unwrap();
+    assert!(material < route);
+    assert!(
+        !prod[material..route].contains("give_up"),
+        "missing material can give up: {}",
+        &prod[material..route]
+    );
+    // The probe after a fault verdict is the confirming one, and it is
+    // written off later than an ordinary one.
+    assert!(prod.contains("tick.confirming = self.confirming(epoch);"));
+    assert!(prod.contains("self.policy.stuck + 4 * self.policy.confirm_wait"));
     // The tunnel step of the probe script tells a port that refuses at
-    // once from a path that only waited.
+    // once from a path that only waited, by curl's own status.
     assert!(prod.contains(
-        "case $? in\n  0) say noroute ;;\n  7) say notunnel ;;\n  *) say coredown ;;\nesac\n"
+        "case $rc in\n  0) say noroute ;;\n  7) say notunnel ;;\n  *) say coredown ;;\nesac\n"
     ));
     // Every way into the guest from here goes through a bounded call, and
     // only through one: nothing reaches the guest on the unbounded one.
@@ -3440,6 +3608,16 @@ fn wire_verdict_source_pins() {
     assert!(core.contains("probe.repair_for(status.epoch)"));
     assert!(core.contains("probe.tick(epoch, material_ready && transport_ready, Instant::now())"));
     assert!(core.contains("let _ = guest.restart_egress_core(RESTART_BUDGET);"));
+    assert_eq!(
+        core.matches("guest_script_within(").count() + core.matches(".probe(").count(),
+        1,
+        "one place reaches the guest with the probe"
+    );
+    // The watchdog raises the tunnel again by stopping the host's end of
+    // it, counts what it did, and closes the gate when told to give up.
+    assert!(core.contains("creance_vm::tunnel::stop_now(&watchdog.profile_dir);"));
+    assert!(core.contains("(tick.retunnel, \"wire_heal_retunnel\"),"));
+    assert!(core.contains("watchdog.close_with(&mut inner, WIRE_GIVE_UP);"));
     // The watchdog raises the tunnel again by stopping the host's end of
     // it, counts what it did, and closes the gate when told to give up.
     assert!(core.contains("creance_vm::tunnel::stop_now(&watchdog.profile_dir);"));
@@ -3457,6 +3635,28 @@ fn wire_verdict_source_pins() {
     assert!(block.contains(
         "if tick.give_up {\n                        // 闸已经收了：这一次 tick 不再对客体做任何事。\n                        continue;"
     ));
+    // F-168: the snapshot's authorization is checked under the same lock
+    // the repairs and the close follow, before either.
+    let snapshot = block
+        .find("if !inner.open_under(epoch) {")
+        .expect("the snapshot check");
+    let first_repair = block.find("if tick.give_up {").expect("the first repair");
+    assert!(
+        snapshot < first_repair,
+        "nothing acts before the snapshot is checked"
+    );
+    assert_eq!(
+        block.matches("open_under(").count(),
+        1,
+        "one check, in the one place that acts on a snapshot"
+    );
+    // F-171: the transport decides what "raise the path again" touches.
+    assert!(core.contains("if on_vsock {"));
+    assert!(core.contains("lock_or_recover(&watchdog.vbridge).take();"));
+    assert!(core.contains("let repush = tick.repush || (tick.retunnel && on_vsock);"));
+    // F-170: the long probe is sent as the long one and given its budget.
+    assert!(core.contains(".probe(\n                                        tick.confirming,"));
+    assert!(core.contains("CONFIRM_BUDGET\n                                        } else {\n                                            PROBE_BUDGET"));
     // The answer is tagged with the epoch the probe was LAUNCHED under, and
     // the probe lock is released before the gate's last reference can go.
     let landed = core
@@ -3506,4 +3706,162 @@ fn the_secret_comparison_reads_every_byte() {
         "(a: &[u8], b: &[u8]) -> bool {\n    if a.len() != b.len() {\n        return false;\n    }\n    let mut diff = 0u8;\n    for (x, y) in a.iter().zip(b) {\n        diff |= x ^ y;\n    }\n    diff == 0",
         "{body}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// 第九轮夜审（2026-12-15）：通路被挤、材料被删、vsock 形态下的修复。
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_squeezed_path_is_neither_raised_again_nor_given_up_on() {
+    // F-170. A download in flight pushes both probe steps past five
+    // seconds for as long as it runs, and every ordinary probe then says
+    // the path is down. Two in a row used to raise the tunnel again —
+    // cutting the download — and three such repairs closed the gate. Now
+    // the probe after a fault verdict is the long one; a path it gets
+    // through is `slow`, which repairs nothing and ends the streak.
+    let (profile, config_path) = prepare_profile();
+    let instance_dir = lease_vm_dir(&profile);
+    let handle = open_gate_with_report(&profile, &config_path, "wire-squeezed", OPEN_LEASE);
+    let guest = FakeGuest::always(ROUTE_LINE).squeezed();
+    install_guest(&handle, guest.clone());
+    lock_or_recover(&handle.gate.probe).policy = ProbePolicy {
+        every: 2,
+        ..fast_probe_policy()
+    };
+    let (_tunnel, pid_file) = host_wire_ready(&handle, &instance_dir);
+
+    // The download runs.
+    let degraded = wait_wire(&handle, WireState::Degraded, 6);
+    assert!(degraded.detail.contains("正在确认"), "{degraded:?}");
+    wait_until(
+        || {
+            guest.probes() >= 6
+                && count_of(&handle, "wire_probe_coredown") == 3
+                && count_of(&handle, "wire_probe_slow") == 3
+        },
+        20,
+        "the watchdog did not keep probing a squeezed path",
+    );
+    // Each probe after a fault verdict was the long one, and each long one
+    // got through: the path is slow, not broken.
+    assert_eq!(guest.confirms(), 3);
+    wait_until(
+        || wire_of(&handle).detail.contains("很慢"),
+        8,
+        "the status never said the path was merely slow: {:?}",
+    );
+    assert!(
+        wire_of(&handle).detail.contains("不介入"),
+        "{:?}",
+        wire_of(&handle)
+    );
+    // Nothing raised again, nothing restarted, nothing given up on.
+    assert_eq!(count_of(&handle, "wire_heal_retunnel"), 0);
+    assert_eq!(count_of(&handle, "wire_heal_restart"), 0);
+    assert_eq!(count_of(&handle, "wire_give_up"), 0);
+    assert!(
+        !pidfile_stopped(&pid_file),
+        "the tunnel was raised again over a squeezed path"
+    );
+    assert_eq!(lock_or_recover(&handle.gate.inner).state, GateState::Open);
+
+    // The download ends: the path is itself again.
+    guest.unsqueeze();
+    let ready = wait_wire(&handle, WireState::Ready, 10);
+    assert!(ready.detail.contains("客体已确认"), "{ready:?}");
+    assert_eq!(count_of(&handle, "wire_heal_retunnel"), 0);
+    assert_eq!(count_of(&handle, "wire_give_up"), 0);
+    teardown(handle, &profile, &pid_file);
+}
+
+#[test]
+fn a_guest_that_keeps_losing_its_material_does_not_close_the_gate() {
+    // F-166. The re-send drew on the repairs' budget, and the session user
+    // can take the file away again as easily as the first time: the fourth
+    // `nomaterial` in a row closed the owner's gate. It is sent again as
+    // often as it is missing now, and that is all.
+    let (profile, config_path) = prepare_profile();
+    let instance_dir = lease_vm_dir(&profile);
+    let handle = open_gate_with_report(&profile, &config_path, "wire-nomaterial-again", OPEN_LEASE);
+    let guest = FakeGuest::always(NOMATERIAL_LINE).taking_material();
+    install_guest(&handle, guest.clone());
+    lock_or_recover(&handle.gate.probe).policy = fast_probe_policy();
+    let (_tunnel, pid_file) = host_wire_ready(&handle, &instance_dir);
+    wait_until(
+        || {
+            count_of(&handle, "wire_heal_repush") >= 5
+                || lock_or_recover(&handle.gate.inner).state == GateState::Closed
+        },
+        20,
+        "the material was not sent again, and again",
+    );
+    let sent_again = count_of(&handle, "wire_heal_repush");
+    assert!(
+        sent_again >= 5,
+        "sent again {sent_again} times, then: {:?}",
+        lock_or_recover(&handle.gate.inner).reason
+    );
+    assert_eq!(
+        lock_or_recover(&handle.gate.inner).state,
+        GateState::Open,
+        "the owner's gate was closed by the session user's deletions"
+    );
+    assert_eq!(count_of(&handle, "wire_give_up"), 0);
+    assert_eq!(count_of(&handle, "wire_heal_restart"), 0);
+    assert_eq!(count_of(&handle, "wire_heal_retunnel"), 0);
+    teardown(handle, &profile, &pid_file);
+}
+
+#[test]
+fn on_vsock_the_paths_repair_drops_the_bridge_and_sends_the_material_again() {
+    // F-171. In the vsock form the host's end of the path is the bridge
+    // the daemon holds; there is no ssh tunnel, and stopping one was a
+    // repair that did nothing three times and then closed the gate. The
+    // bridge is dropped for the next tick to raise, and the material —
+    // which restarts the guest's forwarder — is sent again. Only the
+    // dispatch is executed here: the bridge itself is a stand-in (there
+    // is no vsock on this platform), and whether the path is ready at all
+    // is read off the bridge: no tunnel pid, the vsock form of the marker.
+    let (profile, config_path) = prepare_profile();
+    let instance_dir = lease_vm_dir(&profile);
+    let handle = open_gate_with_report(&profile, &config_path, "wire-vsock", OPEN_LEASE);
+    let guest = FakeGuest::always(NOTUNNEL_LINE);
+    install_guest(&handle, guest.clone());
+    lock_or_recover(&handle.gate.probe).policy = fast_probe_policy();
+    *lock_or_recover(&handle.gate.vbridge) = Some(super::vsock::VsockBridge);
+    let marker = creance_vm::paths::join(&instance_dir, ".wire-synced");
+    fs::write(&marker, format!("PORT={}", handle.gate.proxy_port)).unwrap();
+    let pid_file = creance_vm::paths::join(
+        &creance_vm::proxy_dir(&handle.gate.profile_dir),
+        "tunnel.pid",
+    );
+
+    // The bridge is the transport: the guest is asked with no tunnel pid
+    // anywhere.
+    wait_until(
+        || count_of(&handle, "wire_heal_retunnel") == 1,
+        12,
+        "the path's repair never ran",
+    );
+    assert!(
+        lock_or_recover(&handle.gate.vbridge).is_none(),
+        "the bridge stayed: the repair did nothing"
+    );
+    assert!(
+        !Path::new(&marker).exists(),
+        "the material was not sent again"
+    );
+    assert!(
+        !Path::new(&pid_file).exists(),
+        "the repair went looking for an ssh tunnel in the vsock form"
+    );
+    assert_eq!(guest.restarts(), 0);
+    assert!(count_of(&handle, "wire_probe_notunnel") >= 2);
+    assert_eq!(
+        lock_or_recover(&handle.gate.inner).state,
+        GateState::Open,
+        "one confirmed fault is repaired, not given up on"
+    );
+    teardown(handle, &profile, &pid_file);
 }
