@@ -1,0 +1,31 @@
+   Compiling creance-vm v0.10.0 (/private/tmp/r28-ws/crates/creance-vm)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.49s
+     Running unittests src/lib.rs (target/debug/build/creance-vm/ece734b3663d7c3a/out/creance_vm-ece734b3663d7c3a)
+
+running 1 test
+tail: HostKeyAlias=lima-test-inst-5198dd -N -R 18765:127.0.0.1:18765: No such file or directory
+
+==> /dev/null <==
+tail: HostKeyAlias=lima-test-inst-5198dd -N -R 18765:127.0.0.1:18765: No such file or directory
+
+==> /dev/null <==
+tail: HostKeyAlias=lima-test-inst-5198dd: No such file or directory
+
+==> /dev/null <==
+test tunnel::tests::reap_kills_orphans_but_not_the_owned_tunnel ... FAILED
+
+failures:
+
+---- tunnel::tests::reap_kills_orphans_but_not_the_owned_tunnel stdout ----
+
+thread 'tunnel::tests::reap_kills_orphans_but_not_the_owned_tunnel' (8197735) panicked at crates/creance-vm/src/tunnel.rs:207:9:
+orphan must be reaped
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    tunnel::tests::reap_kills_orphans_but_not_the_owned_tunnel
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 127 filtered out; finished in 3.07s
+
+error: test failed, to rerun pass `-p creance-vm --lib`

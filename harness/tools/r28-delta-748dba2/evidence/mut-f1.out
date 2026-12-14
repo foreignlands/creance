@@ -1,0 +1,29 @@
+   Compiling creance-vm v0.10.0 (/private/tmp/r28-ws/crates/creance-vm)
+   Compiling creance-proxy v0.10.0 (/private/tmp/r28-ws/crates/creance-proxy)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.63s
+     Running unittests src/lib.rs (target/debug/build/creance-proxy/4a1489693fc735c6/out/creance_proxy-4a1489693fc735c6)
+
+running 5 tests
+test region::tests::every_region_code_is_a_code_and_the_table_has_no_duplicates ... ok
+test region::tests::a_word_is_not_found_inside_another_word ... ok
+test region::tests::a_region_whose_code_is_a_word_is_still_found_by_its_name ... ok
+test region::tests::a_name_saying_two_regions_or_nothing_is_not_a_region ... ok
+test region::tests::a_name_saying_one_region_is_heard ... FAILED
+
+failures:
+
+---- region::tests::a_name_saying_one_region_is_heard stdout ----
+
+thread 'region::tests::a_name_saying_one_region_is_heard' (8198398) panicked at crates/creance-proxy/src/region.rs:522:13:
+assertion `left == right` failed: 🇦🇦🇯🇵 01
+  left: None
+ right: Some("JP")
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    region::tests::a_name_saying_one_region_is_heard
+
+test result: FAILED. 4 passed; 1 failed; 0 ignored; 0 measured; 58 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p creance-proxy --lib`

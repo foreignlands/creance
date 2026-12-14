@@ -1,0 +1,12 @@
+== clean control ==
+clean: exit=0 ok:3 failed:0
+k1: exit=101 tests:6 failed:2
+s1: exit=101 tests:1 failed:2
+s4: exit=101 tests:1 failed:2
+s5: exit=101 tests:1 failed:2
+g1: exit=101 tests:1 failed:2
+g2: exit=101 tests:1 failed:2
+r1: exit=101 tests:1 failed:2
+r2: exit=101 tests:1 failed:2
+f1: exit=101 tests:5 failed:2
+== done ==

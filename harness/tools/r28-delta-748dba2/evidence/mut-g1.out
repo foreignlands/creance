@@ -1,0 +1,26 @@
+   Compiling creance-vm v0.10.0 (/private/tmp/r28-ws/crates/creance-vm)
+   Compiling creance-proxy v0.10.0 (/private/tmp/r28-ws/crates/creance-proxy)
+   Compiling creance-gate v0.10.0 (/private/tmp/r28-ws/crates/creance-gate)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.83s
+     Running unittests src/lib.rs (target/debug/build/creance-gate/4d5406eb96c8d0e1/out/creance_gate-4d5406eb96c8d0e1)
+
+running 1 test
+test gate::tests::repairs_spent_and_the_guest_still_broken_the_gate_closes_itself ... FAILED
+
+failures:
+
+---- gate::tests::repairs_spent_and_the_guest_still_broken_the_gate_closes_itself stdout ----
+
+thread 'gate::tests::repairs_spent_and_the_guest_still_broken_the_gate_closes_itself' (8195544) panicked at crates/creance-gate/src/gate/tests.rs:3208:5:
+assertion `left == right` failed: the close says what happened: the core's restarts were spent
+  left: "客体的网络通路不通，自动修复没有成功；请重新联网，仍未恢复时重启环境"
+ right: "客体的出口核心重起了几次仍然不通；网络本身正常时，环境里可能有进程在停住它：请重启环境并检查"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    gate::tests::repairs_spent_and_the_guest_still_broken_the_gate_closes_itself
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 86 filtered out; finished in 10.53s
+
+error: test failed, to rerun pass `-p creance-gate --lib`

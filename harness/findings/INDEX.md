@@ -3,6 +3,11 @@
 | # | 严重度 | 标题 | 攻击面 | 状态 |
 |---|---|---|---|---|
 <!-- NNN | S? | 一句话 | A? | 待修复/已修复(commit)/误报 -->
+| 182 | S5 | gate 测试收尾 remove_dir_all 与未 join 的看门狗线程竞速：并发构建负载下 ENOTEMPTY 假红（本轮 mut-clean 实况，单独重跑/全量重跑/ci-r28 全绿）；Gate::shutdown 只置旗不 join——F-164 同族第三形 | C3/gate 测试面 | 新发现（r11；实况+机制） |
+| 181 | S5 | GET /api/security-check 免令牌回报告全文：detail 可含 profile 路径、环境变量名、未知令牌形秘密前 8 字符——回环无 uid 检查，本机任意进程可读 0600 报告文件的内容 | B/8163b22 + escape 报告 | 新发现（r11；静态内容核对） |
+| 180 | S5 | slow 文案「探测要等二十秒左右才走通」把 (5,25]s 的量测说成 ~20s：实机博弈真实等待 ~6-9s（长步一放开就通）；方向夸大严重度。文案其余核对：N 是实时读数、两段话 198/211B 无截断、WIRE_GIVE_UP_CORE 138B<200 | C3/F-173 修复面 | 新发现（r11；静态+主会话日志） |
+| 179 | S4 | F-173 的 slow 计数可被同一会话用户复位：普通探针在场时放开核心（判 Route→清零）再回博弈，「连续 N 次」点名文案可无限期不出现、复位轮 wire 还显示 ready；计数判据天然可博弈（Route 清零有测试钉，属设计取舍而非实现偏离） | C3/F-173 修复面 | 新发现（r11；静态+时序外推） |
+| 178 | S4 | serve 的 /api/up 与 /api/setup 不查 check_state：安全检查在跑时环境仍可被销毁重建/启动——检查线程的 ssh 落在重建中实例上，假报告（escaped≥1）落盘并被 GET 一直回；守门只有单向（检查让 up/setup，反向没有）且检查臂不取 lifecycle_lock | B/8163b22 serve 端点 | 新发现（r11；静态调用图） |
 | 177 | S5 | D11 收闸原因误导：会话用户反复停核心 → give_up 文案「请重新联网，仍未恢复时重启环境」——联网是好的、重启环境只赶走 stopper 一时；看门狗握有 restart 计数旁证却与真断网共用同一条 WIRE_GIVE_UP 文案（restopper.log 核对） | C3/gate 看门狗/F-159 修复面 | 新发现（r10；静态+主会话实机证据） |
 | 176 | S5 | region::flags 的 find(...)? 在无效旗对（AA/ZZ/XK 等 7 个组合）上把 None 当「迭代结束」：🇦🇦🇯🇵 读成 None 丢掉 JP；仅显示字段、方向少报。性能面已核：contains_word 线性无回溯爆炸+节点名 240B 封顶，无 DoS | C.1/3764ff3 轻审 | 新发现（r10；静态） |
 | 175 | S5 | F-169 覆盖面残留：reap_orphans 的 SIGTERM 不收割（孤儿若是自己 spawn 的孩子→僵尸挂到守护进程退出）+ Linux launch_supervised std::mem::forget 与 stop_local 同病；macOS launchd 不受影响。量级：无 fd 噪音级 | C3/进程生命周期 | 新发现（r10；静态） |

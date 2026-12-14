@@ -1,0 +1,221 @@
+   Compiling libc v0.2.191
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.27
+   Compiling cfg-if v1.0.5
+   Compiling typenum v1.20.1
+   Compiling stable_deref_trait v1.2.1
+   Compiling getrandom v0.4.3
+   Compiling rand_core v0.10.1
+   Compiling cmov v0.5.4
+   Compiling shlex v2.0.1
+   Compiling find-msvc-tools v0.1.15
+   Compiling utf_types v1.0.0
+   Compiling writeable v0.6.4
+   Compiling litemap v0.8.3
+   Compiling icu_properties_data v2.4.0
+   Compiling icu_normalizer_data v2.4.0
+   Compiling version_check v0.9.5
+   Compiling serde_core v1.0.229
+   Compiling cc v1.11.2
+   Compiling zeroize v1.9.2
+   Compiling ctutils v0.4.8
+   Compiling utf8_iter v1.1.0
+   Compiling getrandom v0.3.4
+   Compiling core-foundation-sys v0.8.7
+   Compiling smallvec v1.16.5
+   Compiling rustls-pki-types v1.16.0
+   Compiling zerocopy v0.8.63
+   Compiling generic-array v0.14.7
+   Compiling untrusted v0.9.0
+   Compiling zmij v1.0.23
+   Compiling itoa v1.0.19
+   Compiling bitflags v2.13.2
+   Compiling log v0.4.35
+   Compiling hybrid-array v0.4.15
+   Compiling serde_json v1.0.154
+   Compiling base64ct v1.8.3
+   Compiling percent-encoding v2.3.2
+   Compiling rustls v0.23.46
+   Compiling serde v1.0.229
+   Compiling form_urlencoded v1.2.2
+   Compiling keyring-core v1.1.0
+   Compiling webpki-roots v1.0.12
+   Compiling subtle v2.6.1
+   Compiling equivalent v1.0.3
+   Compiling once_cell v1.21.4
+   Compiling memchr v2.8.3
+   Compiling hashbrown v0.17.1
+   Compiling webpki-roots v0.26.11
+   Compiling unsafe-libyaml v0.2.11
+   Compiling ryu v1.0.23
+   Compiling block-buffer v0.12.1
+   Compiling inout v0.2.6
+   Compiling hex v0.4.3
+   Compiling base64 v0.23.1
+   Compiling base64 v0.22.1
+   Compiling indexmap v2.14.2
+   Compiling ring v0.17.14
+   Compiling block-buffer v0.10.4
+   Compiling crypto-common v0.1.7
+   Compiling getrandom v0.2.17
+   Compiling core-foundation v0.10.1
+   Compiling syn v3.0.10
+   Compiling security-framework-sys v2.17.0
+   Compiling cpufeatures v0.2.17
+   Compiling crypto-common v0.2.2
+   Compiling phc v0.6.1
+   Compiling rand_core v0.9.5
+   Compiling digest v0.10.7
+   Compiling security-framework v3.7.0
+   Compiling sha2 v0.10.9
+   Compiling password-hash v0.6.1
+   Compiling universal-hash v0.6.1
+   Compiling cipher v0.5.2
+   Compiling digest v0.11.3
+   Compiling aead v0.6.1
+   Compiling poly1305 v0.9.1
+   Compiling blake2 v0.11.0
+   Compiling chacha20 v0.10.2
+   Compiling chacha20poly1305 v0.11.0
+   Compiling argon2 v0.6.0
+   Compiling apple-native-keyring-store v1.0.3
+   Compiling keyring v4.2.0
+   Compiling synstructure v0.14.0
+   Compiling zerovec-derive v0.11.7
+   Compiling displaydoc v0.2.7
+   Compiling serde_derive v1.0.229
+   Compiling zerofrom-derive v0.1.8
+   Compiling yoke-derive v0.8.4
+   Compiling zerofrom v0.1.8
+   Compiling ppv-lite86 v0.2.21
+   Compiling rand_chacha v0.9.0
+   Compiling rand v0.9.5
+   Compiling yoke v0.8.4
+   Compiling zerovec v0.11.9
+   Compiling zerotrie v0.2.5
+   Compiling rustls-webpki v0.103.17
+   Compiling serde_yaml v0.9.34+deprecated
+   Compiling tinystr v0.8.5
+   Compiling potential_utf v0.1.6
+   Compiling icu_collections v2.4.0
+   Compiling icu_locale_core v2.4.0
+   Compiling icu_provider v2.4.0
+   Compiling icu_normalizer v2.4.0
+   Compiling icu_properties v2.4.0
+   Compiling idna_adapter v1.2.2
+   Compiling idna v1.1.0
+   Compiling url v2.5.8
+   Compiling creance-net v0.10.0 (/private/tmp/r28-ws/crates/creance-net)
+   Compiling creance-vm v0.10.0 (/private/tmp/r28-ws/crates/creance-vm)
+   Compiling creance-proxy v0.10.0 (/private/tmp/r28-ws/crates/creance-proxy)
+   Compiling creance-gate v0.10.0 (/private/tmp/r28-ws/crates/creance-gate)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.85s
+     Running unittests src/lib.rs (target/debug/build/creance-gate/4d5406eb96c8d0e1/out/creance_gate-4d5406eb96c8d0e1)
+
+running 87 tests
+test gate::probe::tests::a_verdict_of_the_authorization_before_counts_for_no_streak ... ok
+test gate::probe::tests::a_verdict_belongs_to_the_authorization_that_asked ... ok
+test gate::probe::tests::a_late_answer_of_an_earlier_authorization_displaces_nothing ... ok
+test gate::probe::tests::repairs_are_budgeted_per_authorization_and_spaced_out ... ok
+test gate::probe::tests::host_facts_keep_their_meaning_whatever_the_guest_says ... ok
+test gate::probe::tests::a_confirming_probe_is_written_off_only_once_it_can_no_longer_be_waiting ... ok
+test gate::probe::tests::one_probe_saying_broken_touches_nothing ... ok
+test gate::probe::tests::a_squeezed_path_is_no_fault_and_the_probe_after_a_fault_waits_longer ... ok
+test gate::probe::tests::a_fault_that_keeps_coming_back_as_slow_is_counted_and_then_said ... ok
+test gate::probe::tests::repairs_spent_and_still_broken_the_watchdog_is_told_to_give_up ... ok
+test gate::probe::tests::missing_material_is_sent_again_as_often_as_it_is_missing_and_never_gives_up ... ok
+test gate::probe::tests::a_fault_says_whether_it_is_being_confirmed_repaired_or_given_up ... ok
+test gate::probe::tests::the_give_up_names_the_fault_it_was_spent_on ... ok
+test gate::probe::tests::the_probe_after_a_repair_waits_from_the_repair_not_from_the_last_launch ... ok
+test gate::probe::tests::tick_gives_up_on_a_probe_that_never_lands ... ok
+test gate::probe::tests::tick_judges_only_answers_of_the_current_authorization ... ok
+test gate::probe::tests::the_confirming_probe_is_the_script_with_the_hosts_line_behind_the_preamble ... ok
+test gate::probe::tests::tick_probes_the_first_tick_of_an_authorization_once_the_host_is_ready ... ok
+test gate::probe::tests::only_a_fresh_route_verdict_of_this_authorization_is_ready ... ok
+test gate::probe::tests::the_guest_scripts_run_on_the_administrators_path ... ok
+test gate::probe::tests::verdicts_that_disagree_confirm_nothing ... ok
+test gate::probe::tests::guest_scripts_stay_inside_the_session_users_privileges ... ok
+test gate::probe::tests::verdict_line_is_parsed_and_anything_else_confirms_nothing ... ok
+test gate::tests::a_closed_gate_is_not_closed_again_and_a_snapshot_never_answers_for_another_authorization ... ok
+test gate::probe::tests::a_wire_file_cannot_speak_for_the_probe ... ok
+test gate::probe::tests::the_data_plane_request_takes_no_setting_from_the_guest_user ... ok
+test gate::tests::disowned_handle_drop_leaves_the_successors_record ... ok
+test gate::tests::daemon_serving_distinguishes_slow_from_dead ... ok
+test gate::tests::evidence_epoch_source_pins ... ok
+test gate::tests::evidence_verdict_convicts_country_drift_only ... ok
+test gate::tests::a_push_of_a_superseded_daemon_leaves_the_marker_alone ... ok
+test gate::tests::gate_record_proxy_port_defaults_to_the_fixed_port_era ... ok
+test gate::tests::gate_rejects_missing_auth_and_bad_hosts ... ok
+test gate::tests::gate_lifecycle_over_the_private_socket ... ok
+test gate::tests::material_lands_private_and_only_its_own_write_decides ... ok
+test gate::probe::tests::the_restart_is_polite_first_and_then_sure ... ok
+test gate::tests::convicting_sample_closes_instead_of_renewing ... ok
+test gate::tests::a_push_waits_its_turn_and_the_marker_follows_the_answer ... ok
+test gate::tests::missing_material_in_the_guest_is_sent_again ... ok
+test gate::tests::no_baseline_never_launches_a_sampler ... ok
+test gate::tests::a_held_push_does_not_stop_the_watchdog_from_fusing_and_cutting ... ok
+test gate::tests::open_lease_soak_five_minutes ... ignored, 5-minute real-time soak; run explicitly
+test gate::tests::no_baseline_means_no_samples_no_renewal ... ok
+test gate::tests::hard_cap_closes_the_gate_however_many_samples_renew ... ok
+test gate::tests::plugin_call_allowlist_and_args ... ok
+test gate::tests::plugin_call_rejects_bad_registry ... ok
+test gate::tests::a_silent_guest_is_unknown_and_never_ready ... ok
+test gate::tests::renewal_source_pins ... ok
+test gate::tests::failed_sample_does_not_renew_lease ... ok
+test gate::tests::sampler_left_in_flight_by_a_closed_authorization_does_not_block_the_next_one ... ok
+test gate::tests::spawn_daemon_waits_out_a_pid_without_a_record ... ok
+test gate::tests::a_confirmation_too_old_to_trust_stops_supporting_ready ... ok
+test gate::tests::passing_sample_renews_open_lease ... ok
+test gate::tests::stale_records_retire_but_served_ones_stay ... ok
+test gate::tests::ready_needs_the_guest_to_say_so ... ok
+test gate::tests::status_exposes_wall_open_time_and_lease_remaining ... ok
+test gate::tests::still_owner_flips_when_the_record_is_renamed_over ... ok
+test gate::tests::sync_proxy_revision_accepts_revision_change_only ... ok
+test gate::tests::sync_proxy_revision_rejects_other_changes ... ok
+test gate::tests::on_vsock_the_paths_repair_drops_the_bridge_and_sends_the_material_again ... ok
+test gate::tests::stale_sample_launched_before_close_cannot_convict_the_reopened_gate ... FAILED
+test gate::tests::the_secret_comparison_reads_every_byte ... ok
+test gate::tests::the_watchdog_thread_makes_no_guest_call_itself ... ok
+test gate::tests::truncate_reason_enforces_the_byte_budget ... ok
+test gate::tests::unchanged_sync_is_blind_to_nothing_anchor_drift_closes ... ok
+test gate::tests::unreadable_record_never_degrades_the_bearer_check ... ok
+test gate::tests::the_marker_follows_a_push_the_guest_really_took ... ok
+test gate::tests::watchdog_fuse_source_pins ... ok
+test gate::tests::stale_failed_sample_is_not_a_failure_of_the_new_authorization ... ok
+test gate::tests::stale_passing_sample_cannot_renew_or_shorten_the_new_requirement ... ok
+test gate::tests::what_stood_in_the_way_goes_and_the_file_is_private_either_way ... ok
+test gate::tests::wire_verdict_source_pins ... ok
+test gate::tests::a_guest_that_keeps_losing_its_material_does_not_close_the_gate ... ok
+test gate::tests::missing_guest_route_is_repaired_from_the_guest_users_own_account ... ok
+test gate::tests::watchdog_fused_gate_cuts_the_wire ... ok
+test gate::tests::the_guest_is_probed_only_while_open_and_only_once_the_host_facts_hold ... ok
+test gate::tests::watchdog_does_not_fuse_during_checking ... ok
+test gate::probe::tests::a_data_plane_that_answers_only_slowly_is_squeezed_not_broken ... ok
+test gate::tests::a_dead_tunnel_path_is_raised_again_and_the_guest_core_is_left_alone ... ok
+test gate::tests::a_verdict_of_a_closed_authorization_confirms_nothing_for_the_next ... ok
+test gate::tests::watchdog_fuses_open_gate_when_core_unreachable ... ok
+test gate::probe::tests::a_path_that_answers_only_slowly_is_squeezed_not_broken ... ok
+test gate::probe::tests::the_tunnels_port_refusing_is_told_apart_from_a_path_that_waits ... ok
+test gate::tests::one_squeezed_probe_does_not_restart_a_healthy_core ... ok
+test gate::tests::repairs_spent_and_the_guest_still_broken_the_gate_closes_itself ... ok
+test gate::tests::a_squeezed_path_is_neither_raised_again_nor_given_up_on ... ok
+test gate::tests::open_lease_survives_101_seconds has been running for over 60 seconds
+test gate::tests::open_lease_survives_101_seconds ... ok
+
+failures:
+
+---- gate::tests::stale_sample_launched_before_close_cannot_convict_the_reopened_gate stdout ----
+
+thread 'gate::tests::stale_sample_launched_before_close_cannot_convict_the_reopened_gate' (8148541) panicked at crates/creance-gate/src/gate/tests.rs:1304:34:
+called `Result::unwrap()` on an `Err` value: Os { code: 66, kind: DirectoryNotEmpty, message: "Directory not empty" }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    gate::tests::stale_sample_launched_before_close_cannot_convict_the_reopened_gate
+
+test result: FAILED. 85 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out; finished in 110.52s
+
+error: test failed, to rerun pass `-p creance-gate --lib`
+EXIT=101

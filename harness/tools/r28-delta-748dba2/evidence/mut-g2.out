@@ -1,0 +1,26 @@
+   Compiling creance-vm v0.10.0 (/private/tmp/r28-ws/crates/creance-vm)
+   Compiling creance-proxy v0.10.0 (/private/tmp/r28-ws/crates/creance-proxy)
+   Compiling creance-gate v0.10.0 (/private/tmp/r28-ws/crates/creance-gate)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.87s
+     Running unittests src/lib.rs (target/debug/build/creance-gate/4d5406eb96c8d0e1/out/creance_gate-4d5406eb96c8d0e1)
+
+running 1 test
+test gate::probe::tests::the_give_up_names_the_fault_it_was_spent_on ... FAILED
+
+failures:
+
+---- gate::probe::tests::the_give_up_names_the_fault_it_was_spent_on stdout ----
+
+thread 'gate::probe::tests::the_give_up_names_the_fault_it_was_spent_on' (8196922) panicked at crates/creance-gate/src/gate/probe.rs:1113:13:
+assertion `left == right` failed: NoRoute
+  left: None
+ right: Some(Route)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    gate::probe::tests::the_give_up_names_the_fault_it_was_spent_on
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 86 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p creance-gate --lib`
