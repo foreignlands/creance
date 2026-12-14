@@ -159,6 +159,38 @@ export type ScanLocalResponse = { found: Array<LocalConfig>, };
 
 export type SelectRequest = { node: string, };
 
+export type RemoveSourceRequest = { name: string, };
+
+export type RemovedResponse = { ok: boolean, name: string,
+/**
+ * How many nodes left with the source.
+ */
+nodes: number,
+/**
+ * A core was running and was restarted without those nodes; one that
+ * was stopped is left stopped.
+ */
+core_restarted: boolean, };
+
+export type SourceFailure = { name: string, error: string, };
+
+export type RefreshResponse = {
+/**
+ * The request ran; whether every source came back is in `failed`.
+ */
+ok: boolean, refreshed: number, failed: Array<SourceFailure>, };
+
+export type SecurityCheckStateResponse = {
+/**
+ * A check is running: `POST /api/security-check` attaches to it.
+ */
+running: boolean, run_id?: number,
+/**
+ * The last finished check, kept since the previous serve process too;
+ * `ran_at` says when. `null` until one has run.
+ */
+report: SecurityCheckReport | null, };
+
 export type NetworkVerifyRequest = { node: string, };
 
 export type NetworkVerifyResponse = { ok: boolean, selected: string, ip: string, country: string, bound: string, };

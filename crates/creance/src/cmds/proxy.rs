@@ -116,26 +116,29 @@ pub fn cmd_proxy_import(
     0
 }
 
-pub fn cmd_proxy_refresh() -> i32 {
-    let path = config::config_path();
-    let cfg = match config::load(&path) {
-        Ok(c) => c,
-        Err(e) => return fail(e),
-    };
-    let profile = profile();
-    let store = match creance_proxy::load(&profile) {
-        Ok(s) => s,
-        Err(e) => return fail(e),
-    };
-    let mut refreshed = 0;
+/// What one refresh of every source that carries a URL came to.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RefreshOutcome {
+    pub refreshed: usize,
+    /// The sources that were not refreshed, each with why.
+    pub failed: Vec<(String, String)>,
+}
+
+/// Fetches every source that carries a URL again and imports it under the
+/// store lock. A source whose update would drop the current route keeps its
+/// old nodes and is reported under `failed` (see `Store::import`).
+pub fn refresh_sources(profile: &str, config_path: &str) -> Result<RefreshOutcome, String> {
+    let cfg = config::load(config_path)?;
+    let store = creance_proxy::load(profile)?;
+    let mut outcome = RefreshOutcome::default();
     for source in &store.sources {
         if source.url.is_empty() {
             continue;
         }
-        match creance_proxy::fetch::fetch_subscription(&cfg, &source.url) {
-            Ok(data) => {
-                let outcome = creance_proxy::with_store_lock(&profile, || {
-                    let mut store = creance_proxy::load(&profile)?;
+        let refreshed =
+            creance_proxy::fetch::fetch_subscription(&cfg, &source.url).and_then(|data| {
+                creance_proxy::with_store_lock(profile, || {
+                    let mut store = creance_proxy::load(profile)?;
                     store.import(
                         &source.name,
                         &source.url,
@@ -144,18 +147,76 @@ pub fn cmd_proxy_refresh() -> i32 {
                         source.interval_hours,
                         "refresh",
                     )?;
-                    creance_proxy::save(&profile, &store)
-                });
-                match outcome {
-                    Ok(()) => refreshed += 1,
-                    Err(e) => eprintln!("{}: {e}", source.name),
-                }
-            }
-            Err(e) => eprintln!("{}: {e}", source.name),
+                    creance_proxy::save(profile, &store)
+                })
+            });
+        match refreshed {
+            Ok(()) => outcome.refreshed += 1,
+            Err(e) => outcome.failed.push((source.name.clone(), e)),
         }
     }
-    println!("refreshed {refreshed} source(s)");
-    if refreshed > 0 { 0 } else { 2 }
+    Ok(outcome)
+}
+
+pub fn cmd_proxy_refresh() -> i32 {
+    let outcome = match refresh_sources(&profile(), &config::config_path()) {
+        Ok(o) => o,
+        Err(e) => return fail(e),
+    };
+    for (name, error) in &outcome.failed {
+        eprintln!("{name}: {error}");
+    }
+    println!("refreshed {} source(s)", outcome.refreshed);
+    if outcome.refreshed > 0 { 0 } else { 2 }
+}
+
+/// Removes a source and its nodes. The same order as a selection
+/// (`cmd_proxy_select`): the open gate is revoked first and fatally — the
+/// core is about to lose nodes — then the store and the config change
+/// together, and the next `proxy-start` restarts the core without them.
+/// What removing a source came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Removed {
+    /// How many nodes left with the source.
+    pub nodes: usize,
+    /// A core was running: it was restarted without the removed nodes.
+    pub core_restarted: bool,
+}
+
+/// Removes a source and its nodes, applied the way a selection is
+/// (`cmd_proxy_select`) and then some. A source the current route runs
+/// through is refused before anything happens; then the open gate is revoked
+/// first and fatally — the core is about to lose nodes — and store and config
+/// change together. A running core still lists the removed nodes (`running`
+/// compares the selection, the port and the rules, never the node list), so
+/// it is stopped and started again; a stopped one is left stopped.
+pub fn remove_source(profile: &str, config_path: &str, name: &str) -> Result<Removed, String> {
+    let name = name.trim();
+    creance_proxy::load(profile)?.remove_source(name)?;
+    gate::close_gates(profile)?;
+    let was_running = creance_proxy::service::running(profile, &creance_proxy::load(profile)?);
+    let nodes = creance_proxy::remove_source_and_apply(profile, config_path, name)?;
+    if was_running {
+        creance_proxy::service::stop(profile)?;
+        creance_proxy::start_managed(profile, config_path)?;
+    }
+    Ok(Removed {
+        nodes,
+        core_restarted: was_running,
+    })
+}
+
+pub fn cmd_proxy_remove(name: String) -> i32 {
+    cmd_simple(|| {
+        let profile = profile();
+        let name = name.trim();
+        let removed = remove_source(&profile, &config::config_path(), name)?;
+        println!("removed {name} ({} node(s))", removed.nodes);
+        if removed.core_restarted {
+            println!("the running core was restarted without them");
+        }
+        Ok(())
+    })
 }
 
 /// The managed-core port of this profile (store); the default when no
