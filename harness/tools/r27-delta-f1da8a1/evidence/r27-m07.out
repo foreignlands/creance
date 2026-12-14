@@ -1,0 +1,25 @@
+   Compiling creance-gate v0.10.0 (/Users/shenyiyu/Documents/devin/creance-audit/crates/creance-gate)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.50s
+     Running unittests src/lib.rs (target/debug/build/creance-gate/4d5406eb96c8d0e1/out/creance_gate-4d5406eb96c8d0e1)
+
+running 1 test
+test gate::probe::tests::a_path_that_answers_only_slowly_is_squeezed_not_broken ... FAILED
+
+failures:
+
+---- gate::probe::tests::a_path_that_answers_only_slowly_is_squeezed_not_broken stdout ----
+
+thread 'gate::probe::tests::a_path_that_answers_only_slowly_is_squeezed_not_broken' (7833164) panicked at crates/creance-gate/src/gate/probe.rs:1558:13:
+assertion `left == right` failed: a path that answers only slowly is squeezed, not broken
+  left: "creance-wire-probe v1 noroute\n"
+ right: "creance-wire-probe v1 slow\n"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    gate::probe::tests::a_path_that_answers_only_slowly_is_squeezed_not_broken
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 84 filtered out; finished in 12.16s
+
+error: test failed, to rerun pass `-p creance-gate --lib`
+m07: restored crates/creance-gate/src/gate/probe.rs

@@ -1,0 +1,33 @@
+   Compiling creance-vm v0.10.0 (/Users/shenyiyu/Documents/devin/creance-audit/crates/creance-vm)
+   Compiling creance-proxy v0.10.0 (/Users/shenyiyu/Documents/devin/creance-audit/crates/creance-proxy)
+   Compiling creance-gate v0.10.0 (/Users/shenyiyu/Documents/devin/creance-audit/crates/creance-gate)
+   Compiling creance v0.10.0 (/Users/shenyiyu/Documents/devin/creance-audit/crates/creance)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.45s
+     Running unittests src/lib.rs (target/debug/build/creance/17ce5fdcae2a2459/out/creance-17ce5fdcae2a2459)
+
+running 2 tests
+test agents::tests::the_installer_download_takes_no_setting_from_the_guest_user ... FAILED
+test agents::tests::every_installer_download_is_sealed_against_the_guest_users_settings ... FAILED
+
+failures:
+
+---- agents::tests::the_installer_download_takes_no_setting_from_the_guest_user stdout ----
+
+thread 'agents::tests::the_installer_download_takes_no_setting_from_the_guest_user' (7841012) panicked at crates/creance/src/agents.rs:913:45:
+the sealed download
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- agents::tests::every_installer_download_is_sealed_against_the_guest_users_settings stdout ----
+
+thread 'agents::tests::every_installer_download_is_sealed_against_the_guest_users_settings' (7841011) panicked at crates/creance/src/agents.rs:887:13:
+claude-code: mkdir -p "$HOME/.cache/creance" && f="$(mktemp "$HOME/.cache/creance/install.XXXXXXXX")" && trap 'rm -f "$f"' EXIT && curl -fsSL --connect-timeout 30 -m 120 -o "$f" https://claude.ai/install.sh && { head -n 1 "$f" | grep -q "^#!" || { echo "creance: 安装地址返回的不是脚本，已拒绝执行" >&2; false; }; } && bash "$f"
+
+
+failures:
+    agents::tests::every_installer_download_is_sealed_against_the_guest_users_settings
+    agents::tests::the_installer_download_takes_no_setting_from_the_guest_user
+
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 115 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p creance --lib`
+m16: restored crates/creance/src/agents.rs

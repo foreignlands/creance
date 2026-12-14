@@ -1,0 +1,63 @@
+   Compiling bitflags v2.13.2
+   Compiling syn v3.0.10
+   Compiling utf8parse v0.2.2
+   Compiling colorchoice v1.0.5
+   Compiling anstyle v1.0.14
+   Compiling rustix v1.1.6
+   Compiling is_terminal_polyfill v1.70.2
+   Compiling thiserror v2.0.21
+   Compiling anstyle-query v1.1.5
+   Compiling syn v2.0.119
+   Compiling errno v0.3.15
+   Compiling strsim v0.11.1
+   Compiling termcolor v1.4.1
+   Compiling heck v0.5.0
+   Compiling clap_lex v1.1.2
+   Compiling anstyle-parse v1.0.0
+   Compiling security-framework v3.7.0
+   Compiling anstream v1.0.0
+   Compiling clap_builder v4.6.7
+   Compiling apple-native-keyring-store v1.0.3
+   Compiling keyring v4.2.0
+   Compiling fs4 v1.1.1
+   Compiling ts-rs-macros v12.0.1
+   Compiling synstructure v0.14.0
+   Compiling zerovec-derive v0.11.7
+   Compiling displaydoc v0.2.7
+   Compiling serde_derive v1.0.229
+   Compiling thiserror-impl v2.0.21
+   Compiling clap_derive v4.6.8
+   Compiling zerofrom-derive v0.1.8
+   Compiling yoke-derive v0.8.4
+   Compiling zerofrom v0.1.8
+   Compiling clap v4.6.8
+   Compiling yoke v0.8.4
+   Compiling ts-rs v12.0.1
+   Compiling serde v1.0.229
+   Compiling zerovec v0.11.9
+   Compiling zerotrie v0.2.5
+   Compiling serde_yaml v0.9.34+deprecated
+   Compiling tinystr v0.8.5
+   Compiling potential_utf v0.1.6
+   Compiling icu_collections v2.4.0
+   Compiling icu_locale_core v2.4.0
+   Compiling icu_provider v2.4.0
+   Compiling icu_properties v2.4.0
+   Compiling icu_normalizer v2.4.0
+   Compiling idna_adapter v1.2.2
+   Compiling idna v1.1.0
+   Compiling url v2.5.8
+   Compiling creance-net v0.10.0 (/Users/shenyiyu/Documents/devin/creance-audit/crates/creance-net)
+   Compiling creance-vm v0.10.0 (/Users/shenyiyu/Documents/devin/creance-audit/crates/creance-vm)
+   Compiling creance-proxy v0.10.0 (/Users/shenyiyu/Documents/devin/creance-audit/crates/creance-proxy)
+   Compiling creance-gate v0.10.0 (/Users/shenyiyu/Documents/devin/creance-audit/crates/creance-gate)
+   Compiling creance v0.10.0 (/Users/shenyiyu/Documents/devin/creance-audit/crates/creance)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 7.06s
+     Running unittests src/lib.rs (target/debug/build/creance/17ce5fdcae2a2459/out/creance-17ce5fdcae2a2459)
+
+running 2 tests
+test agents::tests::every_installer_download_is_sealed_against_the_guest_users_settings ... ok
+test agents::tests::the_installer_download_takes_no_setting_from_the_guest_user ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 115 filtered out; finished in 0.06s
+

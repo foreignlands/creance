@@ -1,0 +1,19 @@
+warning: use of deprecated associated function `rustls::ClientConfig::builder`: use `builder_with_provider()` instead
+   --> /Users/shenyiyu/Documents/devin/creance-audit/crates/creance-net/src/egress.rs:616:39
+    |
+616 |                 rustls::ClientConfig::builder()
+    |                                       ^^^^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+
+warning: function `serde_json__to_vec` should have a snake case name
+  --> src/main.rs:25:4
+   |
+25 | fn serde_json__to_vec(e: &Entry) -> Vec<u8> {
+   |    ^^^^^^^^^^^^^^^^^^ help: convert the identifier to snake case: `serde_json_to_vec`
+   |
+   = note: `#[warn(non_snake_case)]` (part of `#[warn(nonstandard_style)]`) on by default
+
+alive(forged)      = false
+victim_alive_after = true
+try_wait           = Ok(Some("exited"))

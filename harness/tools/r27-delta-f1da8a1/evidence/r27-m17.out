@@ -1,0 +1,25 @@
+   Compiling creance-vm v0.10.0 (/Users/shenyiyu/Documents/devin/creance-audit/crates/creance-vm)
+   Compiling creance-proxy v0.10.0 (/Users/shenyiyu/Documents/devin/creance-audit/crates/creance-proxy)
+   Compiling creance-gate v0.10.0 (/Users/shenyiyu/Documents/devin/creance-audit/crates/creance-gate)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.20s
+     Running unittests src/lib.rs (target/debug/build/creance-gate/4d5406eb96c8d0e1/out/creance_gate-4d5406eb96c8d0e1)
+
+running 1 test
+test gate::tests::wire_verdict_source_pins ... FAILED
+
+failures:
+
+---- gate::tests::wire_verdict_source_pins stdout ----
+
+thread 'gate::tests::wire_verdict_source_pins' (7842991) panicked at crates/creance-gate/src/gate/tests.rs:3642:10:
+the snapshot check
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    gate::tests::wire_verdict_source_pins
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 84 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p creance-gate --lib`
+m17: restored crates/creance-gate/src/gate/core.rs

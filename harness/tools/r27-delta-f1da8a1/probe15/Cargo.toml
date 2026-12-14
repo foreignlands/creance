@@ -1,0 +1,9 @@
+[package]
+name = "probe15"
+version = "0.0.0"
+edition = "2021"
+
+[dependencies]
+creance-vm = { path = "../../../../crates/creance-vm" }
+
+[workspace]

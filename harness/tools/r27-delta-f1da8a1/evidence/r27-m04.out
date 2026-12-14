@@ -1,0 +1,39 @@
+   Compiling creance-gate v0.10.0 (/Users/shenyiyu/Documents/devin/creance-audit/crates/creance-gate)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.49s
+     Running unittests src/lib.rs (target/debug/build/creance-gate/4d5406eb96c8d0e1/out/creance_gate-4d5406eb96c8d0e1)
+
+running 2 tests
+test gate::probe::tests::guest_scripts_stay_inside_the_session_users_privileges ... FAILED
+test gate::probe::tests::the_restart_is_polite_first_and_then_sure ... FAILED
+
+failures:
+
+---- gate::probe::tests::guest_scripts_stay_inside_the_session_users_privileges stdout ----
+
+thread 'gate::probe::tests::guest_scripts_stay_inside_the_session_users_privileges' (7828008) panicked at crates/creance-gate/src/gate/probe.rs:1074:9:
+the core gets time to leave on its own: PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+pkill -x -u "$(id -u)" creance-egress 2>/dev/null
+# 给核心两秒钟自己退；停住的、卡死的收不到也退不了，两秒钟后当场结束。
+sleep 0
+pkill -KILL -x -u "$(id -u)" creance-egress 2>/dev/null
+exit 0
+
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- gate::probe::tests::the_restart_is_polite_first_and_then_sure stdout ----
+
+thread 'gate::probe::tests::the_restart_is_polite_first_and_then_sure' (7828009) panicked at crates/creance-gate/src/gate/probe.rs:2349:13:
+assertion `left == right` failed: /bin/sh
+  left: "pkill -x -u 501 creance-egress\nsleep 0\npkill -KILL -x -u 501 creance-egress\n"
+ right: "pkill -x -u 501 creance-egress\nsleep 2\npkill -KILL -x -u 501 creance-egress\n"
+
+
+failures:
+    gate::probe::tests::guest_scripts_stay_inside_the_session_users_privileges
+    gate::probe::tests::the_restart_is_polite_first_and_then_sure
+
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 83 filtered out; finished in 0.44s
+
+error: test failed, to rerun pass `-p creance-gate --lib`
+m04: restored crates/creance-gate/src/gate/probe.rs

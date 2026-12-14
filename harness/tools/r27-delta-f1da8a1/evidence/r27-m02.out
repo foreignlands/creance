@@ -1,0 +1,34 @@
+   Compiling creance-gate v0.10.0 (/Users/shenyiyu/Documents/devin/creance-audit/crates/creance-gate)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.56s
+     Running unittests src/lib.rs (target/debug/build/creance-gate/4d5406eb96c8d0e1/out/creance_gate-4d5406eb96c8d0e1)
+
+running 2 tests
+test gate::probe::tests::guest_scripts_stay_inside_the_session_users_privileges ... FAILED
+test gate::probe::tests::the_restart_is_polite_first_and_then_sure ... FAILED
+
+failures:
+
+---- gate::probe::tests::guest_scripts_stay_inside_the_session_users_privileges stdout ----
+
+thread 'gate::probe::tests::guest_scripts_stay_inside_the_session_users_privileges' (7827166) panicked at crates/creance-gate/src/gate/probe.rs:1061:9:
+assertion `left == right` failed: polite first, then sure
+  left: 1
+ right: 2
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- gate::probe::tests::the_restart_is_polite_first_and_then_sure stdout ----
+
+thread 'gate::probe::tests::the_restart_is_polite_first_and_then_sure' (7827167) panicked at crates/creance-gate/src/gate/probe.rs:2348:13:
+assertion `left == right` failed: /bin/sh
+  left: "pkill -x -u 501 creance-egress\nsleep 2\n"
+ right: "pkill -x -u 501 creance-egress\nsleep 2\npkill -KILL -x -u 501 creance-egress\n"
+
+
+failures:
+    gate::probe::tests::guest_scripts_stay_inside_the_session_users_privileges
+    gate::probe::tests::the_restart_is_polite_first_and_then_sure
+
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 83 filtered out; finished in 0.43s
+
+error: test failed, to rerun pass `-p creance-gate --lib`
+m02: mutant text not found as expected; refusing to blind-replace

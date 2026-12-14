@@ -1,0 +1,86 @@
+   Compiling creance-gate v0.10.0 (/Users/shenyiyu/Documents/devin/creance-audit/crates/creance-gate)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.50s
+     Running unittests src/lib.rs (target/debug/build/creance-gate/4d5406eb96c8d0e1/out/creance_gate-4d5406eb96c8d0e1)
+
+running 2 tests
+test gate::probe::tests::the_confirming_probe_is_the_script_with_the_hosts_line_behind_the_preamble ... FAILED
+test gate::probe::tests::a_data_plane_that_answers_only_slowly_is_squeezed_not_broken ... ok
+
+failures:
+
+---- gate::probe::tests::the_confirming_probe_is_the_script_with_the_hosts_line_behind_the_preamble stdout ----
+
+thread 'gate::probe::tests::the_confirming_probe_is_the_script_with_the_hosts_line_behind_the_preamble' (7828394) panicked at crates/creance-gate/src/gate/probe.rs:1728:9:
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+# 每一步先等 SHORT 秒。复核的那一次（CREANCE_PROBE_CONFIRM=1，由宿主加在上面 PATH 的两行后面）
+# 没等到的再等 LONG 秒：短等不成、长等得成的，是「挤」，不是「坏」（slow）。
+SHORT=5 LONG=20
+WIREFILE="$HOME/.creance-wire"
+say() { echo "creance-wire-probe v1 $1"; exit 0; }
+[ -f "$WIREFILE" ] || say nomaterial
+PORT= AUTH=
+while IFS= read -r line; do
+  case "$line" in
+    PORT=*) PORT=${line#PORT=} ;;
+    AUTH=*) AUTH=${line#AUTH=} ;;
+  esac
+done < "$WIREFILE"
+case "$PORT" in ''|*[!0-9]*) say nomaterial;; esac
+case "$AUTH" in ''|*[!A-Za-z0-9_-]*) say nomaterial;; esac
+routed=2
+command -v ip >/dev/null 2>&1 && { routed=0; case "$(ip -4 route get 1.1.1.1 2>/dev/null)" in *creance0*) routed=1;; esac; }
+# 数据面：不带任何代理设置的请求只能经 TUN 核心出去。参数是这一步最多等几秒，答的是
+# HTTP 状态码。
+data_plane() {
+  curl -q --noproxy '*' -s -m "$1" -o /dev/null -w '%{http_code}' https://1.1.1.1/cdn-cgi/trace 2>/dev/null
+}
+if [ "$routed" != 0 ]; then
+  code=$(data_plane "$SHORT")
+  if [ "$code" = 200 ]; then say route; fi
+  # 复核：短等没等到，再等 LONG 秒。等到了就是挤（slow），不是坏。
+  if [ "$CREANCE_PROBE_CONFIRM" = 1 ]; then
+    code=$(data_plane "$LONG")
+    [ "$code" = 200 ] && say slow
+  fi
+fi
+# 经隧道的一步，绕开客体的出口核心。参数是这一步最多等几秒；凭据经文件描述符交给
+# curl，不出现在命令行上。
+tunnel_step() {
+  curl -q -s -m "$1" --config /dev/fd/3 3<<CFG >/dev/null 2>&1
+proxy = "socks5h://127.0.0.1:$PORT"
+proxy-user = "session:$AUTH"
+url = "https://1.1.1.1/cdn-cgi/trace"
+CFG
+}
+tunnel_step "$SHORT"
+rc=$?
+# 0：经隧道走得通，是客体自己的路由坏了。7：这个端口没人接，或者一接上就被切断——客体的这一头
+# 没有人在服务；这不是挤，不用复核。其余（等到超时的 28、接了连接却不成事的 97……）：隧道、
+# 核心或出口不通，或者只是被挤——复核的那一次才分得开。
+case $rc in
+  0) say noroute ;;
+  7) say notunnel ;;
+esac
+if [ "$CREANCE_PROBE_CONFIRM" = 1 ]; then
+  tunnel_step "$LONG"
+  rc=$?
+  # 这次走通了：是挤（slow），不是坏。
+  [ "$rc" = 0 ] && say slow
+fi
+case $rc in
+  0) say noroute ;;
+  7) say notunnel ;;
+  *) say coredown ;;
+esac
+
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    gate::probe::tests::the_confirming_probe_is_the_script_with_the_hosts_line_behind_the_preamble
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 83 filtered out; finished in 9.22s
+
+error: test failed, to rerun pass `-p creance-gate --lib`
+m05: restored crates/creance-gate/src/gate/probe.rs

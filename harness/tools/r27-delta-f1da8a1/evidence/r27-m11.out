@@ -1,0 +1,23 @@
+   Compiling creance-gate v0.10.0 (/Users/shenyiyu/Documents/devin/creance-audit/crates/creance-gate)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.49s
+     Running unittests src/lib.rs (target/debug/build/creance-gate/4d5406eb96c8d0e1/out/creance_gate-4d5406eb96c8d0e1)
+
+running 1 test
+test gate::probe::tests::missing_material_is_sent_again_as_often_as_it_is_missing_and_never_gives_up ... FAILED
+
+failures:
+
+---- gate::probe::tests::missing_material_is_sent_again_as_often_as_it_is_missing_and_never_gives_up stdout ----
+
+thread 'gate::probe::tests::missing_material_is_sent_again_as_often_as_it_is_missing_and_never_gives_up' (7835669) panicked at crates/creance-gate/src/gate/probe.rs:2244:13:
+missing for the 2th time and not sent again
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    gate::probe::tests::missing_material_is_sent_again_as_often_as_it_is_missing_and_never_gives_up
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 84 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p creance-gate --lib`
+m11: restored crates/creance-gate/src/gate/probe.rs

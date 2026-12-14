@@ -1,0 +1,23 @@
+   Compiling creance-gate v0.10.0 (/Users/shenyiyu/Documents/devin/creance-audit/crates/creance-gate)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.57s
+     Running unittests src/lib.rs (target/debug/build/creance-gate/4d5406eb96c8d0e1/out/creance_gate-4d5406eb96c8d0e1)
+
+running 1 test
+test gate::probe::tests::the_probe_after_a_repair_waits_from_the_repair_not_from_the_last_launch ... FAILED
+
+failures:
+
+---- gate::probe::tests::the_probe_after_a_repair_waits_from_the_repair_not_from_the_last_launch stdout ----
+
+thread 'gate::probe::tests::the_probe_after_a_repair_waits_from_the_repair_not_from_the_last_launch' (7835014) panicked at crates/creance-gate/src/gate/probe.rs:2124:13:
+asked before the restart had time to take effect
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    gate::probe::tests::the_probe_after_a_repair_waits_from_the_repair_not_from_the_last_launch
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 84 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p creance-gate --lib`
+m09: restored crates/creance-gate/src/gate/probe.rs

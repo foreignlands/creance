@@ -1,0 +1,23 @@
+   Compiling creance-vm v0.10.0 (/Users/shenyiyu/Documents/devin/creance-audit/crates/creance-vm)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.55s
+     Running unittests src/lib.rs (target/debug/build/creance-vm/ece734b3663d7c3a/out/creance_vm-ece734b3663d7c3a)
+
+running 1 test
+test pidfile::tests::the_reaper_only_reaps_the_process_the_entry_recorded ... FAILED
+
+failures:
+
+---- pidfile::tests::the_reaper_only_reaps_the_process_the_entry_recorded stdout ----
+
+thread 'pidfile::tests::the_reaper_only_reaps_the_process_the_entry_recorded' (7837405) panicked at crates/creance-vm/src/pidfile.rs:354:9:
+a child was reaped under an entry that does not describe it
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    pidfile::tests::the_reaper_only_reaps_the_process_the_entry_recorded
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 126 filtered out; finished in 1.03s
+
+error: test failed, to rerun pass `-p creance-vm --lib`
+m14: restored crates/creance-vm/src/pidfile.rs

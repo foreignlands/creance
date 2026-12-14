@@ -3,6 +3,11 @@
 | # | 严重度 | 标题 | 攻击面 | 状态 |
 |---|---|---|---|---|
 <!-- NNN | S? | 一句话 | A? | 待修复/已修复(commit)/误报 -->
+| 177 | S5 | D11 收闸原因误导：会话用户反复停核心 → give_up 文案「请重新联网，仍未恢复时重启环境」——联网是好的、重启环境只赶走 stopper 一时；看门狗握有 restart 计数旁证却与真断网共用同一条 WIRE_GIVE_UP 文案（restopper.log 核对） | C3/gate 看门狗/F-159 修复面 | 新发现（r10；静态+主会话实机证据） |
+| 176 | S5 | region::flags 的 find(...)? 在无效旗对（AA/ZZ/XK 等 7 个组合）上把 None 当「迭代结束」：🇦🇦🇯🇵 读成 None 丢掉 JP；仅显示字段、方向少报。性能面已核：contains_word 线性无回溯爆炸+节点名 240B 封顶，无 DoS | C.1/3764ff3 轻审 | 新发现（r10；静态） |
+| 175 | S5 | F-169 覆盖面残留：reap_orphans 的 SIGTERM 不收割（孤儿若是自己 spawn 的孩子→僵尸挂到守护进程退出）+ Linux launch_supervised std::mem::forget 与 stop_local 同病；macOS launchd 不受影响。量级：无 fd 噪音级 | C3/进程生命周期 | 新发现（r10；静态） |
+| 174 | S5 | F-021 回归测试 forged_start_token_never_kills_a_victim 有 kill→assert 竞态：stop() 后立即 try_wait 跑赢子进程死亡调度——删令牌校验的变异体（m15 signal() 只查 signal_alive、m15b 无条件 kill）5/5 绿，加 300ms 或无害 ps 调用即红；独立探针证明变异确实杀了受害者。保护无恙、钉子漏 | C3/pidfile 令牌防线 | 新发现（r10；变异+探针复现） |
+| 173 | S4 | F-170 复核形态可被会话用户时间博弈成永久 slow：与探针同 uid 可见探针进程，冻核心让普通探针报 fault、在复核长步 5-25s 窗口放开→slow 清 streak、不修复、give_up 永不触达；wire 文案把「被人为断网」说成「下载挤占」。无越权出网，纯观测/自愈被压制 | C3/gate 看门狗/F-170 修复面 | 新发现（r10；静态时序，开闸复验未做） |
 | 172 | S5 | 安装器下载 curl 无 -q：会话用户可预置 ~/.curlrc 让安装器「说」选定的网络错误（host 侧机制复现 curl: (7)），面板 hint 被引向「通路断/闸关」；探针面同通道已被 -q 封（F-149），安装器面未封 | D 面/F-163 修复面 | 新发现（r9；机制层复现） |
 | 171 | S5 | vsock 形态 retunnel 空转：tunnel.pid 不存在、vbridge 不重建，CoreDown/NoTunnel 的修复三次什么都不做然后收闸；真正可能治病的动作（重推 wire 材料/重建桥）不在 Fault::Path 的动作集里——静态推演，无 Linux 实机 | C3/gate 看门狗/F-159 修复面 | 新发现（r9；静态） |
 | 170 | S4 | CoreDown「挤/坏不分」撞上 retunnel：持续下载挤压 ~90s 内连续两次 28/97 ×3 组→误杀健康隧道三次→give_up 收闸——F-160 的挤压病移位成「误杀隧道→收闸」；判据改进方向：隧道步延迟/宿主侧负载（静态算术，未实机复现挤压） | C3/gate 看门狗/F-159+F-160 修复面 | 新发现（r9；算术 + 代码） |

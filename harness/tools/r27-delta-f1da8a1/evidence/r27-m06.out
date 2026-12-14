@@ -1,0 +1,35 @@
+   Compiling creance-gate v0.10.0 (/Users/shenyiyu/Documents/devin/creance-audit/crates/creance-gate)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.50s
+     Running unittests src/lib.rs (target/debug/build/creance-gate/4d5406eb96c8d0e1/out/creance_gate-4d5406eb96c8d0e1)
+
+running 1 test
+test gate::probe::tests::a_data_plane_that_answers_only_slowly_is_squeezed_not_broken ... FAILED
+
+failures:
+
+---- gate::probe::tests::a_data_plane_that_answers_only_slowly_is_squeezed_not_broken stdout ----
+
+thread 'gate::probe::tests::a_data_plane_that_answers_only_slowly_is_squeezed_not_broken' (7832824) panicked at crates/creance-gate/src/gate/probe.rs:1433:9:
+data_plane() {
+  curl -q --noproxy '*' -s -m "$1" -o /dev/null -w '%{http_code}' https://1.1.1.1/cdn-cgi/trace 2>/dev/null
+}
+if [ "$routed" != 0 ]; then
+  code=$(data_plane "$SHORT")
+  if [ "$code" = 200 ]; then say route; fi
+  # 复核：短等没等到，再等 LONG 秒。等到了就是挤（slow），不是坏。
+  if [ "$CREANCE_PROBE_CONFIRM" = 1 ]; then
+    code=$(data_plane "$LONG")
+    [ "$code" = 200 ] && say route
+  fi
+fi
+
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    gate::probe::tests::a_data_plane_that_answers_only_slowly_is_squeezed_not_broken
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 84 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p creance-gate --lib`
+m06: restored crates/creance-gate/src/gate/probe.rs

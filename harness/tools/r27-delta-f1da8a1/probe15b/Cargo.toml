@@ -1,0 +1,13 @@
+[package]
+name = "probe15b"
+version = "0.0.0"
+edition = "2021"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+creance-vm = { path = "../../../../crates/creance-vm" }
+serde_json = "1"
+
+[workspace]

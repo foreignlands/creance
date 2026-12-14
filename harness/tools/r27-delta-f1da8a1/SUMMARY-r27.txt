@@ -1,0 +1,38 @@
+r27 mutation run — round 10 independent redo over 33f8463 (audit branch at bca1ee0,
+same code as main 748dba2 for these files). 2026-12-14/15, Homebrew cargo 1.100.1,
+macOS 27.2 arm64. Runner: runs27.sh + mutate27.py (each literal must match exactly
+once; restore verified by `git diff --quiet -- crates` after every mutant).
+
+clean baselines (pre-mutation, same filters): gate 11 passed / vm 3 passed /
+creance 2 passed — evidence/r27-clean-*.out.
+
+id   file        injected (old -> new, one-way back to the pre-fix behaviour)      red on intended?
+m01  probe.rs    RESTART_SCRIPT TERM pkill drops -x (no exact-name match)          YES: polite_first_then_sure + guest_scripts_stay_inside
+m02  probe.rs    RESTART_SCRIPT KILL line deleted (polite only)                    YES: same two (restore text check refused `exit 0` as
+                                                                                       non-unique; backstop `git checkout --` restored; log r27-m02.out)
+m03  probe.rs    KILL pkill drops -x                                               YES: same two
+m04  probe.rs    sleep 2 -> sleep 0 (no grace before SIGKILL)                      YES: same two
+m05  probe.rs    probe_script drops the host's CREANCE_PROBE_CONFIRM=1 line        YES: confirming_probe_is_script_with_hosts_line (+data_plane)
+m06  probe.rs    data-plane confirm arm `say slow` -> `say route`                  YES: a_data_plane_that_answers_only_slowly_is_squeezed_not_broken
+m07  probe.rs    tunnel confirm arm `say slow` -> `say noroute`                    YES: a_path_that_answers_only_slowly_is_squeezed_not_broken
+m08  probe.rs    fault_of: Slow becomes Some((Fault::Path, true))                  YES: a_squeezed_path_is_no_fault_and_the_probe_after_a_fault_waits_longer
+m09  probe.rs    tick: drop `self.ticks = 0` on the restart arm (the bug the
+                 real machine caught; wait again counted from last launch)         YES: the_probe_after_a_repair_waits_from_the_repair_not_from_the_last_launch
+m10  probe.rs    written_off 4*confirm_wait -> 2*                                  YES: a_confirming_probe_is_written_off_only_once_it_can_no_longer_be_waiting
+m11  probe.rs    may_repush spacing 20s -> 3600s (re-send effectively dead)        YES: missing_material_is_sent_again_as_often_as_it_is_missing_and_never_gives_up
+m12  mod.rs      close(): drop the closed-early-return (re-advance epoch)          YES: a_closed_gate_is_not_closed_again_and_a_snapshot_never_answers_for_another_authorization
+m13  tunnel.rs   stop_now drops reap_later                                         YES: a_tunnel_that_was_stopped_is_reaped_not_left_as_a_zombie
+m14  pidfile.rs  reap_later: `still_ours` forced true (reap under any entry)       YES: the_reaper_only_reaps_the_process_the_entry_recorded
+m15  pidfile.rs  signal(): `if entry_alive` -> `if signal_alive` (drop the
+                 start-token proof)                                                SURVIVED — see FINDING-174 (test race; probe15 proves the
+                                                                                   mutant kills; probe15b + ps-delay variants go red)
+m16  agents.rs   installer curl drops `-q --noproxy '*'`                           YES: every_installer_download_is_sealed + the_installer_download_takes_no_setting
+m17  core.rs     watchdog drops `if !inner.open_under(epoch) { continue; }`        YES (source pin only): wire_verdict_source_pins — no behavioural
+                                                                                   test covers the guard (probe.rs epoch filtering is the behavioural
+                                                                                   line and has its own tests)
+
+16/17 red on intended tests; 1 survived via a racy regression test (FINDING-174).
+Per-mutant full logs: evidence/r27-<id>.out. Tree byte-identical after every run.
+Cross-check vs main session's mutation-r15 (48 mutants): overlapping areas agree
+(their p/m/c/t/a sets red on the same intended tests); my set adds signal()-token,
+sleep-grace, may_repush-clock and close-idempotence literals they did not mutate.

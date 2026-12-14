@@ -1,0 +1,23 @@
+   Compiling creance-gate v0.10.0 (/Users/shenyiyu/Documents/devin/creance-audit/crates/creance-gate)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.54s
+     Running unittests src/lib.rs (target/debug/build/creance-gate/4d5406eb96c8d0e1/out/creance_gate-4d5406eb96c8d0e1)
+
+running 1 test
+test gate::probe::tests::a_confirming_probe_is_written_off_only_once_it_can_no_longer_be_waiting ... FAILED
+
+failures:
+
+---- gate::probe::tests::a_confirming_probe_is_written_off_only_once_it_can_no_longer_be_waiting stdout ----
+
+thread 'gate::probe::tests::a_confirming_probe_is_written_off_only_once_it_can_no_longer_be_waiting' (7835319) panicked at crates/creance-gate/src/gate/probe.rs:2180:9:
+assertion failed: !ps.tick(0, true, launched + stuck + 4 * long).launch
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    gate::probe::tests::a_confirming_probe_is_written_off_only_once_it_can_no_longer_be_waiting
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 84 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p creance-gate --lib`
+m10: restored crates/creance-gate/src/gate/probe.rs
