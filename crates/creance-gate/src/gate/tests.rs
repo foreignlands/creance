@@ -209,7 +209,7 @@ fn gate_lifecycle_over_the_private_socket() {
     let raw = call_raw(&record, &stale.to_string()).unwrap();
     assert!(raw.0.starts_with("409"), "{raw:?}");
     assert_eq!(client.status().unwrap().state, GateState::Closed);
-    fs::remove_dir_all(&profile).unwrap();
+    remove_profile(&profile);
 }
 
 #[test]
@@ -264,7 +264,7 @@ fn stale_records_retire_but_served_ones_stay() {
     assert!(!retire_stale_record(&instance_dir), "served record stays");
     assert!(Path::new(&record_path).exists());
     drop(handle);
-    fs::remove_dir_all(&profile).unwrap();
+    remove_profile(&profile);
 }
 
 #[test]
@@ -298,7 +298,7 @@ fn still_owner_flips_when_the_record_is_renamed_over() {
     fs::write(&record_path, b"not json").unwrap();
     assert!(!handle.gate.still_owner(), "garbage record: hold back");
     drop(handle);
-    fs::remove_dir_all(&profile).unwrap();
+    remove_profile(&profile);
 }
 
 #[test]
@@ -362,7 +362,7 @@ fn daemon_serving_distinguishes_slow_from_dead() {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     fs::remove_dir_all(&frozen_dir).unwrap();
-    fs::remove_dir_all(&profile).unwrap();
+    remove_profile(&profile);
 }
 
 #[test]
@@ -398,7 +398,7 @@ fn disowned_handle_drop_leaves_the_successors_record() {
         Path::new(&record_path).exists(),
         "a disowned drop must not delete the winner's record"
     );
-    fs::remove_dir_all(&profile).unwrap();
+    remove_profile(&profile);
 }
 
 #[test]
@@ -444,7 +444,7 @@ fn spawn_daemon_waits_out_a_pid_without_a_record() {
     let _ = std::fs::remove_file(creance_vm::pidfile::proxy_pid_file(&profile, "gate.pid"));
     let _ = bystander.kill();
     let _ = bystander.wait();
-    fs::remove_dir_all(&profile).unwrap();
+    remove_profile(&profile);
 }
 
 #[test]
@@ -504,7 +504,7 @@ fn unreadable_record_never_degrades_the_bearer_check() {
     assert_eq!(status(""), "403", "no credential stays refused");
     assert_eq!(status(&record.token), "200", "holder unaffected");
     drop(handle);
-    fs::remove_dir_all(&profile).unwrap();
+    remove_profile(&profile);
 }
 
 #[test]
@@ -580,7 +580,7 @@ fn gate_rejects_missing_auth_and_bad_hosts() {
         body
     ));
     assert!(got.starts_with("200"));
-    fs::remove_dir_all(&profile).unwrap();
+    remove_profile(&profile);
 }
 
 #[test]
@@ -619,7 +619,7 @@ fn sync_proxy_revision_accepts_revision_change_only() {
         Err(e) => panic!("SYNC-DEBUG err: {e}"),
     }
     let _ = store;
-    fs::remove_dir_all(&profile).unwrap();
+    remove_profile(&profile);
 }
 
 #[test]
@@ -679,7 +679,7 @@ fn unchanged_sync_is_blind_to_nothing_anchor_drift_closes() {
     config::write_private_config(&config_path, &restored).unwrap();
     client.sync_proxy_revision().unwrap();
     drop(handle);
-    fs::remove_dir_all(&profile).unwrap();
+    remove_profile(&profile);
 }
 
 #[test]
@@ -707,7 +707,7 @@ fn sync_proxy_revision_rejects_other_changes() {
         err.contains("需要重启环境") || err.contains("HTTP 409"),
         "{err}"
     );
-    fs::remove_dir_all(&profile).unwrap();
+    remove_profile(&profile);
 }
 
 #[test]
@@ -793,7 +793,7 @@ fn watchdog_fuses_open_gate_when_core_unreachable() {
     drop(inner);
     drop(handle);
     drop(listener);
-    fs::remove_dir_all(&profile).unwrap();
+    remove_profile(&profile);
 }
 
 /// 租期续约变异钉（阻塞项 1 修复）：Open 态闸的 90s 租期是死手开关，
@@ -989,7 +989,7 @@ fn passing_sample_renews_open_lease() {
     );
     drop(inner);
     drop(handle);
-    fs::remove_dir_all(&profile).unwrap();
+    remove_profile(&profile);
 }
 
 #[test]
@@ -1043,7 +1043,7 @@ fn open_lease_survives_101_seconds() {
         );
     }
     drop(handle);
-    fs::remove_dir_all(&profile).unwrap();
+    remove_profile(&profile);
 }
 
 #[test]
@@ -1072,7 +1072,7 @@ fn open_lease_soak_five_minutes() {
         );
     }
     drop(handle);
-    fs::remove_dir_all(&profile).unwrap();
+    remove_profile(&profile);
 }
 
 #[test]
@@ -1115,7 +1115,7 @@ fn failed_sample_does_not_renew_lease() {
     assert!(inner.reason.contains("租期"), "{:?}", inner.reason);
     drop(inner);
     drop(handle);
-    fs::remove_dir_all(&profile).unwrap();
+    remove_profile(&profile);
 }
 
 #[test]
@@ -1150,7 +1150,7 @@ fn convicting_sample_closes_instead_of_renewing() {
     assert!(inner_state.0);
     assert!(inner_state.1.contains("US → DE"), "{}", inner_state.1);
     drop(handle);
-    fs::remove_dir_all(&profile).unwrap();
+    remove_profile(&profile);
 }
 
 #[test]
@@ -1183,7 +1183,7 @@ fn no_baseline_means_no_samples_no_renewal() {
     };
     assert!(state, "baseline-less reports must not renew");
     drop(handle);
-    fs::remove_dir_all(&profile).unwrap();
+    remove_profile(&profile);
 }
 
 #[test]
@@ -1218,7 +1218,7 @@ fn no_baseline_never_launches_a_sampler() {
     );
     drop(inner);
     drop(handle);
-    fs::remove_dir_all(&profile).unwrap();
+    remove_profile(&profile);
 }
 
 #[test]
@@ -1243,7 +1243,7 @@ fn sampler_left_in_flight_by_a_closed_authorization_does_not_block_the_next_one(
     );
     drop(ev);
     drop(handle);
-    fs::remove_dir_all(&profile).unwrap();
+    remove_profile(&profile);
 }
 
 #[test]
@@ -1301,7 +1301,7 @@ fn stale_sample_launched_before_close_cannot_convict_the_reopened_gate() {
     );
     drop(inner);
     drop(handle);
-    fs::remove_dir_all(&profile).unwrap();
+    remove_profile(&profile);
 }
 
 #[test]
@@ -1344,7 +1344,7 @@ fn stale_passing_sample_cannot_renew_or_shorten_the_new_requirement() {
     assert_eq!(ev.streak_epoch, lock_or_recover(&handle.gate.inner).epoch);
     drop(ev);
     drop(handle);
-    fs::remove_dir_all(&profile).unwrap();
+    remove_profile(&profile);
 }
 
 #[test]
@@ -1380,7 +1380,7 @@ fn hard_cap_closes_the_gate_however_many_samples_renew() {
     );
     assert!(reason.contains("硬上限"), "{reason}");
     drop(handle);
-    fs::remove_dir_all(&profile).unwrap();
+    remove_profile(&profile);
 }
 
 #[test]
@@ -1426,7 +1426,7 @@ fn stale_failed_sample_is_not_a_failure_of_the_new_authorization() {
     }
     assert_eq!(lock_or_recover(&handle.gate.evidence).streak, 1);
     drop(handle);
-    fs::remove_dir_all(&profile).unwrap();
+    remove_profile(&profile);
 }
 
 #[test]
@@ -1542,7 +1542,7 @@ fn watchdog_does_not_fuse_during_checking() {
     );
     drop(inner);
     drop(handle);
-    fs::remove_dir_all(&profile).unwrap();
+    remove_profile(&profile);
 }
 
 #[test]
@@ -1608,7 +1608,7 @@ fn watchdog_fused_gate_cuts_the_wire() {
         let _ = wire.kill();
         let _ = wire.wait();
     }
-    fs::remove_dir_all(&profile).unwrap();
+    remove_profile(&profile);
 }
 
 /// A guest that takes material and then holds the answer until told to let
@@ -1761,7 +1761,7 @@ fn a_held_push_does_not_stop_the_watchdog_from_fusing_and_cutting() {
     guest.release();
     drop(handle);
     drop(wire);
-    fs::remove_dir_all(&profile).unwrap();
+    remove_profile(&profile);
 }
 
 #[test]
@@ -1843,7 +1843,7 @@ fn a_push_waits_its_turn_and_the_marker_follows_the_answer() {
         "a refused push must not be recorded as taken"
     );
     drop(handle);
-    fs::remove_dir_all(&profile).unwrap();
+    remove_profile(&profile);
 }
 
 #[test]
@@ -1884,7 +1884,7 @@ fn a_push_of_a_superseded_daemon_leaves_the_marker_alone() {
         "a superseded daemon recorded its material as taken"
     );
     drop(handle);
-    fs::remove_dir_all(&profile).unwrap();
+    remove_profile(&profile);
 }
 
 #[test]
@@ -3090,10 +3090,33 @@ fn wire_stays_out_of(handle: &GateHandle, unwanted: WireState, for_: Duration) {
     }
 }
 
+/// Takes a profile away at the end of a test. Dropping the handle asks the
+/// watchdog and sampling threads to stop; it does not wait for them, and one
+/// may still be writing its last sample here. Under load that met
+/// `remove_dir_all` between its listing and its unlinking, and a green test
+/// went red on `DirectoryNotEmpty` (F-182). So the writers are waited for;
+/// a directory that stays busy is left behind and said so, not failed on.
+fn remove_profile(profile: impl AsRef<std::path::Path>) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        match fs::remove_dir_all(profile.as_ref()) {
+            Ok(()) => return,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+            Err(_) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(e) => {
+                eprintln!("{} was left behind: {e}", profile.as_ref().display());
+                return;
+            }
+        }
+    }
+}
+
 fn teardown(handle: GateHandle, profile: &str, pid_file: &str) {
     let _ = fs::remove_file(pid_file);
     drop(handle);
-    fs::remove_dir_all(profile).unwrap();
+    remove_profile(profile);
 }
 
 /// Whether the tunnel's pid file names no live process any more.
