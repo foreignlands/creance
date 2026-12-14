@@ -1,0 +1,33 @@
+Mutation run r9 — round-9 re-run on the PINNED code (git archive of
+audit/2026-12-15-r9, whose crates/ is byte-identical to f1da8a1; verified:
+`git diff --stat f1da8a1 083d139 -- crates/ app/ ui/ scripts/` is empty).
+Runner runs-r9.sh + mutate-r9.py (exact literals, each must match exactly
+once or the variant is refused), under-alarm.sh 900s per run. c1/c3/c4/c7/
+c8/c9/c12/w1/w2/s1/s2 are re-runs of the main session's r13 definitions;
+x1/x2/x3 are round-9 additions. Red = the named test failed; a red only
+counts on the intended test.
+
+clean: ok.27 passed; 0 failed (gate) + ok.1 passed; 0 failed (tunnel) | green
+c1: one probe's word is enough (confirm bypass) | RED: probe::tick_judges_only_answers_of_the_current_authorization probe::one_probe_saying_broken_touches_nothing probe::a_verdict_of_the_authorization_before_counts_for_no_streak probe::repairs_spent_and_still_broken_the_watchdog_is_told_to_give_up gate::wire_verdict_source_pins gate::missing_guest_route_is_repaired_from_the_guest_users_own_account gate::a_dead_tunnel_path_is_raised_again_and_the_guest_core_is_left_alone gate::one_squeezed_probe_does_not_restart_a_healthy_core
+c3: a streak carries across a different verdict | RED: probe::repairs_spent_and_still_broken_the_watchdog_is_told_to_give_up probe::one_probe_saying_broken_touches_nothing
+c4: a streak carries across authorizations | RED: probe::repairs_spent_and_still_broken_the_watchdog_is_told_to_give_up probe::a_verdict_of_the_authorization_before_counts_for_no_streak
+c7: never told to give up | RED: probe::repairs_spent_and_still_broken_the_watchdog_is_told_to_give_up gate::repairs_spent_and_the_guest_still_broken_the_gate_closes_itself
+c8: a dead tunnel "repaired" by restarting the guest's core | RED: probe::one_probe_saying_broken_touches_nothing gate::wire_verdict_source_pins gate::a_dead_tunnel_path_is_raised_again_and_the_guest_core_is_left_alone
+c9: round-8 behavior (CoreDown/NoTunnel counted, no repair) | RED: probe::one_probe_saying_broken_touches_nothing probe::repairs_spent_and_still_broken_the_watchdog_is_told_to_give_up gate::wire_verdict_source_pins gate::a_dead_tunnel_path_is_raised_again_and_the_guest_core_is_left_alone
+c12: curl 7 not told apart (notunnel -> coredown) | RED: probe::the_guest_scripts_run_on_the_administrators_path gate::wire_verdict_source_pins probe::the_tunnels_port_refusing_is_told_apart_from_a_path_that_waits
+x1: landed slot may not be displaced by a later same-epoch answer (<= -> <) | RED: probe::a_late_answer_of_an_earlier_authorization_displaces_nothing gate::wire_verdict_source_pins  [round-9: the slot's epoch ordering IS pinned]
+x2: a landed answer no longer clears the in-flight marker | RED: gate::missing_guest_route_is_repaired_from_the_guest_users_own_account gate::one_squeezed_probe_does_not_restart_a_healthy_core gate::a_dead_tunnel_path_is_raised_again_and_the_guest_core_is_left_alone gate::a_verdict_of_a_closed_authorization_confirms_nothing_for_the_next gate::repairs_spent_and_the_guest_still_broken_the_gate_closes_itself  [round-9: the clearing is load-bearing and gated by 5 behavior tests; the exact stale-landing interleaving of finding 165 is not directly pinned]
+x3: give-up without the budget being spent (else if exhausted -> else) | RED: probe::repairs_spent_and_still_broken_the_watchdog_is_told_to_give_up gate::wire_verdict_source_pins  [round-9: "a repair that is merely not due yet closes nothing" IS pinned]
+w1: told to give up, the gate stays open | RED: gate::repairs_spent_and_the_guest_still_broken_the_gate_closes_itself
+w2: the tunnel is left alone (stop_now never called) | RED: gate::wire_verdict_source_pins gate::watchdog_fuse_source_pins gate::a_dead_tunnel_path_is_raised_again_and_the_guest_core_is_left_alone
+s1: polite SIGTERM instead of SIGKILL | RED: tunnel::stop_now_ends_even_a_tunnel_that_ignores_a_polite_signal
+s2: kill whatever the pid file names, proof or no proof | RED: tunnel::stop_now_ends_even_a_tunnel_that_ignores_a_polite_signal
+
+Raw outputs: r9-<variant>.out in this directory. Drive log: drive-r9.log
+(started 02:22, done 02:25, 2026-12-15).
+
+Extra round-9 behavior probe (not a mutation): extra-nomaterial-giveup.sh
+adds one test to a scratch copy — three NoMaterial verdicts heal (re-push),
+the budget is exhausted, and the FOURTH deletion makes the watchdog close
+the owner's gate. Result: ok, 1 passed (deterministic, no sleeps). This is
+finding 166's path (a).

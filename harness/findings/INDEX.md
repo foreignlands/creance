@@ -3,6 +3,14 @@
 | # | 严重度 | 标题 | 攻击面 | 状态 |
 |---|---|---|---|---|
 <!-- NNN | S? | 一句话 | A? | 待修复/已修复(commit)/误报 -->
+| 172 | S5 | 安装器下载 curl 无 -q：会话用户可预置 ~/.curlrc 让安装器「说」选定的网络错误（host 侧机制复现 curl: (7)），面板 hint 被引向「通路断/闸关」；探针面同通道已被 -q 封（F-149），安装器面未封 | D 面/F-163 修复面 | 新发现（r9；机制层复现） |
+| 171 | S5 | vsock 形态 retunnel 空转：tunnel.pid 不存在、vbridge 不重建，CoreDown/NoTunnel 的修复三次什么都不做然后收闸；真正可能治病的动作（重推 wire 材料/重建桥）不在 Fault::Path 的动作集里——静态推演，无 Linux 实机 | C3/gate 看门狗/F-159 修复面 | 新发现（r9；静态） |
+| 170 | S4 | CoreDown「挤/坏不分」撞上 retunnel：持续下载挤压 ~90s 内连续两次 28/97 ×3 组→误杀健康隧道三次→give_up 收闸——F-160 的挤压病移位成「误杀隧道→收闸」；判据改进方向：隧道步延迟/宿主侧负载（静态算术，未实机复现挤压） | C3/gate 看门狗/F-159+F-160 修复面 | 新发现（r9；算术 + 代码） |
+| 169 | S5 | stop_now 杀完不收割：被 SIGKILL 的隧道 ssh 成 daemon 名下僵尸直到守护进程退出（entry_alive 的 waitpid 只在恰好对该 pid 调用时收割，pid 文件已删无人再调）；主会话日志 +77s「kill -0 对僵尸成功」实证——外部 kill -0/ps 探测被僵尸骗过 | C3/gate 看门狗/F-159 修复面 | 新发现（r9；静态 + 主会话日志交叉实证） |
+| 168 | S5 | close() 不幂等 × give_up 与 serve 收闸的竞窗：看门狗 288 行旧快照期间 serve 线程关闸，567 行再收一次——epoch 双推进、reason 被覆盖成 WIRE_GIVE_UP（人关的被写成「自动修复没有成功」）、closed 双计；反向窗口可把刚开的新授权立刻收掉。既有钉只盖看门狗自身 | C3/gate 看门狗/F-159 修复面 | 新发现（r9；静态） |
+| 167 | S4 | RESTART_SCRIPT 的 SIGTERM 治不了 STOPPED 核心（客体 Linux 上 SIGTERM 挂到 SIGCONT）——修复对它要治的病症（wedge/freeze）不对症，必然烧完预算走到收闸；freezecore/stall 实机日志佐证（restart 计数递增、核心 T 状态不变）。修法：pkill -KILL，既有钉不拦 | C3/gate 看门狗/F-160 修复面 | 新发现（r9；静态 + 主会话实机佐证） |
+| 166 | S4 | 客体会话用户有了确定性收业主闸的通道：删 ~/.creance-wire 四次（NoMaterial 单次即修且占共享预算，probe 级确定性复现 r9 补充测试 ok）或 SIGSTOP 自己的核心（SIGTERM 修复无效，实机演示）→ give_up 收闸。方向 fail-closed 正确、reason 如实，但每循环 ~1 分钟即可让业主重新走 gate-open；预算按修法分账或明示接受，业主拍板 | C3/gate 看门狗/F-159 修复面 | 新发现（r9；probe 级复现 + 主会话实机日志） |
+| 165 | S5 | 探针「连续」核验通过（said_in_a_row 按 (epoch,verdict)，c3/c4 红）；两处无钉边角：landed 单槽在 stuck 写弃后重叠时丢中间答案（只延迟确认、不虚增 streak；x1 红证明槽位代际顺序有钉）；写弃清理按 epoch 匹配会放行同授权双探针并发（x2 红证明清理被 5 个行为测试间接钉住，确切交错无钉） | C3/gate 看门狗/F-160 修复面 | 新发现（r9；静态 + 变异 x1/x2） |
 | 164 | S5 | F-158 测试卫生三项：until_taken 窗口边界 `<`→`<=` 变异绿（上界「窗口+一次预算」无钉）、行为测试真 sleep 60ms 在慢机可假红（tries>=3 断言）、F-156 的 umask 077 只对新建生效（存量宽松 mode 的 ~/.creance-gate 刷新内容后保持原 mode，回读/marker 照常） | C3/F-156+F-158 修复面 | 新发现（r8；m1 变异 + 静态） |
 | 163 | S5 | 面板安装器失败呈现三病：「检查 guest 出口连通性」无条件追加（arm64 缺 bzip2 的失败也说网络）、只回显最后一行 140 字符（opencode 那次只剩 curl 进度条碎片）、goose 在 arm64 结构性装不成仍照常提供且 note 不提 | D 面/F-153 修复面 | 新发现（r8；主会话两次实机日志 + serve.rs:1060-1072 核对） |
 | 162 | S5 | up 侧 landing 的 after 参数无守护：注入 vsock 标记+forwarder 重启（F-A1 ssh -R 端口打架形态）后 creance-gate 66 + creance 103 全绿——「up 用不带重启的那段」只是注释；看门狗侧同形状有钉 | C3/F-158 修复面 | 新发现（r8；变异 m2 全套件绿坐实） |

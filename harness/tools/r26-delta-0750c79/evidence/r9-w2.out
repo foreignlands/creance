@@ -1,0 +1,48 @@
+   Compiling creance-net v0.10.0 (/private/tmp/r9-mut/ws/crates/creance-net)
+   Compiling creance-vm v0.10.0 (/private/tmp/r9-mut/ws/crates/creance-vm)
+   Compiling creance-proxy v0.10.0 (/private/tmp/r9-mut/ws/crates/creance-proxy)
+   Compiling creance-gate v0.10.0 (/private/tmp/r9-mut/ws/crates/creance-gate)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.87s
+     Running unittests src/lib.rs (/tmp/r9-mut/target/debug/build/creance-gate/4d5406eb96c8d0e1/out/creance_gate-4d5406eb96c8d0e1)
+
+running 8 tests
+test gate::tests::wire_verdict_source_pins ... FAILED
+test gate::tests::watchdog_fuse_source_pins ... FAILED
+test gate::tests::missing_material_in_the_guest_is_sent_again ... ok
+test gate::tests::missing_guest_route_is_repaired_from_the_guest_users_own_account ... ok
+test gate::tests::a_dead_tunnel_path_is_raised_again_and_the_guest_core_is_left_alone ... FAILED
+test gate::tests::a_verdict_of_a_closed_authorization_confirms_nothing_for_the_next ... ok
+test gate::tests::one_squeezed_probe_does_not_restart_a_healthy_core ... ok
+test gate::tests::repairs_spent_and_the_guest_still_broken_the_gate_closes_itself ... ok
+
+failures:
+
+---- gate::tests::wire_verdict_source_pins stdout ----
+
+thread 'gate::tests::wire_verdict_source_pins' (7107633) panicked at crates/creance-gate/src/gate/tests.rs:3445:5:
+assertion failed: core.contains("creance_vm::tunnel::stop_now(&watchdog.profile_dir);")
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- gate::tests::watchdog_fuse_source_pins stdout ----
+
+thread 'gate::tests::watchdog_fuse_source_pins' (7107632) panicked at crates/creance-gate/src/gate/tests.rs:2334:5:
+assertion `left == right` failed: the tunnel is raised again by stopping it outright, once
+  left: 0
+ right: 1
+
+---- gate::tests::a_dead_tunnel_path_is_raised_again_and_the_guest_core_is_left_alone stdout ----
+
+thread 'gate::tests::a_dead_tunnel_path_is_raised_again_and_the_guest_core_is_left_alone' (7107626) panicked at crates/creance-gate/src/gate/tests.rs:3238:9:
+assertion `left == right` failed
+  left: 2
+ right: 1
+
+
+failures:
+    gate::tests::a_dead_tunnel_path_is_raised_again_and_the_guest_core_is_left_alone
+    gate::tests::watchdog_fuse_source_pins
+    gate::tests::wire_verdict_source_pins
+
+test result: FAILED. 5 passed; 3 failed; 0 ignored; 0 measured; 65 filtered out; finished in 12.99s
+
+error: test failed, to rerun pass `-p creance-gate --lib`

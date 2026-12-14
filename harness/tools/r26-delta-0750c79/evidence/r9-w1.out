@@ -1,0 +1,32 @@
+   Compiling creance-net v0.10.0 (/private/tmp/r9-mut/ws/crates/creance-net)
+   Compiling creance-vm v0.10.0 (/private/tmp/r9-mut/ws/crates/creance-vm)
+   Compiling creance-proxy v0.10.0 (/private/tmp/r9-mut/ws/crates/creance-proxy)
+   Compiling creance-gate v0.10.0 (/private/tmp/r9-mut/ws/crates/creance-gate)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.89s
+     Running unittests src/lib.rs (/tmp/r9-mut/target/debug/build/creance-gate/4d5406eb96c8d0e1/out/creance_gate-4d5406eb96c8d0e1)
+
+running 8 tests
+test gate::tests::wire_verdict_source_pins ... ok
+test gate::tests::watchdog_fuse_source_pins ... ok
+test gate::tests::missing_material_in_the_guest_is_sent_again ... ok
+test gate::tests::missing_guest_route_is_repaired_from_the_guest_users_own_account ... ok
+test gate::tests::a_dead_tunnel_path_is_raised_again_and_the_guest_core_is_left_alone ... ok
+test gate::tests::a_verdict_of_a_closed_authorization_confirms_nothing_for_the_next ... ok
+test gate::tests::one_squeezed_probe_does_not_restart_a_healthy_core ... ok
+test gate::tests::repairs_spent_and_the_guest_still_broken_the_gate_closes_itself ... FAILED
+
+failures:
+
+---- gate::tests::repairs_spent_and_the_guest_still_broken_the_gate_closes_itself stdout ----
+
+thread 'gate::tests::repairs_spent_and_the_guest_still_broken_the_gate_closes_itself' (7103927) panicked at crates/creance-gate/src/gate/tests.rs:2939:9:
+the gate stayed open over a guest it could not repair
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    gate::tests::repairs_spent_and_the_guest_still_broken_the_gate_closes_itself
+
+test result: FAILED. 7 passed; 1 failed; 0 ignored; 0 measured; 65 filtered out; finished in 20.07s
+
+error: test failed, to rerun pass `-p creance-gate --lib`

@@ -1,0 +1,27 @@
+Round-9 evidence: the installer's download curl reads ~/.curlrc (F-172)
+
+Command (host, but same semantics as the guest's session-user home):
+
+  T=$(mktemp -d /tmp/r9-curlrc.XXXXXX)
+  printf 'proxy = "http://127.0.0.1:1"\n' > "$T/.curlrc"
+  HOME="$T" curl -fsSL --connect-timeout 3 -m 5 -o /dev/null https://example.com/install.sh
+
+Expected if the installer's curl ignored the user's curlrc: whatever
+example.com answers. Observed:
+
+  curl: (7) Failed to connect to 127.0.0.1 port 1 after 0 ms: Couldn't connect to server
+  rc=7
+
+The planted file redirected the download to a dead proxy and put words in
+the installer's mouth: `curl: (7)` is in serve.rs hint()'s NETWORK list, so
+the panel would answer "客体的通路此刻是断的" (or "闸是关着的") while the
+real cause is the session user's own file in their own home.
+
+The probe script's own guard does neutralize the same channel:
+
+  HOME="$T" curl -q -fsSL --connect-timeout 3 -m 5 -o /dev/null https://127.0.0.1:9/
+    curl: (7) ... port 9 ...   <- the real URL's port, not curlrc's proxy
+
+`installer!` (crates/creance/src/agents.rs:88-99) has no `-q` on its
+download curl; the inner script is upstream's and cannot be controlled, but
+the outer download curl can take `-q`.

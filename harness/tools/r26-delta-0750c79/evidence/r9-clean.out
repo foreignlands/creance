@@ -1,0 +1,155 @@
+   Compiling libc v0.2.191
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.27
+   Compiling cfg-if v1.0.5
+   Compiling typenum v1.20.1
+   Compiling getrandom v0.4.3
+   Compiling stable_deref_trait v1.2.1
+   Compiling rand_core v0.10.1
+   Compiling cmov v0.5.4
+   Compiling writeable v0.6.4
+   Compiling litemap v0.8.3
+   Compiling shlex v2.0.1
+   Compiling find-msvc-tools v0.1.15
+   Compiling utf_types v1.0.0
+   Compiling version_check v0.9.5
+   Compiling icu_properties_data v2.4.0
+   Compiling icu_normalizer_data v2.4.0
+   Compiling serde_core v1.0.229
+   Compiling cc v1.11.2
+   Compiling zeroize v1.9.2
+   Compiling ctutils v0.4.8
+   Compiling utf8_iter v1.1.0
+   Compiling zerocopy v0.8.63
+   Compiling generic-array v0.14.7
+   Compiling smallvec v1.16.5
+   Compiling getrandom v0.3.4
+   Compiling rustls-pki-types v1.16.0
+   Compiling core-foundation-sys v0.8.7
+   Compiling zmij v1.0.23
+   Compiling untrusted v0.9.0
+   Compiling itoa v1.0.19
+   Compiling bitflags v2.13.2
+   Compiling log v0.4.35
+   Compiling serde_json v1.0.154
+   Compiling rustls v0.23.46
+   Compiling base64ct v1.8.3
+   Compiling serde v1.0.229
+   Compiling percent-encoding v2.3.2
+   Compiling keyring-core v1.1.0
+   Compiling hybrid-array v0.4.15
+   Compiling webpki-roots v1.0.12
+   Compiling subtle v2.6.1
+   Compiling form_urlencoded v1.2.2
+   Compiling equivalent v1.0.3
+   Compiling once_cell v1.21.4
+   Compiling memchr v2.8.3
+   Compiling hashbrown v0.17.1
+   Compiling webpki-roots v0.26.11
+   Compiling unsafe-libyaml v0.2.11
+   Compiling ryu v1.0.23
+   Compiling hex v0.4.3
+   Compiling base64 v0.23.1
+   Compiling block-buffer v0.12.1
+   Compiling inout v0.2.6
+   Compiling base64 v0.22.1
+   Compiling indexmap v2.14.2
+   Compiling ring v0.17.14
+   Compiling crypto-common v0.1.7
+   Compiling block-buffer v0.10.4
+   Compiling digest v0.10.7
+   Compiling getrandom v0.2.17
+   Compiling core-foundation v0.10.1
+   Compiling security-framework-sys v2.17.0
+   Compiling cpufeatures v0.2.17
+   Compiling syn v3.0.10
+   Compiling crypto-common v0.2.2
+   Compiling phc v0.6.1
+   Compiling rand_core v0.9.5
+   Compiling sha2 v0.10.9
+   Compiling security-framework v3.7.0
+   Compiling password-hash v0.6.1
+   Compiling universal-hash v0.6.1
+   Compiling cipher v0.5.2
+   Compiling digest v0.11.3
+   Compiling aead v0.6.1
+   Compiling poly1305 v0.9.1
+   Compiling blake2 v0.11.0
+   Compiling chacha20 v0.10.2
+   Compiling argon2 v0.6.0
+   Compiling chacha20poly1305 v0.11.0
+   Compiling apple-native-keyring-store v1.0.3
+   Compiling keyring v4.2.0
+   Compiling synstructure v0.14.0
+   Compiling zerovec-derive v0.11.7
+   Compiling displaydoc v0.2.7
+   Compiling serde_derive v1.0.229
+   Compiling zerofrom-derive v0.1.8
+   Compiling yoke-derive v0.8.4
+   Compiling ppv-lite86 v0.2.21
+   Compiling zerofrom v0.1.8
+   Compiling rand_chacha v0.9.0
+   Compiling rand v0.9.5
+   Compiling yoke v0.8.4
+   Compiling zerovec v0.11.9
+   Compiling zerotrie v0.2.5
+   Compiling rustls-webpki v0.103.17
+   Compiling serde_yaml v0.9.34+deprecated
+   Compiling tinystr v0.8.5
+   Compiling potential_utf v0.1.6
+   Compiling icu_collections v2.4.0
+   Compiling icu_locale_core v2.4.0
+   Compiling icu_provider v2.4.0
+   Compiling icu_normalizer v2.4.0
+   Compiling icu_properties v2.4.0
+   Compiling idna_adapter v1.2.2
+   Compiling idna v1.1.0
+   Compiling url v2.5.8
+   Compiling creance-net v0.10.0 (/private/tmp/r9-mut/ws/crates/creance-net)
+   Compiling creance-vm v0.10.0 (/private/tmp/r9-mut/ws/crates/creance-vm)
+   Compiling creance-proxy v0.10.0 (/private/tmp/r9-mut/ws/crates/creance-proxy)
+   Compiling creance-gate v0.10.0 (/private/tmp/r9-mut/ws/crates/creance-gate)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.70s
+     Running unittests src/lib.rs (/tmp/r9-mut/target/debug/build/creance-gate/4d5406eb96c8d0e1/out/creance_gate-4d5406eb96c8d0e1)
+
+running 27 tests
+test gate::probe::tests::tick_judges_only_answers_of_the_current_authorization ... ok
+test gate::probe::tests::a_verdict_belongs_to_the_authorization_that_asked ... ok
+test gate::probe::tests::tick_probes_the_first_tick_of_an_authorization_once_the_host_is_ready ... ok
+test gate::probe::tests::tick_gives_up_on_a_probe_that_never_lands ... ok
+test gate::probe::tests::repairs_are_budgeted_per_authorization_and_spaced_out ... ok
+test gate::probe::tests::a_verdict_of_the_authorization_before_counts_for_no_streak ... ok
+test gate::probe::tests::repairs_spent_and_still_broken_the_watchdog_is_told_to_give_up ... ok
+test gate::probe::tests::one_probe_saying_broken_touches_nothing ... ok
+test gate::probe::tests::a_late_answer_of_an_earlier_authorization_displaces_nothing ... ok
+test gate::probe::tests::host_facts_keep_their_meaning_whatever_the_guest_says ... ok
+test gate::probe::tests::a_fault_says_whether_it_is_being_confirmed_repaired_or_given_up ... ok
+test gate::probe::tests::the_guest_scripts_run_on_the_administrators_path ... ok
+test gate::probe::tests::verdicts_that_disagree_confirm_nothing ... ok
+test gate::probe::tests::guest_scripts_stay_inside_the_session_users_privileges ... ok
+test gate::probe::tests::verdict_line_is_parsed_and_anything_else_confirms_nothing ... ok
+test gate::probe::tests::only_a_fresh_route_verdict_of_this_authorization_is_ready ... ok
+test gate::tests::wire_verdict_source_pins ... ok
+test gate::tests::watchdog_fuse_source_pins ... ok
+test gate::probe::tests::a_wire_file_cannot_speak_for_the_probe ... ok
+test gate::probe::tests::the_data_plane_request_takes_no_setting_from_the_guest_user ... ok
+test gate::tests::missing_material_in_the_guest_is_sent_again ... ok
+test gate::probe::tests::the_tunnels_port_refusing_is_told_apart_from_a_path_that_waits ... ok
+test gate::tests::missing_guest_route_is_repaired_from_the_guest_users_own_account ... ok
+test gate::tests::a_dead_tunnel_path_is_raised_again_and_the_guest_core_is_left_alone ... ok
+test gate::tests::a_verdict_of_a_closed_authorization_confirms_nothing_for_the_next ... ok
+test gate::tests::one_squeezed_probe_does_not_restart_a_healthy_core ... ok
+test gate::tests::repairs_spent_and_the_guest_still_broken_the_gate_closes_itself ... ok
+
+test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 46 filtered out; finished in 12.84s
+
+   Compiling creance-vm v0.10.0 (/private/tmp/r9-mut/ws/crates/creance-vm)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.20s
+     Running unittests src/lib.rs (/tmp/r9-mut/target/debug/build/creance-vm/ece734b3663d7c3a/out/creance_vm-ece734b3663d7c3a)
+
+running 1 test
+test tunnel::tests::stop_now_ends_even_a_tunnel_that_ignores_a_polite_signal ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 120 filtered out; finished in 0.79s
+

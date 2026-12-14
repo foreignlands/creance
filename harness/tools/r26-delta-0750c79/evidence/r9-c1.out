@@ -1,0 +1,97 @@
+   Compiling creance-net v0.10.0 (/private/tmp/r9-mut/ws/crates/creance-net)
+   Compiling creance-vm v0.10.0 (/private/tmp/r9-mut/ws/crates/creance-vm)
+   Compiling creance-proxy v0.10.0 (/private/tmp/r9-mut/ws/crates/creance-proxy)
+   Compiling creance-gate v0.10.0 (/private/tmp/r9-mut/ws/crates/creance-gate)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.85s
+     Running unittests src/lib.rs (/tmp/r9-mut/target/debug/build/creance-gate/4d5406eb96c8d0e1/out/creance_gate-4d5406eb96c8d0e1)
+
+running 27 tests
+test gate::probe::tests::a_late_answer_of_an_earlier_authorization_displaces_nothing ... ok
+test gate::probe::tests::tick_probes_the_first_tick_of_an_authorization_once_the_host_is_ready ... ok
+test gate::probe::tests::a_verdict_belongs_to_the_authorization_that_asked ... ok
+test gate::probe::tests::tick_gives_up_on_a_probe_that_never_lands ... ok
+test gate::probe::tests::repairs_are_budgeted_per_authorization_and_spaced_out ... ok
+test gate::probe::tests::host_facts_keep_their_meaning_whatever_the_guest_says ... ok
+test gate::probe::tests::the_guest_scripts_run_on_the_administrators_path ... ok
+test gate::probe::tests::a_fault_says_whether_it_is_being_confirmed_repaired_or_given_up ... ok
+test gate::probe::tests::verdicts_that_disagree_confirm_nothing ... ok
+test gate::probe::tests::guest_scripts_stay_inside_the_session_users_privileges ... ok
+test gate::probe::tests::tick_judges_only_answers_of_the_current_authorization ... FAILED
+test gate::probe::tests::a_verdict_of_the_authorization_before_counts_for_no_streak ... FAILED
+test gate::probe::tests::only_a_fresh_route_verdict_of_this_authorization_is_ready ... ok
+test gate::probe::tests::verdict_line_is_parsed_and_anything_else_confirms_nothing ... ok
+test gate::probe::tests::repairs_spent_and_still_broken_the_watchdog_is_told_to_give_up ... FAILED
+test gate::probe::tests::one_probe_saying_broken_touches_nothing ... FAILED
+test gate::tests::wire_verdict_source_pins ... FAILED
+test gate::probe::tests::a_wire_file_cannot_speak_for_the_probe ... ok
+test gate::probe::tests::the_data_plane_request_takes_no_setting_from_the_guest_user ... ok
+test gate::tests::watchdog_fuse_source_pins ... ok
+test gate::tests::missing_guest_route_is_repaired_from_the_guest_users_own_account ... FAILED
+test gate::tests::a_dead_tunnel_path_is_raised_again_and_the_guest_core_is_left_alone ... FAILED
+test gate::tests::missing_material_in_the_guest_is_sent_again ... ok
+test gate::probe::tests::the_tunnels_port_refusing_is_told_apart_from_a_path_that_waits ... ok
+test gate::tests::repairs_spent_and_the_guest_still_broken_the_gate_closes_itself ... ok
+test gate::tests::one_squeezed_probe_does_not_restart_a_healthy_core ... FAILED
+test gate::tests::a_verdict_of_a_closed_authorization_confirms_nothing_for_the_next ... ok
+
+failures:
+
+---- gate::probe::tests::tick_judges_only_answers_of_the_current_authorization stdout ----
+
+thread 'gate::probe::tests::tick_judges_only_answers_of_the_current_authorization' (7060030) panicked at crates/creance-gate/src/gate/probe.rs:1154:9:
+one probe does not restart the core
+
+---- gate::probe::tests::a_verdict_of_the_authorization_before_counts_for_no_streak stdout ----
+
+thread 'gate::probe::tests::a_verdict_of_the_authorization_before_counts_for_no_streak' (7060018) panicked at crates/creance-gate/src/gate/probe.rs:1249:9:
+a streak does not cross an authorization
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- gate::probe::tests::repairs_spent_and_still_broken_the_watchdog_is_told_to_give_up stdout ----
+
+thread 'gate::probe::tests::repairs_spent_and_still_broken_the_watchdog_is_told_to_give_up' (7060025) panicked at crates/creance-gate/src/gate/probe.rs:1274:9:
+one probe closes nothing
+
+---- gate::probe::tests::one_probe_saying_broken_touches_nothing stdout ----
+
+thread 'gate::probe::tests::one_probe_saying_broken_touches_nothing' (7060022) panicked at crates/creance-gate/src/gate/probe.rs:1207:13:
+NoRoute after another verdict must not be repaired
+
+---- gate::tests::wire_verdict_source_pins stdout ----
+
+thread 'gate::tests::wire_verdict_source_pins' (7060041) panicked at crates/creance-gate/src/gate/tests.rs:3411:5:
+assertion failed: prod.contains("&& (said >= self.policy.confirm || !needs_a_second)")
+
+---- gate::tests::missing_guest_route_is_repaired_from_the_guest_users_own_account stdout ----
+
+thread 'gate::tests::missing_guest_route_is_repaired_from_the_guest_users_own_account' (7060036) panicked at crates/creance-gate/src/gate/tests.rs:3026:5:
+assertion `left == right` failed: one probe does not restart the core
+  left: 1
+ right: 0
+
+---- gate::tests::a_dead_tunnel_path_is_raised_again_and_the_guest_core_is_left_alone stdout ----
+
+thread 'gate::tests::a_dead_tunnel_path_is_raised_again_and_the_guest_core_is_left_alone' (7060034) panicked at crates/creance-gate/src/gate/tests.rs:3222:9:
+creance-wire-probe v1 coredown: WireHealth { state: Degraded, detail: "通路材料已送达，但反向隧道不在运行" }
+
+---- gate::tests::one_squeezed_probe_does_not_restart_a_healthy_core stdout ----
+
+thread 'gate::tests::one_squeezed_probe_does_not_restart_a_healthy_core' (7060038) panicked at crates/creance-gate/src/gate/tests.rs:3135:5:
+assertion `left == right` failed: a lone verdict restarted the core
+  left: 1
+ right: 0
+
+
+failures:
+    gate::probe::tests::a_verdict_of_the_authorization_before_counts_for_no_streak
+    gate::probe::tests::one_probe_saying_broken_touches_nothing
+    gate::probe::tests::repairs_spent_and_still_broken_the_watchdog_is_told_to_give_up
+    gate::probe::tests::tick_judges_only_answers_of_the_current_authorization
+    gate::tests::a_dead_tunnel_path_is_raised_again_and_the_guest_core_is_left_alone
+    gate::tests::missing_guest_route_is_repaired_from_the_guest_users_own_account
+    gate::tests::one_squeezed_probe_does_not_restart_a_healthy_core
+    gate::tests::wire_verdict_source_pins
+
+test result: FAILED. 19 passed; 8 failed; 0 ignored; 0 measured; 46 filtered out; finished in 10.87s
+
+error: test failed, to rerun pass `-p creance-gate --lib`
