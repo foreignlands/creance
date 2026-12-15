@@ -1,6 +1,5 @@
 import { createRoot } from 'react-dom/client';
 import { ConfigRepair, FirstRun } from './FirstRun';
-import { resumeFirstRun } from './resume';
 import type { StatusResponse } from '../api/types.gen';
 import { apiGet } from '../api/client';
 import '../ui/tokens.css';
@@ -29,7 +28,8 @@ async function boot() {
       window.location.replace('/');
       return;
     }
-    root.render(<FirstRun initialStep={resumeFirstRun(status)} setupCompleted={status.setup_completed} />);
+    if (!status.first_run) throw new Error('首启状态响应不完整');
+    root.render(<FirstRun view={status.first_run} />);
   } catch (e) {
     root.render(
       <main style={{ padding: 'var(--sp-8)' }}>

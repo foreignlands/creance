@@ -387,6 +387,49 @@ impl ReadinessResponse {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+pub enum FirstRunResumeStep {
+    #[default]
+    Welcome,
+    Proxy,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+pub enum FirstRunContinueStep {
+    #[default]
+    Setup,
+    Up,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct FirstRunView {
+    pub resume_step: FirstRunResumeStep,
+    pub after_proxy_step: FirstRunContinueStep,
+}
+
+impl FirstRunView {
+    pub fn for_profile(has_selection: bool, has_created_environment: bool) -> Self {
+        // A choice is persisted before verification finishes. Restore the
+        // proxy page, not a step that assumes that the check passed.
+        let resume_step = if has_selection || has_created_environment {
+            FirstRunResumeStep::Proxy
+        } else {
+            FirstRunResumeStep::Welcome
+        };
+        let after_proxy_step = if has_created_environment {
+            FirstRunContinueStep::Up
+        } else {
+            FirstRunContinueStep::Setup
+        };
+        Self {
+            resume_step,
+            after_proxy_step,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 pub struct StatusResponse {
     pub instance: String,
@@ -396,6 +439,8 @@ pub struct StatusResponse {
     /// True only when a loadable config and the completed-up marker agree;
     /// the first-run router and the frontend must share this single fact.
     pub onboarding_complete: bool,
+    #[serde(default)]
+    pub first_run: FirstRunView,
     pub up_in_flight: bool,
     pub setup_in_flight: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -693,6 +738,9 @@ pub fn typescript_declarations() -> String {
     decl::<ReadinessResponse>(&mut out, &cfg);
     decl::<SpecsResponse>(&mut out, &cfg);
     decl::<EnvironmentResponse>(&mut out, &cfg);
+    decl::<FirstRunResumeStep>(&mut out, &cfg);
+    decl::<FirstRunContinueStep>(&mut out, &cfg);
+    decl::<FirstRunView>(&mut out, &cfg);
     decl::<StatusResponse>(&mut out, &cfg);
     decl::<CheckStageState>(&mut out, &cfg);
     decl::<CheckStage>(&mut out, &cfg);
@@ -753,6 +801,27 @@ mod tests {
     }
 
     #[test]
+    fn first_run_view_tracks_setup_without_treating_selection_as_verification() {
+        use FirstRunContinueStep::{Setup, Up};
+        use FirstRunResumeStep::{Proxy, Welcome};
+
+        for (selected, created, resume_step, after_proxy_step) in [
+            (false, false, Welcome, Setup),
+            (true, false, Proxy, Setup),
+            (false, true, Proxy, Up),
+            (true, true, Proxy, Up),
+        ] {
+            assert_eq!(
+                FirstRunView::for_profile(selected, created),
+                FirstRunView {
+                    resume_step,
+                    after_proxy_step
+                },
+            );
+        }
+    }
+
+    #[test]
     fn wire_shape_snapshots() {
         let status = StatusResponse {
             instance: "i".into(),
@@ -760,6 +829,7 @@ mod tests {
             setup_completed: false,
             environment_ready: false,
             onboarding_complete: false,
+            first_run: FirstRunView::default(),
             up_in_flight: false,
             setup_in_flight: false,
             config_error: None,

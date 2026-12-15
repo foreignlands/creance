@@ -1,8 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Boxes, Check, ExternalLink, ShieldCheck } from '../ui/icons';
-import type { AcceptedResponse, ConfigResetResponse, DoctorCheck, EventsResponse, ImportedResponse, NodeInfo, NetworkVerifyResponse, ScanLocalResponse, SetupProgressResponse, StatusResponse } from '../api/types.gen';
+import type { AcceptedResponse, ConfigResetResponse, DoctorCheck, EventsResponse, FirstRunView, ImportedResponse, NodeInfo, NetworkVerifyResponse, ScanLocalResponse, SetupProgressResponse, StatusResponse } from '../api/types.gen';
 import { apiGet, apiPost } from '../api/client';
-import { stepAfterProxy } from './resume';
 
 type CheckResult = DoctorCheck;
 export type Step = 'welcome' | 'doctor' | 'setup' | 'proxy' | 'up' | 'done';
@@ -131,8 +130,8 @@ export function ConfigRepair({ error }: { error: string }) {
   );
 }
 
-export function FirstRun({ initialStep = 'welcome', setupCompleted = false }: { initialStep?: Step; setupCompleted?: boolean }) {
-  const [step, setStep] = useState<Step>(initialStep);
+export function FirstRun({ view }: { view: FirstRunView }) {
+  const [step, setStep] = useState<Step>(view.resume_step);
   const [checks, setChecks] = useState<CheckResult[]>([]);
   const [memory, setMemory] = useState(8);
   const [cpus, setCpus] = useState(4);
@@ -326,7 +325,7 @@ export function FirstRun({ initialStep = 'welcome', setupCompleted = false }: { 
     try {
       await apiPost<NetworkVerifyResponse>('/api/network-verify', { node: selectedNode });
       setProxyNotice('');
-      setStep(stepAfterProxy(setupCompleted));
+      setStep((await apiGet<StatusResponse>('/api/status')).first_run.after_proxy_step);
     } catch (e) {
       setProxyNotice('');
       setError(String(e));
@@ -577,7 +576,7 @@ export function FirstRun({ initialStep = 'welcome', setupCompleted = false }: { 
             )}
             {step === 'proxy' && (
               <>
-                <button className="fr__btn" disabled={busy} onClick={() => setStep(stepAfterProxy(setupCompleted))}>稍后配置</button>
+                <button className="fr__btn" disabled={busy} onClick={() => setStep(view.after_proxy_step)}>稍后配置</button>
                 <button className="fr__btn fr__btn--primary" disabled={busy || !selectedNode} onClick={chooseNodeAndContinue}>选择并验证</button>
               </>
             )}

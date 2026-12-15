@@ -2050,6 +2050,10 @@ fn status_json(ctx: &ServeCtx) -> api::StatusResponse {
         setup_completed,
         environment_ready: ready,
         onboarding_complete: onboarding_complete(ctx),
+        first_run: api::FirstRunView::for_profile(
+            !store.selected.is_empty(),
+            setup_completed && vm_state != api::VmState::Missing,
+        ),
         up_in_flight: up_in_flight(ctx),
         setup_in_flight: setup_in_flight(ctx),
         config_error,

@@ -97,12 +97,18 @@ hostname: string | null,
  */
 specs: SpecsResponse | null, };
 
+export type FirstRunResumeStep = "welcome" | "proxy";
+
+export type FirstRunContinueStep = "setup" | "up";
+
+export type FirstRunView = { resume_step: FirstRunResumeStep, after_proxy_step: FirstRunContinueStep, };
+
 export type StatusResponse = { instance: string, configured: boolean, setup_completed: boolean, environment_ready: boolean,
 /**
  * True only when a loadable config and the completed-up marker agree;
  * the first-run router and the frontend must share this single fact.
  */
-onboarding_complete: boolean, up_in_flight: boolean, setup_in_flight: boolean, config_error?: string, sources: number, nodes: number, selected: string, core_running: boolean, applied: boolean, vm_running: boolean, vm_state: VmState,
+onboarding_complete: boolean, first_run: FirstRunView, up_in_flight: boolean, setup_in_flight: boolean, config_error?: string, sources: number, nodes: number, selected: string, core_running: boolean, applied: boolean, vm_running: boolean, vm_state: VmState,
 /**
  * Some(true/false) when the setup-pinned fingerprint exists and can be
  * compared with the current config; None means "unknown", never "clean".

@@ -882,6 +882,7 @@ mod tests {
             setup_completed: true,
             environment_ready: true,
             onboarding_complete: true,
+            first_run: api::FirstRunView::for_profile(false, true),
             up_in_flight: false,
             setup_in_flight: true,
             config_error: None,
