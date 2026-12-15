@@ -5,9 +5,16 @@ export function mutationToken(): string {
 }
 
 async function parse<T>(res: Response): Promise<T> {
-  const json = (await res.json().catch(() => ({}))) as T & { error?: string };
-  if (!res.ok) throw new Error(json.error ?? `HTTP ${res.status}`);
-  return json;
+  if (!res.ok) {
+    const body: unknown = await res.json().catch(() => null);
+    const message = body && typeof body === 'object' && 'error' in body ? body.error : null;
+    throw new Error(typeof message === 'string' && message ? message : `HTTP ${res.status}`);
+  }
+  try {
+    return (await res.json()) as T;
+  } catch {
+    throw new Error('API 返回了无法读取的 JSON');
+  }
 }
 
 export async function apiGet<T>(path: string): Promise<T> {

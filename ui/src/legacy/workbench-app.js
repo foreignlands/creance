@@ -385,10 +385,13 @@ function renderWizard() {
     $('wiz-title').textContent = '第 2 步 · 选择出口节点';
     $('wiz-sub').textContent = '点击一个节点作为出口。';
     b.innerHTML = '<div class="nodes" id="wiz-nodes" style="max-height:200px"></div>';
+    const list = $('wiz-nodes');
     j('/api/nodes').then(nodes => {
-      $('wiz-nodes').innerHTML = nodes.length ? nodes.map(n =>
+      list.innerHTML = nodes.length ? nodes.map(n =>
         `<div class="node" data-id="${esc(n.id)}"><span class="n">${esc(n.name)}</span><span class="t">${esc(n.type)}</span></div>`).join('')
         : '<div class="empty">没有节点——返回上一步导入</div>';
+    }).catch(e => {
+      if (list.isConnected) $('wiz-err').textContent = '读取节点失败：' + e.message;
     });
     $('wiz-next').textContent = '下一步';
   } else {
@@ -398,13 +401,11 @@ function renderWizard() {
     $('wiz-next').textContent = '启动核心并完成';
   }
 }
-$('wiz-nodes')?.addEventListener?.('click', () => {});
 document.addEventListener('click', e => {
   const row = e.target.closest('#wiz-nodes .node');
   if (!row) return;
   document.querySelectorAll('#wiz-nodes .node').forEach(n => n.classList.remove('sel'));
   row.classList.add('sel');
-  row.dataset.chosen = '1';
 });
 async function wizNext() {
   $('wiz-err').textContent = '';
@@ -426,13 +427,8 @@ async function wizNext() {
       wizStep = 3;
       renderWizard();
     } else {
-      try {
-        await j('/api/proxy/start', {});
-        log('向导：核心已启动——初始配置完成');
-      } catch (e) {
-        log('向导：核心启动失败（可稍后在状态卡重试）：' + e.message, true);
-      }
-      sessionStorage.setItem('wiz-done', '1');
+      await j('/api/proxy/start', {});
+      log('向导：核心已启动——初始配置完成');
       closeWizard();
       refresh();
     }
