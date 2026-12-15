@@ -80,6 +80,15 @@ fn main() {
     // ssh-over-vsock is explicitly enabled. Handle that before touching the
     // desktop environment or starting any Tauri machinery.
     let args: Vec<String> = std::env::args().collect();
+    // The proxy supervisor launches a copy of this executable as its relay.
+    // Dispatch before the desktop single-instance lock or window setup.
+    if args.get(1).map(String::as_str) == Some("log-relay") {
+        if args.len() != 3 || args[2] != "proxy" {
+            eprintln!("usage: log-relay proxy");
+            std::process::exit(2);
+        }
+        std::process::exit(creance_proxy::service::log_relay_proxy(&profile()));
+    }
     if args.get(1).map(String::as_str) == Some("control-stdio") {
         let parsed = match (args.get(2), args.get(3)) {
             (Some(cid), Some(port)) => match (cid.parse::<u32>(), port.parse::<u32>()) {
