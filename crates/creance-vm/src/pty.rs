@@ -12,7 +12,15 @@
 //! 一次就给 ssh 发一个 SIGWINCH。
 //!
 //! 父进程在生成之后不得再留着从端的描述符：留着一个，ssh 退出以后主端就
-//! 读不到结尾，读它的线程不会结束。`spawn` 保证这一点。
+//! 读不到结尾，读它的线程不会结束。`spawn` 保证这一点；子进程那边也只拿到它
+//! 该有的两个（`O_CLOEXEC`，F-186）。
+//!
+//! resize 帧来得比任何终端重画都快：每个都要开一次从端、一次 ioctl、给 ssh
+//! 一个信号，ssh 再转告客体一次。同一尺寸的帧不动，挨得比
+//! [`RESIZE_MIN_INTERVAL`] 近的帧并成最后一帧，由一个自己的线程在间隔之后
+//! 落到终端上——最后一帧总会落地（F-185）。
+//! 终端自己没了的时候（会话结束），还欠着的尺寸跟着作废：那个
+//! 线程对窗口只有弱引用，没有句柄留着它就什么也不碰。
 
 #![allow(unsafe_code)] // libc 的伪终端调用：描述符都是本模块自己创建的
 
@@ -21,7 +29,8 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, Instant};
 
 /// `ptsname` writes its answer into one buffer of libc's own, so a
 /// pseudo-terminal is opened one at a time in this process.
@@ -34,9 +43,28 @@ pub struct Pty {
     /// The slave's device name, to hand it to the child.
     path: CString,
     /// The window asked for before any process started; it is set on the
-    /// slave when one does. Later sizes go to the terminal alone.
-    cols: u16,
-    rows: u16,
+    /// slave when one does.
+    start: (u16, u16),
+    /// What the terminal's window is and what it is about to be; shared with
+    /// the thread that gives it what a burst of frames left pending.
+    window: Arc<Mutex<Window>>,
+}
+
+/// How close together two window changes may reach the terminal (F-185).
+pub const RESIZE_MIN_INTERVAL: Duration = Duration::from_millis(50);
+
+/// The window as this handle keeps track of it.
+#[derive(Default)]
+struct Window {
+    /// The size the terminal was last given.
+    applied: Option<(u16, u16)>,
+    /// The newest size not given yet.
+    pending: Option<(u16, u16)>,
+    last_applied: Option<Instant>,
+    /// Whether a thread is waiting to give what is pending.
+    draining: bool,
+    /// How many times the terminal was told, in all.
+    applications: u32,
 }
 
 impl Pty {
@@ -93,18 +121,21 @@ impl Pty {
         Ok(Self {
             master: File::from(master),
             path,
-            cols,
-            rows,
+            start: (cols, rows),
+            window: Arc::new(Mutex::new(Window::default())),
         })
     }
 
+    /// Every slave this module opens for itself closes on exec: the ones the
+    /// child is given are copied onto 0 and 1 by `Command`, and without this
+    /// the originals stayed open in the child too (F-186).
     fn open_slave(&self, extra_flags: libc::c_int) -> io::Result<File> {
         // SAFETY: the path is the slave's device name, taken from ptsname;
         // O_NOCTTY keeps it from becoming anyone's controlling terminal.
         let fd = unsafe {
             libc::open(
                 self.path.as_ptr(),
-                libc::O_RDWR | libc::O_NOCTTY | extra_flags,
+                libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC | extra_flags,
             )
         };
         if fd < 0 {
@@ -128,7 +159,13 @@ impl Pty {
         // Set while these descriptors still hold the slave: on macOS a size
         // set with no descriptor holding it is gone by the next open (read
         // back as 0 by 0).
-        set_size(&self.path, self.cols, self.rows)?;
+        set_size(&self.path, self.start.0, self.start.1)?;
+        {
+            let mut window = self.window.lock().unwrap_or_else(|e| e.into_inner());
+            window.applied = Some(self.start);
+            window.last_applied = Some(Instant::now());
+            window.applications += 1;
+        }
         let mut child = cmd.spawn()?;
         // Whether the Child hands these two back is the platform's business.
         drop(child.stdin.take());
@@ -137,10 +174,50 @@ impl Pty {
         Ok(child)
     }
 
-    /// Changes the window. The process is not told: that is
-    /// [`window_change`](Self::window_change), which reads this size.
-    pub fn resize(&mut self, cols: u16, rows: u16) -> io::Result<()> {
-        set_size(&self.path, cols, rows)
+    /// Changes the window and tells `pid`, the process on the terminal (ssh
+    /// answers by telling the guest). A frame with the size the terminal
+    /// already has changes nothing; frames closer together than
+    /// [`RESIZE_MIN_INTERVAL`] are folded into the last of them, which goes
+    /// out once the interval is over, so the last size always lands (F-185).
+    /// `pid` 0 resizes without telling anyone.
+    pub fn resize(&self, cols: u16, rows: u16, pid: u32) -> io::Result<()> {
+        let mut window = self.window.lock().unwrap_or_else(|e| e.into_inner());
+        if window.applied == Some((cols, rows)) && window.pending.is_none() {
+            return Ok(());
+        }
+        let just_now = window
+            .last_applied
+            .is_some_and(|at| at.elapsed() < RESIZE_MIN_INTERVAL);
+        if !window.draining && !just_now {
+            return apply(&self.path, &mut window, cols, rows, pid);
+        }
+        window.pending = Some((cols, rows));
+        if !window.draining {
+            window.draining = true;
+            // A weak hold: the thread must not be what keeps the window
+            // here after its last handle is let go of.
+            let shared = Arc::downgrade(&self.window);
+            let path = self.path.clone();
+            let spawned = std::thread::Builder::new()
+                .name("creance-pty-resize".to_owned())
+                .spawn(move || drain(shared, &path, pid));
+            if spawned.is_err() {
+                // No thread to leave it to: the size goes out now instead.
+                window.pending = None;
+                window.draining = false;
+                return apply(&self.path, &mut window, cols, rows, pid);
+            }
+        }
+        Ok(())
+    }
+
+    /// How many times the terminal was told its window, in all.
+    #[cfg(test)]
+    fn applications(&self) -> u32 {
+        self.window
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .applications
     }
 
     /// The window as the terminal has it, asked of the slave: `(cols, rows)`.
@@ -160,24 +237,13 @@ impl Pty {
         Ok((size.ws_col, size.ws_row))
     }
 
-    /// Tells one process that the window changed. ssh answers that by
-    /// telling the guest; a process that is not waiting for the signal
-    /// ignores it, which is SIGWINCH's default.
-    pub fn window_change(&self, pid: u32) -> io::Result<()> {
-        // SAFETY: the signal goes to the one pid the caller names.
-        if unsafe { libc::kill(pid as libc::pid_t, libc::SIGWINCH) } < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(())
-    }
-
     /// Another handle on the same master, for the thread that reads it.
     pub fn try_clone(&self) -> io::Result<Self> {
         Ok(Self {
             master: self.master.try_clone()?,
             path: self.path.clone(),
-            cols: self.cols,
-            rows: self.rows,
+            start: self.start,
+            window: Arc::clone(&self.window),
         })
     }
 
@@ -202,6 +268,53 @@ impl Write for Pty {
 
     fn flush(&mut self) -> io::Result<()> {
         self.master.flush()
+    }
+}
+
+/// Gives the terminal a size and the process on it a SIGWINCH, and writes
+/// down that it was told. ssh answers the signal by telling the guest; a
+/// process that is not waiting for it ignores it, which is SIGWINCH's
+/// default.
+fn apply(path: &CStr, window: &mut Window, cols: u16, rows: u16, pid: u32) -> io::Result<()> {
+    set_size(path, cols, rows).and_then(|()| signal(pid))?;
+    // Written down only once told: a size that did not reach the terminal
+    // is not one the same size again can be dropped for.
+    window.applied = Some((cols, rows));
+    window.last_applied = Some(Instant::now());
+    window.applications += 1;
+    Ok(())
+}
+
+fn signal(pid: u32) -> io::Result<()> {
+    if pid == 0 {
+        return Ok(());
+    }
+    // SAFETY: the signal goes to the one pid the caller names.
+    if unsafe { libc::kill(pid as libc::pid_t, libc::SIGWINCH) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Gives the terminal what a burst of frames left pending, one size per
+/// interval, and stops once nothing is left — or once no handle on the
+/// pseudo-terminal is left, when there is nothing to give it to.
+fn drain(window: Weak<Mutex<Window>>, path: &CStr, pid: u32) {
+    loop {
+        std::thread::sleep(RESIZE_MIN_INTERVAL);
+        let Some(window) = window.upgrade() else {
+            return;
+        };
+        let mut window = window.lock().unwrap_or_else(|e| e.into_inner());
+        match window.pending.take() {
+            Some((cols, rows)) => {
+                let _ = apply(path, &mut window, cols, rows, pid);
+            }
+            None => {
+                window.draining = false;
+                return;
+            }
+        }
     }
 }
 
@@ -236,8 +349,14 @@ fn plain_terminal(fd: std::os::fd::RawFd) -> io::Result<()> {
 /// least once, so it is not done on the master.
 fn set_size(path: &CStr, cols: u16, rows: u16) -> io::Result<()> {
     // SAFETY: the path is the slave's device name, taken from ptsname;
-    // O_NOCTTY keeps it from becoming anyone's controlling terminal.
-    let fd = unsafe { libc::open(path.as_ptr(), libc::O_RDWR | libc::O_NOCTTY) };
+    // O_NOCTTY keeps it from becoming anyone's controlling terminal; this
+    // one closes on exec, so no child of another thread inherits it.
+    let fd = unsafe {
+        libc::open(
+            path.as_ptr(),
+            libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC,
+        )
+    };
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }
@@ -316,6 +435,26 @@ mod tests {
         (size.ws_col, size.ws_row)
     }
 
+    /// Waits until the terminal has been told `times` times in all; five
+    /// seconds without it fails the test.
+    fn wait_told(pty: &Pty, times: u32) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while pty.applications() < times && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            pty.applications(),
+            times,
+            "the terminal was not told in time"
+        );
+    }
+
+    /// Lets the interval after the start pass, so that what a test measures
+    /// is not folded into the size the process started with.
+    fn settle() {
+        std::thread::sleep(RESIZE_MIN_INTERVAL * 2);
+    }
+
     #[test]
     fn a_started_process_gets_a_plain_terminal_with_the_size_asked_for() {
         let mut pty = Pty::open(120, 40).expect("the pseudo-terminal was not opened");
@@ -363,51 +502,184 @@ mod tests {
         let output = read_until(&pty, b"ok\r\n");
         assert!(output.ends_with(b"ok\r\n"), "{output:?}");
 
-        // A resize lands on the terminal the process has.
-        pty.resize(100, 30).expect("resized");
+        // A resize lands on the terminal the process has. This one comes
+        // within the interval after the start, so it is the next tick that
+        // gives it.
+        let told = pty.applications();
+        pty.resize(100, 30, 0).expect("resized");
+        wait_told(&pty, told + 1);
         assert_eq!(size_of(&slave), (100, 30));
     }
 
+    /// F-186: `Command` copies the slave onto 0 and 1 for the child; the
+    /// originals used to stay open there too, for want of CLOEXEC, and
+    /// whatever the child started in turn got them. The stand-in asks about
+    /// each descriptor by name with the shell's own builtins — a command that
+    /// opened one to look (as `ls /dev/fd` does) would list its own — and
+    /// holds one it says so itself, which shows the asking sees what is held.
     #[test]
-    fn after_the_spawn_the_parent_holds_no_slave_so_the_end_is_seen() {
+    fn the_child_keeps_only_the_slave_it_was_given() {
         let pty = Pty::open(80, 24).expect("the pseudo-terminal was not opened");
-        let mut cmd = Command::new("/bin/sh");
-        cmd.args(["-c", "exit 0"]);
-        let mut child = pty.spawn(cmd).expect("the stand-in was not started");
-        child.wait().expect("waited for the stand-in");
+        let _child = stand_in(
+            &pty,
+            "exec 9>/dev/null; for n in 3 4 5 6 7 8 9; do [ -e /dev/fd/$n ] && echo held $n; done; echo END",
+        );
+        let said = String::from_utf8_lossy(&read_until(&pty, b"END")).into_owned();
+        let held: Vec<&str> = said
+            .lines()
+            .filter(|line| line.starts_with("held "))
+            .collect();
+        assert_eq!(held, ["held 9"], "{said:?}");
+    }
 
-        let mut reader = pty.try_clone().expect("a second handle on the master");
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let mut buf = [0u8; 16];
-            let _ = tx.send(reader.read(&mut buf));
-        });
-        // The end is a clean zero or an error saying the other side is gone;
-        // what it must not be is a read that never returns.
-        match rx.recv_timeout(Duration::from_secs(10)) {
-            Ok(Ok(0)) => {}
-            Ok(Err(_)) => {}
-            Ok(Ok(n)) => panic!("the master still gave {n} bytes"),
-            Err(_) => panic!("the master never came to its end: a slave was left open"),
+    /// F-185. A page can send resize frames faster than any terminal
+    /// redraws. The same size again changes nothing, right away or long
+    /// after; a different size long after goes out at once; a burst within
+    /// the interval reaches the terminal at most once more, after the
+    /// interval, and the last size is the one that lands; and once the burst
+    /// is over a single frame goes out at once again.
+    #[test]
+    fn a_burst_of_resizes_is_folded_and_the_last_size_lands() {
+        let pty = Pty::open(80, 24).expect("the pseudo-terminal was not opened");
+        let child = stand_in(&pty, "while :; do sleep 1; done");
+        let pid = child.0.id();
+        settle();
+        let told = pty.applications();
+        pty.resize(100, 30, pid).expect("resized");
+        assert_eq!(pty.applications(), told + 1);
+        // The same size again, right away and once the interval is over —
+        // when a size that is not the terminal's would go out at once.
+        pty.resize(100, 30, pid).expect("resized");
+        std::thread::sleep(RESIZE_MIN_INTERVAL * 2);
+        pty.resize(100, 30, pid).expect("resized");
+        assert_eq!(pty.applications(), told + 1, "the same size told it again");
+        // A different size, long after: at once.
+        pty.resize(101, 31, pid).expect("resized");
+        assert_eq!(pty.applications(), told + 2);
+
+        let burst: Vec<(u16, u16)> = (0..200)
+            .map(|i| (90 + (i % 50) as u16, 30 + (i % 20) as u16))
+            .collect();
+        let (last_cols, last_rows) = *burst.last().expect("a burst");
+        for (cols, rows) in &burst {
+            pty.resize(*cols, *rows, pid).expect("resized");
         }
+        // The burst begins inside the interval of the resize before it, so
+        // none of it goes out at once.
+        let during = pty.applications();
+        assert!(
+            during <= told + 2,
+            "a burst of 200 told the terminal {} times in all",
+            during - told
+        );
+
+        // The last size goes out by itself, without another frame.
+        wait_told(&pty, told + 3);
+        assert_eq!(pty.size().expect("the size"), (last_cols, last_rows));
+
+        // And then it is quiet.
+        std::thread::sleep(RESIZE_MIN_INTERVAL * 3);
+        assert_eq!(pty.applications(), told + 3);
+        assert!(
+            !pty.window.lock().unwrap().draining,
+            "the drain thread stayed"
+        );
+
+        // Much later one more frame goes out at once, as a single frame does.
+        pty.resize(120, 40, pid).expect("resized");
+        assert_eq!(
+            pty.applications(),
+            told + 4,
+            "the frame after the burst waited"
+        );
+        assert_eq!(pty.size().expect("the size"), (120, 40));
     }
 
     #[test]
-    fn a_resize_sets_the_size_and_the_signal_reaches_the_process() {
-        let mut pty = Pty::open(80, 24).expect("the pseudo-terminal was not opened");
-        let child = stand_in(
-            &pty,
-            r#"trap "echo WINDOW-CHANGED" WINCH; echo ready; while :; do sleep 0.2; done"#,
+    fn a_resize_long_after_the_last_one_goes_out_at_once() {
+        let pty = Pty::open(80, 24).expect("the pseudo-terminal was not opened");
+        let child = stand_in(&pty, "while :; do sleep 1; done");
+        let told = pty.applications();
+        settle();
+        pty.resize(100, 30, child.0.id()).expect("resized");
+        assert_eq!(pty.applications(), told + 1);
+        assert_eq!(pty.size().expect("the size"), (100, 30));
+    }
+
+    /// A size still owed when the terminal is let go of is not given later:
+    /// by then the device may be someone else's and the pid someone else's
+    /// too. A copy of the master's descriptor keeps the device in place once
+    /// the handles are let go of — there for the taking, as another
+    /// terminal's would be by then. The stand-in writes each signal to a
+    /// file of its own, since the terminal it would write to is the thing
+    /// that goes away; it counts the signals, which is all this asks of it
+    /// — when each one was sent is read off the terminal's own count.
+    #[test]
+    fn a_size_owed_when_the_terminal_is_let_go_of_is_not_given_afterwards() {
+        static LOGS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let log = std::env::temp_dir().join(format!(
+            "creance-pty-{}-{}.log",
+            std::process::id(),
+            LOGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_file(&log);
+        let script = format!(
+            "trap 'echo told >> {}' WINCH; echo ready; while :; do sleep 0.05; done",
+            log.display()
         );
+        let pty = Pty::open(80, 24).expect("the pseudo-terminal was not opened");
+        let child = stand_in(&pty, &script);
+        let pid = child.0.id();
         read_until(&pty, b"ready");
-        pty.resize(132, 43).expect("resized");
-        pty.window_change(child.0.id()).expect("signalled");
-        assert!(
-            read_until(&pty, b"WINDOW-CHANGED")
-                .windows(14)
-                .any(|w| w == b"WINDOW-CHANGED")
+        settle();
+
+        // One goes out at once; the next, inside the interval, is owed.
+        let told = pty.applications();
+        pty.resize(100, 30, pid).expect("resized");
+        assert_eq!(pty.applications(), told + 1);
+        pty.resize(110, 35, pid).expect("resized");
+        assert_eq!(
+            pty.applications(),
+            told + 1,
+            "the frame inside the interval went out at once"
         );
-        let slave = pty.test_slave().expect("the slave was not opened");
-        assert_eq!(size_of(&slave), (132, 43));
+        assert!(
+            pty.window.lock().unwrap().pending.is_some(),
+            "nothing was owed"
+        );
+
+        // The terminal goes, and with it what was owed.
+        // SAFETY: dup copies a descriptor this test's own terminal holds;
+        // the copy is closed below whatever came of it.
+        let kept = unsafe { libc::dup(pty.master.as_raw_fd()) };
+        assert!(kept >= 0, "the master's descriptor was not copied");
+        drop(pty);
+        std::thread::sleep(RESIZE_MIN_INTERVAL * 4 + Duration::from_millis(300));
+        let said: usize = std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| *line == "told")
+            .count();
+        assert_eq!(said, 1, "a size was given after the terminal was let go of");
+        // SAFETY: `kept` is what dup gave back above, closed once here.
+        unsafe { libc::close(kept) };
+        let _ = std::fs::remove_file(&log);
+    }
+
+    /// A size that could not be given is not written down as given: asked
+    /// for again, it is tried again instead of being dropped as the size the
+    /// terminal already has.
+    #[test]
+    fn a_size_that_did_not_reach_the_terminal_is_tried_again_next_time() {
+        let mut pty = Pty::open(80, 24).expect("the pseudo-terminal was not opened");
+        let _child = stand_in(&pty, "while :; do sleep 1; done");
+        settle();
+        // The terminal cannot be reached: its name is no longer one.
+        pty.path = CString::new("/dev/pts/none-such").expect("a name");
+        assert!(pty.resize(100, 30, 0).is_err());
+        assert!(
+            pty.resize(100, 30, 0).is_err(),
+            "the size that never reached the terminal was dropped for"
+        );
     }
 }

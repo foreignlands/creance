@@ -806,14 +806,7 @@ fn route(
             lifecycle_begin(ctx, Lifecycle::Setup, || {
                 let (run_id, already_running) = begin_job(&ctx.setup_state);
                 if already_running {
-                    return (
-                        202,
-                        api::json(&api::AcceptedResponse {
-                            accepted: true,
-                            already_running: Some(true),
-                            run_id: Some(run_id),
-                        }),
-                    );
+                    return (202, api::json(&accepted(run_id, true)));
                 }
                 let memory = v.memory;
                 let cpus = v.cpus;
@@ -843,14 +836,7 @@ fn route(
                     }
                     return (409, api::error_json(format!("无法创建环境创建线程：{e}")));
                 }
-                (
-                    202,
-                    api::json(&api::AcceptedResponse {
-                        accepted: true,
-                        already_running: None,
-                        run_id: Some(run_id),
-                    }),
-                )
+                (202, api::json(&accepted(run_id, false)))
             })
             .unwrap_or_else(|said| (409, api::error_json(said)))
         }),
@@ -861,14 +847,7 @@ fn route(
                 // reading whatever historical up event happens to be in the ring.
                 let (run_id, already_running) = begin_job(&ctx.up_state);
                 if already_running {
-                    return api_bytes(
-                        202,
-                        &api::AcceptedResponse {
-                            accepted: true,
-                            already_running: Some(true),
-                            run_id: Some(run_id),
-                        },
-                    );
+                    return api_bytes(202, &accepted(run_id, true));
                 }
                 let events = ctx.events.clone();
                 let up_state = ctx.up_state.clone();
@@ -899,38 +878,14 @@ fn route(
                         },
                     );
                 }
-                api_bytes(
-                    202,
-                    &api::AcceptedResponse {
-                        accepted: true,
-                        already_running: None,
-                        run_id: Some(run_id),
-                    },
-                )
+                api_bytes(202, &accepted(run_id, false))
             })
             .unwrap_or_else(lifecycle_refused)
         }
         ("POST", "/api/stop") => {
-            // The stop runs in this request. It is marked in flight under
-            // the lock, with nothing else of the lifecycle in flight: a
-            // second stop attaches to it and answers at once; the rest are
-            // refused until it has ended.
-            let begun = lifecycle_begin(ctx, Lifecycle::Stop, || begin_job(&ctx.stop_state));
-            let run_id = match begun {
-                Err(said) => return lifecycle_refused(said),
-                Ok((run_id, true)) => {
-                    return api_bytes(
-                        202,
-                        &api::AcceptedResponse {
-                            accepted: true,
-                            already_running: Some(true),
-                            run_id: Some(run_id),
-                        },
-                    );
-                }
-                Ok((run_id, false)) => run_id,
-            };
-            run_stop(ctx, run_id, || cli_json(|| cmds::cmd_stop(false)))
+            // The stop runs in this request, behind the answers of `stop_arm`;
+            // this is the only place its real work is written.
+            stop_arm(ctx, || cli_json(|| cmds::cmd_stop(false)))
         }
         ("GET", "/api/setup-progress") => api_bytes(
             200,
@@ -1215,14 +1170,7 @@ fn route(
                 // same run.
                 let (run_id, already_running) = begin_job(&ctx.check_state);
                 if already_running {
-                    return api_bytes(
-                        202,
-                        &api::AcceptedResponse {
-                            accepted: true,
-                            already_running: Some(true),
-                            run_id: Some(run_id),
-                        },
-                    );
+                    return api_bytes(202, &accepted(run_id, true));
                 }
                 let events = ctx.events.clone();
                 let check_state = ctx.check_state.clone();
@@ -1272,14 +1220,7 @@ fn route(
                         },
                     );
                 }
-                api_bytes(
-                    202,
-                    &api::AcceptedResponse {
-                        accepted: true,
-                        already_running: None,
-                        run_id: Some(run_id),
-                    },
-                )
+                api_bytes(202, &accepted(run_id, false))
             })
             .unwrap_or_else(lifecycle_refused)
         }
@@ -1592,6 +1533,17 @@ fn begin_job(state: &std::sync::Mutex<UpState>) -> (u64, bool) {
     }
 }
 
+/// The answer to a lifecycle request that began a run of its own, or
+/// attached to one already in flight. Every such answer is made here, so
+/// the run is always named and attaching is always said (F-184).
+fn accepted(run_id: u64, already_running: bool) -> api::AcceptedResponse {
+    api::AcceptedResponse {
+        accepted: true,
+        already_running: already_running.then_some(true),
+        run_id: Some(run_id),
+    }
+}
+
 fn finish_job_run(
     events: &std::sync::Mutex<std::collections::VecDeque<api::Event>>,
     job_state: &std::sync::Mutex<UpState>,
@@ -1778,6 +1730,24 @@ fn run_stop(
         value.clone(),
     );
     (status, "application/json", value.to_string().into_bytes())
+}
+
+/// `/api/stop`'s answers, with the real stop as a parameter so that each
+/// can be asked for with a stand-in (F-184). A stop that has to wait is
+/// refused with what for, and nothing is begun. A stop already in flight is
+/// attached to: answered at once, naming its run, and the stand-in is not
+/// run — the stop in flight is the stop. A stop that begins runs what it
+/// is given, here in its request, and ends with its own outcome.
+fn stop_arm(
+    ctx: &ServeCtx,
+    stop: impl FnOnce() -> (u16, serde_json::Value),
+) -> (u16, &'static str, Vec<u8>) {
+    let begun = lifecycle_begin(ctx, Lifecycle::Stop, || begin_job(&ctx.stop_state));
+    match begun {
+        Err(said) => lifecycle_refused(said),
+        Ok((run_id, true)) => api_bytes(202, &accepted(run_id, true)),
+        Ok((run_id, false)) => run_stop(ctx, run_id, stop),
+    }
 }
 
 fn typed_action<T: serde::de::DeserializeOwned>(
@@ -3367,7 +3337,7 @@ mod tests {
             (
                 "(\"POST\", \"/api/stop\") => {",
                 "(\"GET\", \"/api/setup-progress\")",
-                "lifecycle_begin(ctx, Lifecycle::Stop, || begin_job(&ctx.stop_state))",
+                "stop_arm(ctx, ",
                 "cli_json(|| cmds::cmd_stop",
             ),
             (
@@ -3404,22 +3374,153 @@ mod tests {
                 .find(work)
                 .unwrap_or_else(|| panic!("{arm} lost its work"));
             assert!(call < work_at, "{arm}: the work is not behind the seam");
-            if arm.starts_with("(\"POST\", \"/api/stop\")") {
-                let answers = text
-                    .find("Ok((run_id, false)) => run_id,")
-                    .expect("the stop lost its answers to the seam");
-                assert!(
-                    answers < work_at,
-                    "the stop runs before the seam has answered"
-                );
-            }
         }
         assert!(prod.contains(".unwrap_or_else(|said| (409, api::error_json(said)))"));
         assert_eq!(
             prod.matches(".unwrap_or_else(lifecycle_refused)").count(),
             2
         );
-        assert!(prod.contains("Err(said) => return lifecycle_refused(said),"));
+        // The stop's answers are one function. The seam is its first
+        // statement, and the work is what the third way of the seam is given:
+        // a refused or an attaching stop never reaches it.
+        let at = prod
+            .find("fn stop_arm(")
+            .expect("the stop's answers are gone");
+        // Past the signature, to the function's own closing brace.
+        let opens = prod[at..]
+            .find(" {\n")
+            .expect("the body of the stop's answers");
+        let from = at + opens + " {\n".len();
+        let body = &prod[from..from
+            + prod[from..]
+                .find("\n}\n")
+                .expect("the end of the stop's answers")];
+        let first = body
+            .lines()
+            .find(|line| {
+                let line = line.trim();
+                !line.is_empty() && !line.starts_with("//")
+            })
+            .expect("the stop's answers have nothing but comments");
+        assert!(
+            first.trim().starts_with(
+                "let begun = lifecycle_begin(ctx, Lifecycle::Stop, || begin_job(&ctx.stop_state));"
+            ),
+            "the stop's answers do not begin with the seam:\n{first}"
+        );
+        for said in [
+            "Err(said) => lifecycle_refused(said),",
+            "Ok((run_id, true)) => api_bytes(202, &accepted(run_id, true)),",
+        ] {
+            assert!(
+                body.contains(said),
+                "{said} is gone from the stop's answers"
+            );
+        }
+        // Every answer that began or attached to a run is made in one place,
+        // which always names the run.
+        let made = prod.matches("accepted: true").count();
+        assert_eq!(made, 1, "an accepted answer is made outside `accepted`");
+        let said = prod
+            .lines()
+            .filter(|line| line.trim_start().starts_with("already_running:"))
+            .count();
+        assert_eq!(said, 1, "attaching is said outside `accepted`");
+    }
+
+    /// F-184. The thirteenth audit: a variant whose attaching answer named no
+    /// run survived every test. The answer that began a run carries its id
+    /// and nothing about attaching; the one that attached says so and names
+    /// the run it attached to.
+    #[test]
+    fn the_accepted_answer_names_the_run_and_says_attaching() {
+        let fresh = serde_json::to_value(accepted(9, false)).unwrap();
+        assert_eq!(fresh, serde_json::json!({"accepted": true, "run_id": 9}));
+        let attached = serde_json::to_value(accepted(9, true)).unwrap();
+        assert_eq!(
+            attached,
+            serde_json::json!({"accepted": true, "already_running": true, "run_id": 9})
+        );
+    }
+
+    /// F-184, with a stand-in for the real stop (the route's own closure is
+    /// never let into a test). A stop that begins runs the stand-in once,
+    /// answers its outcome and ends its run with its event. A stop that
+    /// finds one in flight attaches to it: answered at once, naming its run,
+    /// running nothing, and the stop it attached to stays in flight. A stop
+    /// that has to wait is refused with what for and begins nothing.
+    #[test]
+    fn a_stop_runs_only_what_begins_attaches_by_name_and_refuses_with_what_for() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let ctx = test_ctx();
+        let ran = std::sync::Arc::new(AtomicUsize::new(0));
+        let stand_in = |ran: &std::sync::Arc<AtomicUsize>| {
+            let ran = std::sync::Arc::clone(ran);
+            move || {
+                ran.fetch_add(1, Ordering::SeqCst);
+                (200, api::json(&api::OkResponse { ok: true }))
+            }
+        };
+
+        // It begins: the stand-in runs once, in the request.
+        let (code, kind, body) = stop_arm(&ctx, stand_in(&ran));
+        assert_eq!((code, kind), (200, "application/json"));
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap()["ok"],
+            true
+        );
+        assert_eq!(ran.load(Ordering::SeqCst), 1);
+        assert!(!stop_in_flight(&ctx), "the stop that ended stayed marked");
+        {
+            let events = ctx.events.lock().unwrap();
+            let stops: Vec<_> = events
+                .iter()
+                .filter(|event| event.action == "stop")
+                .collect();
+            assert_eq!(stops.len(), 1, "the stop that ran left no event of its own");
+            assert_eq!(
+                (stops[0].run_id, stops[0].ok),
+                (Some(compose_run_id(1)), true)
+            );
+        }
+
+        // A stop is in flight (marked by hand, as a request still stopping
+        // has it): the next attaches to it.
+        let mut running = ctx.stop_state.lock().unwrap();
+        running.in_flight = true;
+        running.active_run_id = Some(7);
+        drop(running);
+        let (code, _, body) = stop_arm(&ctx, || panic!("an attaching stop ran a second stop"));
+        assert_eq!(code, 202);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+            serde_json::json!({"accepted": true, "already_running": true, "run_id": 7}),
+            "the attaching answer does not name the run it attached to"
+        );
+        assert_eq!(
+            ran.load(Ordering::SeqCst),
+            1,
+            "an attaching stop ran a stop"
+        );
+        assert!(
+            stop_in_flight(&ctx),
+            "attaching ended the stop it attached to"
+        );
+        let mut running = ctx.stop_state.lock().unwrap();
+        running.in_flight = false;
+        running.active_run_id = None;
+        drop(running);
+
+        // Under an environment being started it waits: refused with what for.
+        ctx.up_state.lock().unwrap().in_flight = true;
+        let (code, _, body) = stop_arm(&ctx, || panic!("a refused stop ran a stop"));
+        assert_eq!(code, 409);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap()["error"],
+            "环境正在创建或启动；等待完成后再停止"
+        );
+        assert_eq!(ran.load(Ordering::SeqCst), 1, "a refused stop ran a stop");
+        assert!(!stop_in_flight(&ctx), "a refused stop began something");
     }
 
     #[test]
