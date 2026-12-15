@@ -10,8 +10,11 @@ async function parse<T>(res: Response): Promise<T> {
   return json;
 }
 
-export async function apiGet<T>(path: string): Promise<T> {
-  return parse<T>(await fetch(path));
+/** `token: true` 用在也要令牌的 GET 上（安全检查的报告，F-181）。 */
+export async function apiGet<T>(path: string, opts: { token?: boolean } = {}): Promise<T> {
+  return parse<T>(
+    await fetch(path, opts.token ? { headers: { 'x-creance-token': mutationToken() } } : undefined),
+  );
 }
 
 export async function apiPost<T, B = unknown>(path: string, body: B): Promise<T> {

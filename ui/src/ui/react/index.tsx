@@ -130,13 +130,16 @@ export function NodeTable({ rows, selected, state }: { rows: NodeRow[]; selected
 
 /* ---------- AgentTile ---------- */
 export type AgentState = 'not-installed' | 'installing' | 'installed' | 'running' | 'unavailable';
-export function AgentTile({ icon, name, state, hint }: { icon: ReactNode; name: string; state: AgentState; hint?: string }) {
+export function AgentTile({ icon, name, state, hint, onClick, busy }: {
+  icon: ReactNode; name: string; state: AgentState; hint?: string; onClick?: () => void; busy?: boolean;
+}) {
   const stateText = {
     'not-installed': '', installing: '安装中', installed: '已安装', running: '运行中', unavailable: '不可用',
   }[state];
   const stateCls = state === 'running' ? 'c-agent-tile__state--ok' : state === 'installing' ? 'c-agent-tile__state--busy' : state === 'installed' ? 'c-agent-tile__state--installed' : '';
   return (
-    <button className={`c-agent-tile ${state === 'unavailable' ? 'c-agent-tile--unavailable' : ''}`} title={hint}>
+    <button className={`c-agent-tile ${state === 'unavailable' ? 'c-agent-tile--unavailable' : ''}`}
+      title={hint} onClick={onClick} disabled={busy || state === 'unavailable'}>
       <span className="c-agent-tile__icon">{icon}</span>
       <span className="c-agent-tile__name">{name}</span>
       {stateText && <span className={`c-agent-tile__state ${stateCls}`}>{stateText}</span>}
@@ -145,12 +148,12 @@ export function AgentTile({ icon, name, state, hint }: { icon: ReactNode; name: 
 }
 
 /* ---------- EnvListItem ---------- */
-export function EnvListItem({ name, region, state, meta, selected, label }: {
-  name: string; region: string; state: 'ok' | 'off' | 'warn' | 'bad'; meta?: string; selected?: boolean; label?: string;
+export function EnvListItem({ name, region, state, meta, selected, label, onClick }: {
+  name: string; region: string; state: 'ok' | 'off' | 'warn' | 'bad'; meta?: string; selected?: boolean; label?: string; onClick?: () => void;
 }) {
   const stateText = label ?? { ok: '已就绪', off: '已停止', warn: '有提醒', bad: '故障' }[state];
   return (
-    <button className={`c-env-item ${selected ? 'c-env-item--selected' : ''}`}>
+    <button className={`c-env-item ${selected ? 'c-env-item--selected' : ''}`} onClick={onClick}>
       <span className="c-env-item__main">
         <span className="c-env-item__name">{name}</span>
         <span className="c-env-item__sub">
@@ -179,13 +182,15 @@ export function EmptyState({ icon, title, desc, primary, secondary, hint }: {
 }
 
 /* ---------- Banner ---------- */
-export function Banner({ tone, text, action, onDetail }: { tone: 'warn' | 'bad'; text: string; action?: string; onDetail?: boolean }) {
+export function Banner({ tone, text, action, onAction, onDetail }: {
+  tone: 'warn' | 'bad'; text: string; action?: string; onAction?: () => void; onDetail?: () => void;
+}) {
   return (
     <div className={`c-banner c-banner--${tone}`}>
       <span className="c-banner__icon">{tone === 'warn' ? <TriangleAlert size={16} /> : <CircleAlert size={16} />}</span>
       <span className="c-banner__text">{text}</span>
-      {action && <button className="c-banner__action">{action}</button>}
-      {onDetail && <button className="c-banner__detail">详情</button>}
+      {action && <button className="c-banner__action" onClick={onAction}>{action}</button>}
+      {onDetail && <button className="c-banner__detail" onClick={onDetail}>详情</button>}
     </div>
   );
 }
@@ -193,7 +198,7 @@ export function Banner({ tone, text, action, onDetail }: { tone: 'warn' | 'bad';
 /* ---------- TaskRow ---------- */
 export function TaskRow({ name, steps, currentStep, elapsed, log, state }: {
   name: string; steps: number; currentStep: number; elapsed: string; log: string;
-  state?: 'running' | 'done' | 'failed' | 'cancelled';
+  state?: 'running' | 'done' | 'failed' | 'cancelled'; onCancel?: () => void;
 }) {
   return (
     <div className={`c-task-row ${state === 'done' ? 'c-task-row--done' : ''} ${state === 'failed' ? 'c-task-row--failed' : ''} ${state === 'cancelled' ? 'c-task-row--cancelled' : ''}`}>
@@ -205,19 +210,19 @@ export function TaskRow({ name, steps, currentStep, elapsed, log, state }: {
       </span>
       <span className="c-task-row__elapsed">{elapsed}</span>
       <span className="c-task-row__log">{log}</span>
-      {state === 'running' && <Button size="sm" variant="ghost">取消</Button>}
+      {state === 'running' && onCancel && <Button size="sm" variant="ghost" onClick={onCancel}>取消</Button>}
     </div>
   );
 }
 
 /* ---------- Toast ---------- */
-export function Toast({ tone, text, action }: { tone: 'ok' | 'warn' | 'bad' | 'info'; text: string; action?: string }) {
+export function Toast({ tone, text, action, onAction }: { tone: 'ok' | 'warn' | 'bad' | 'info'; text: string; action?: string; onAction?: () => void }) {
   const Icon = tone === 'ok' ? CircleCheck : tone === 'warn' ? TriangleAlert : tone === 'bad' ? CircleAlert : Info;
   return (
     <div className={`c-toast c-toast--${tone}`}>
       <span className="c-toast__icon"><Icon size={16} /></span>
       <span className="c-toast__text">{text}</span>
-      {action && <button className="c-toast__action">{action}</button>}
+      {action && <button className="c-toast__action" onClick={onAction}>{action}</button>}
     </div>
   );
 }
@@ -225,7 +230,8 @@ export function Toast({ tone, text, action }: { tone: 'ok' | 'warn' | 'bad' | 'i
 /* ---------- Dialog ---------- */
 export function Dialog({ title, body, children }: { title: string; body: string; children?: ReactNode }) {
   return (
-    <div className="c-dialog">
+    // 焦点由调用方放进按钮里；Esc 和遮罩点击也在调用方（它知道要不要关）。
+    <div className="c-dialog" role="dialog" aria-modal="true" aria-label={title}>
       <h2 className="c-dialog__title">{title}</h2>
       <p className="c-dialog__body">{body}</p>
       <div className="c-dialog__actions">{children}</div>
