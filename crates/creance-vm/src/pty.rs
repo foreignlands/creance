@@ -533,26 +533,36 @@ mod tests {
     }
 
     /// F-185. A page can send resize frames faster than any terminal
-    /// redraws. The same size again changes nothing; a burst within the
-    /// interval reaches the terminal at most twice — once at once, once
-    /// after the interval — and the last size is the one that lands.
+    /// redraws. The same size again changes nothing, right away or long
+    /// after; a different size long after goes out at once; a burst within
+    /// the interval reaches the terminal at most once more, after the
+    /// interval, and the last size is the one that lands; and once the burst
+    /// is over a single frame goes out at once again.
     #[test]
     fn a_burst_of_resizes_is_folded_and_the_last_size_lands() {
         let pty = Pty::open(80, 24).expect("the pseudo-terminal was not opened");
         let child = stand_in(&pty, "while :; do sleep 1; done");
+        let pid = child.0.id();
         settle();
         let told = pty.applications();
-        pty.resize(100, 30, child.0.id()).expect("resized");
+        pty.resize(100, 30, pid).expect("resized");
         assert_eq!(pty.applications(), told + 1);
-        pty.resize(100, 30, child.0.id()).expect("resized");
+        // The same size again, right away and once the interval is over —
+        // when a size that is not the terminal's would go out at once.
+        pty.resize(100, 30, pid).expect("resized");
+        std::thread::sleep(RESIZE_MIN_INTERVAL * 2);
+        pty.resize(100, 30, pid).expect("resized");
         assert_eq!(pty.applications(), told + 1, "the same size told it again");
+        // A different size, long after: at once.
+        pty.resize(101, 31, pid).expect("resized");
+        assert_eq!(pty.applications(), told + 2);
 
         let burst: Vec<(u16, u16)> = (0..200)
             .map(|i| (90 + (i % 50) as u16, 30 + (i % 20) as u16))
             .collect();
         let (last_cols, last_rows) = *burst.last().expect("a burst");
         for (cols, rows) in &burst {
-            pty.resize(*cols, *rows, child.0.id()).expect("resized");
+            pty.resize(*cols, *rows, pid).expect("resized");
         }
         // The burst begins inside the interval of the resize before it, so
         // none of it goes out at once.
@@ -564,22 +574,22 @@ mod tests {
         );
 
         // The last size goes out by itself, without another frame.
-        wait_told(&pty, told + 2);
+        wait_told(&pty, told + 3);
         assert_eq!(pty.size().expect("the size"), (last_cols, last_rows));
 
         // And then it is quiet.
         std::thread::sleep(RESIZE_MIN_INTERVAL * 3);
-        assert_eq!(pty.applications(), told + 2);
+        assert_eq!(pty.applications(), told + 3);
         assert!(
             !pty.window.lock().unwrap().draining,
             "the drain thread stayed"
         );
 
         // Much later one more frame goes out at once, as a single frame does.
-        pty.resize(120, 40, child.0.id()).expect("resized");
+        pty.resize(120, 40, pid).expect("resized");
         assert_eq!(
             pty.applications(),
-            told + 3,
+            told + 4,
             "the frame after the burst waited"
         );
         assert_eq!(pty.size().expect("the size"), (120, 40));
@@ -602,7 +612,8 @@ mod tests {
     /// the handles are let go of — there for the taking, as another
     /// terminal's would be by then. The stand-in writes each signal to a
     /// file of its own, since the terminal it would write to is the thing
-    /// that goes away.
+    /// that goes away; it counts the signals, which is all this asks of it
+    /// — when each one was sent is read off the terminal's own count.
     #[test]
     fn a_size_owed_when_the_terminal_is_let_go_of_is_not_given_afterwards() {
         static LOGS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -621,26 +632,21 @@ mod tests {
         let pid = child.0.id();
         read_until(&pty, b"ready");
         settle();
-        let told = || {
-            std::fs::read_to_string(&log)
-                .unwrap_or_default()
-                .lines()
-                .filter(|line| *line == "told")
-                .count()
-        };
-        let until_told = |times: usize| {
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while told() < times && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            assert_eq!(told(), times);
-        };
 
         // One goes out at once; the next, inside the interval, is owed.
+        let told = pty.applications();
         pty.resize(100, 30, pid).expect("resized");
-        until_told(1);
+        assert_eq!(pty.applications(), told + 1);
         pty.resize(110, 35, pid).expect("resized");
-        assert!(pty.window.lock().unwrap().pending.is_some());
+        assert_eq!(
+            pty.applications(),
+            told + 1,
+            "the frame inside the interval went out at once"
+        );
+        assert!(
+            pty.window.lock().unwrap().pending.is_some(),
+            "nothing was owed"
+        );
 
         // The terminal goes, and with it what was owed.
         // SAFETY: dup copies a descriptor this test's own terminal holds;
@@ -649,11 +655,12 @@ mod tests {
         assert!(kept >= 0, "the master's descriptor was not copied");
         drop(pty);
         std::thread::sleep(RESIZE_MIN_INTERVAL * 4 + Duration::from_millis(300));
-        assert_eq!(
-            told(),
-            1,
-            "a size was given after the terminal was let go of"
-        );
+        let said: usize = std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| *line == "told")
+            .count();
+        assert_eq!(said, 1, "a size was given after the terminal was let go of");
         // SAFETY: `kept` is what dup gave back above, closed once here.
         unsafe { libc::close(kept) };
         let _ = std::fs::remove_file(&log);
