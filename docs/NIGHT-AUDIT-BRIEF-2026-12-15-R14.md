@@ -6,14 +6,15 @@
 
 ## 钉住的提交
 
-`b813a0c`（main）。审计对象是第 13 轮（钉在 `6cea56c`）之后进 main 的提交：
+`2531c6a`（main）。审计对象是第 13 轮（钉在 `6cea56c`）之后进 main 的提交：
 
 | 提交 | 内容 |
 |---|---|
 | `6750b66` | 第 13 轮的后续，三条 S5。**F-184**：每个「已开始或已挂接」的应答由同一个 `accepted(run_id, already_running)` 生成；`/api/stop` 的四种答复收成 `stop_arm(ctx, stop)`，真实停止是参数。**F-185**：`Pty::resize` 折叠 resize 帧——同尺寸不动，挨得比 `RESIZE_MIN_INTERVAL`（50 毫秒）近的并成最后一帧，由一个线程在间隔之后落上去；线程对窗口状态只有 `Weak`。**F-186**：模块自己开的从端描述符都带 `O_CLOEXEC`；`term.rs` 的 `session()` 以 `KillOnDrop` 握着 ssh，流量由 `CloseOnDrop` 关。**不动安全核心**：`crates/creance-vm/src/pty.rs`（宿主侧伪终端，工作区里第二处 `unsafe` 的集中地）、`crates/creance/src/term.rs`、`serve.rs` |
 | `e22b705`、`d89f850` | 只动测试（`pty.rs` 的 `#[cfg(test)]`）：折叠的边界用例；两条测试原先抢在自己的证据前面，改成按终端自己的计数读 |
+| `2fbd67a`、`daeddc3`（合并提交 `9696856`、`2531c6a`） | 只动测试，是推送之后修托管 CI 的那两批（CHANGELOG「托管 CI」）。和审计有关的四处：**① 只在 Linux 上编译的那条全 crate 源码钉子**（`qemu/mod.rs` 的 `mark_provisioned_is_called_only_from_the_cli_crate`）加了一行 `"pty.rs" => (19, 1)`（18 处 `unsafe` 加模块顶上的 allow 行，1 处 `zeroed`）——请重数；**② `vm.rs` 里夹在生产代码中间的测试模块**并进了文件末尾那一个（那条钉子要求每个文件至多一个 `#[cfg(test)]`）；**③ gate 的 `on_vsock_the_paths_repair_drops_the_bridge_and_sends_the_material_again`** 现在只在非 Linux 的平台上跑（vsock 的替身桥只有桩才允许那样构造）——Linux 上那一形态的派发没有测试；**④ `pty.rs` 的一条测试**用 `F_DUPFD_CLOEXEC` 留主端的副本（原先 `dup` 出来的副本被并发的替身进程继承了） |
 
-行号以 `b813a0c` 为准，引用前核对符号。它之后 main 上只有文档提交。
+行号以 `2531c6a` 为准，引用前核对符号。它之后 main 上只有文档提交。
 
 工作位置：worktree `../creance-audit`，分支 `audit/2026-12-15-r14`（从第 13 轮的分支
 `audit/2026-12-15-r13` 开出，合入 main）。只提交 `harness/` 下的文件。findings 从 **187** 起。
@@ -36,8 +37,10 @@ P1：工作台界面在**另一个工作树**（`/Users/shenyiyu/Documents/devin
   http_proxy=http://127.0.0.1:7897`（端口以 `scutil --proxy` 为准）。可以试自己开一个隔离
   profile 走 FRESH setup（不带订阅）；网络随时会变差，做不成时写明是哪一步做不成。
 - 基线：`sh scripts/ci.sh` 在这一批上 macOS 绿（日志在本机
-  `/tmp/creance-j1-1213/evidence/ci-r24.log`：Rust 470、界面 77）。托管 CI（Linux）在这次推送
-  之前没有跑过 `353525a` 之后的代码提交；推送之后的结果记在交接文档第 8 节。
+  `/tmp/creance-j1-1213/evidence/ci-r24.log`：Rust 470、界面 77）。**托管 CI 在 `2531c6a` 上两个作业
+  都绿（运行 `49438338029`）**；在那之前它从 12-14 起一直是红的（七处，全在测试一侧，见 CHANGELOG
+  「托管 CI」）。你在自己的环境里跑不了 Linux 的测试，但那条只在 Linux 上编译的源码钉子有一面镜子
+  在本机 `/tmp/creance-n10/qemu-pin-sim.py`（照抄它的逻辑，可以在 Mac 上跑）。
 - **没有订阅就开不了闸。** 闸开之后的行为在实机上只能靠主会话交来的证据。**不要为了开闸去改
   出口策略或造一个假出口。**
 - **`creance up` 不开闸。** 它拉起一个脱离终端的 gate 守护进程（闸关着）。开闸是三步：
@@ -100,6 +103,7 @@ P1：工作台界面在**另一个工作树**（`/Users/shenyiyu/Documents/devin
 | `n14-newB.log` | **F-184 在实机上**：第一个停止发出 3 秒后发第二个，202、`already_running: true`、带运行编号；第一个 6.2 秒后 200；`/api/events` 里那次停止的事件是同一个编号、`ok: true` |
 | `mutation-r20/` | **20 个变异体，全部红在点名的测试上**（`SUMMARY-r20.txt` 是汇总，`r20-*.out` 是原始输出）。第一轮里 `p1`（去掉同尺寸判断）活着——是测试抢在自己的证据前面，改测试之后重跑才红。变异是精确字面量、每个必须恰好匹配一次。摘要里写明了两处**没有**变异体的地方（见范围 C.1、C.4） |
 | `ci-r23.log`，`ci-r24.log` | 这一批的门禁：`r23` 在 `6750b66` 上（Rust 469、界面 77），`r24` 在合入之前的分支末尾（Rust 470、界面 77），都是 `OK` |
+| `ci-r25.log`，`ci-r26.log` | 托管 CI 那两批（只动测试）合入前的门禁：Rust 470、界面 77，都是 `OK` |
 | `n13.sh`，`n13.py`，`n13-old.log`、`n13-new.log`，`loop.sh`，`loop-creance-n13.log`，`mutation-r19/`，`ci-r22.log` | 上一批（`564bac4`）的证据，第 13 轮已经核过，照旧留着 |
 | `p1r3.sh`，`p1r3.py`，`p1r3-p1r3.log`、`p1r3-old.log`，`mutation-r18/` | resize 那批（`6d96e23`）的证据 |
 | 二进制 | `target/release/creance-p1r3`、`creance-n13`、`creance-n14`（见上） |
@@ -140,6 +144,8 @@ P1：工作台界面在**另一个工作树**（`/Users/shenyiyu/Documents/devin
 
 ### C. 子进程的描述符和会话的护栏（`pty.rs`、`term.rs`）
 
+0. **先看一眼 `2fbd67a` 改了什么**（见「钉住的提交」里那一行的四处）。它合在你要审的提交之后、
+   本来就是为你的平台做的：那条全 crate 的源码钉子认不认识 `pty.rs`，请你亲手数。
 1. **`O_CLOEXEC` 覆盖全了吗**：`open_slave`（`spawn`、`size`、测试用的 `test_slave`）和 `set_size`
    里的 `open`。`Command` 把从端拷到 0 和 1 上，内核在 exec 时关掉带 CLOEXEC 的原件。变异 `p6`
    （去掉 `open_slave` 的标志）红在 `the_child_keeps_only_the_slave_it_was_given` 上。`set_size`
@@ -194,6 +200,6 @@ sshd 没有 `ClientAliveInterval`；F-146 租期、硬上限、熔断被拖住�
 
 照协议：findings 从 **187** 起，写进 `harness/findings/`；总结写
 `harness/state/SUMMARY-<实际日期>-r14.md` 和本轮的 `STATE`；工具和证据放
-`harness/tools/r31-delta-b813a0c/`。总结里照旧要有「三档判词」「逐条复核」「主会话证据够不够」
+`harness/tools/r31-delta-2531c6a/`。总结里照旧要有「三档判词」「逐条复核」「主会话证据够不够」
 「想验证而没有验证的诚实清单」。**发现只记录不修复。** 在审计分支上提交，不推送（推送等业主
 发话）。

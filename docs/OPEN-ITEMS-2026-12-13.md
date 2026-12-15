@@ -8,7 +8,8 @@
 F-159 到 F-161，`a0a1476` 是 F-162 到 F-164，`0750c79` 是 `up` 等材料的时间封顶，`ba25bd7` 是闸门材料的两处补强 F-156、F-158，`353525a` 是 ssh 不读宿主配置，`0bbd6f7` 是 Agent 面板，`8c23cc1` 是就绪判定的后端一半，`03c4490` 是夜审
 第 6 轮之后那三批安全修复的最后一个）。这份清单 12-14 随交接提交过一次，当天晚上业主叫恢复
 之后又更新了一次。平台：macOS arm64 实机；Linux 运行时按约定搁置，下面凡是 Linux 的条目都是
-「只过了托管 CI，没有实机验证」——**`353525a`、`ba25bd7`、`0750c79`、`a0a1476`、`f402a68`、`3764ff3`、`33f8463`、`8163b22`、`4f137fe`、`a07aa24`、`6d96e23`、`564bac4`、`6750b66` 连托管 CI 都还没跑**（推送等业主发话）。
+「只过了托管 CI，没有实机验证」——**`353525a`、`ba25bd7`、`0750c79`、`a0a1476`、`f402a68`、`3764ff3`、`33f8463`、`8163b22`、`4f137fe`、`a07aa24`、`6d96e23`、`564bac4`、`6750b66` **12-15 推送之后都已过托管 CI**（macOS 和 Linux 两个作业；
+先修掉了七处测试侧的原因，见第五节和 CHANGELOG「托管 CI」；绿在 `2531c6a`）。
 
 ## 一、需要业主决定
 
@@ -613,6 +614,12 @@ serve 一层、测试；待第 14 轮复核）**
   上量过一次（每 5 毫秒一帧）；折叠之后的终端没有在真实的 xterm.js 页面里拖过窗口（新工作台的
   `TerminalPane` 还没接进生产）；pty 的 Linux 侧只有托管 CI；「会话在浏览器被挂起时会不会一直留着」
   只有推理，写进了第 14 轮任务书。
+- **推送之后才发现的**（12-15）：托管 CI 在 `main` 上两个作业都是红的，而且从 12-14 那次推送起就是
+  （没人看）。七处原因全在测试一侧，其中两处是这一批和第 11 轮那批带进来的（一条测试用 `dup` 留的
+  描述符没设 close-on-exec；一条老测试和收尸线程抢子进程），其余是更早的测试对运行环境的假设
+  （宿主有 `/usr/bin/timeout`、`/bin/sh` 认 `pipefail`、临时目录不在 `/tmp` 下）和只在 Linux 上
+  编译的代码没人看（gate 的测试编译不过；全 crate 的源码钉子不认识 `pty.rs`）。都修了
+  （`2fbd67a`、`daeddc3`，只动测试），见 CHANGELOG「托管 CI」。
 
 ## 三、欠着的实机验证
 
@@ -624,7 +631,7 @@ serve 一层、测试；待第 14 轮复核）**
 | 「下载把通路挤满」在实机上是什么样 | 没有挤出来过：8 路、16 路并发下载 100 MB 的文件，探针两步都在 5 秒内完成，通路始终就绪；`slow` 只有测试里替身的证据 | 换更重的负载或更慢的出口再试；做不出来就如实记着 |
 | `notunnel`（客体的隧道端口没人接）在实机上 | 造不出来：宿主端的 ssh 一死，客体的 sshd 立刻放掉端口。只有测试里的替身 | 有办法制造时再补 |
 | 闸开着但隧道拉不起来、或者材料推不进客体 | 探针跑不了，闸开到硬上限。12-15 修 F-159 时记下的，没有修 | 先定这是不是要收闸的情形 |
-| Linux（QEMU、vsock 形态）上的 ssh 不读配置、`up` 等材料接下 | 没有实机。`353525a`、`ba25bd7` 在 macOS 上验过；vsock 形态只做了静态判断，两个 `ssh -G` 测试用的也是 IP 形态的目标 | 有实机再排。推送之后先看托管 CI 跑不跑得过 |
+| Linux（QEMU、vsock 形态）上的 ssh 不读配置、`up` 等材料接下 | 没有实机。`353525a`、`ba25bd7` 在 macOS 上验过；vsock 形态只做了静态判断，两个 `ssh -G` 测试用的也是 IP 形态的目标 | 有实机再排。托管 CI（Linux）12-15 起在 main 上是绿的——它只编译和跑单测，不算实机验证；vsock 形态的派发在 Linux 上现在**没有测试**（那条用例只在有桩的平台上跑，`2fbd67a`） |
 | goose 在 arm64 客体上装不了（缺 `bzip2`）之后面板怎么改 | 12-14 晚实机确认：它的安装脚本下载 `.tar.bz2`，解包要 `bzip2`，环境里没有 | `a0a1476` 之后：arm64 上没有 `bzip2` 时，安装开始前就说明缺什么（实机 `landing-check-r12b.log`），这一项仍然提供着。剩下的：把 `bzip2` 加进首启的工具链（归 D6），或者在 x86_64 上试一次 |
 | F-146：租期到期、硬上限、熔断在推送被拖住时的路径 | 实机上只复现了「推送被挂住时看门狗照常切线」和正常路径，其余只有单测 | 在完整环境上挂住客体，把租期等到期 |
 | 工作台调用到点放弃（F-155）在真实客体上的那一条 | 只有单测（变异确认过测试有牙） | 在完整环境上挂住客体里的一次安装 |
@@ -698,15 +705,17 @@ serve 一层、测试；待第 14 轮复核）**
 
 ## 五、收尾与提醒
 
-- `origin/main` 停在 `e984fdf`（12-14 推送的那次）。此后本地 `main` 多了十二个代码提交（`353525a`、
-  `ba25bd7`、`0750c79`、`a0a1476`、`f402a68`、`3764ff3`、`33f8463`、`8163b22`、`4f137fe`、`a07aa24`、`6d96e23`、`564bac4`）和之后的文档提交，**没有推送**——推送等业主发话。推送时要做的两件
-  事：对全部待推补丁做泄密扫描（仓库是公开的；上一次的做法记在 `docs/HANDOFF-2026-12-14.md`
-  第 8 节）；把远端的 `fix/ssh-own-config-and-material-landing` 删掉（它还指着旧的半成品
-  `314c9fa`）。**这十二个代码提交连托管 CI（Linux）都还没跑过**，推送之后第一件事是看它。
+- `origin/main` 是 `2531c6a` 加上它之后的文档提交（12-15 推送；上一次是 12-14 的 `e984fdf`）。12-15
+  的推送带上了 `e984fdf` 之后的全部代码提交和文档，以及审计分支 r8 到 r13 和半成品分支
+  `p1/workbench-shell`。**托管 CI 在 `main` 上从 12-14 那次推送起一直是红的，12-15 推送之后才被
+  看到**（三轮，两个作业都失败）：七处原因都在测试一侧，已修（`2fbd67a`、`daeddc3`；CHANGELOG
+  「托管 CI」那一条）；`2531c6a` 上两个作业都绿（运行 `49438338029`）。**以后每次推送之后先看
+  `gh run list --branch main` 的结论，再往下走。** 远端的 `fix/ssh-own-config-and-material-landing`
+  还指着旧的半成品 `314c9fa`（不在 main 的历史里），删不删等业主一句话。
 - **第 13 轮已结束**（12-15 上午；提交 `2de3214` 在审计分支 `audit/2026-12-15-r13`，结论在该分支的
   `harness/state/SUMMARY-2026-12-15-r13.md`，findings 184 到 186 在同一分支；已修，见第二节）。
   **第 14 轮还没有启动**：任务书 `docs/NIGHT-AUDIT-BRIEF-2026-12-15-R14.md` 已写好，钉在
-  `b813a0c`；启动命令在 `docs/HANDOFF-2026-12-15.md` 的接力清单里。
+  `2531c6a`；启动命令在 `docs/HANDOFF-2026-12-15.md` 的接力清单里。
 - 夜审第 7 轮已结束（12-14 凌晨），结论在审计分支 `audit/2026-12-14-r7` 的
   `harness/state/SUMMARY-2026-12-14-r7.md`（判词见第二节），findings 156 到 158 在同一分支。
   **第 8 轮已结束**（12-15 00:25；提交 `bfc5aa4` 在审计分支 `audit/2026-12-14-r8`，结论在该分支的
@@ -716,16 +725,16 @@ serve 一层、测试；待第 14 轮复核）**
   **第 10 轮已结束**（12-15 凌晨；提交 `0d1e4cf` 在审计分支 `audit/2026-12-15-r10`，结论在该分支的 `harness/state/SUMMARY-2026-12-15-r10.md`，findings 173 到 177 在同一分支；判词见第二节）。任务书是 `docs/NIGHT-AUDIT-BRIEF-2026-12-15-R10.md`。**第 11 轮已结束**（12-15 上午；提交 `673020c` 在审计分支 `audit/2026-12-15-r11`，结论在该分支的 `harness/state/SUMMARY-2026-12-15-r11.md`，findings 178 到 182 在同一分支；判词见第二节）。任务书是 `docs/NIGHT-AUDIT-BRIEF-2026-12-15-R11.md`。**第 12 轮已结束**（12-15 上午；提交 `160d99c` 在审计分支 `audit/2026-12-15-r12`，结论在该分支的 `harness/state/SUMMARY-2026-12-15-r12.md`，findings 183 在同一分支；判词见第二节）。任务书是 `docs/NIGHT-AUDIT-BRIEF-2026-12-15-R12.md`。**第 13 轮在审**（12-15 上午开始；钉在 `6cea56c`，分支 `audit/2026-12-15-r13`，findings 从 184 起，结论会写在该分支的 `harness/state/SUMMARY-2026-12-15-r13.md`）。范围是 F-183 的修复和生命周期请求的接缝（`564bac4`），加上 P1 的终端 resize 控制帧（`6d96e23`）；任务书是 `docs/NIGHT-AUDIT-BRIEF-2026-12-15-R13.md`。在它报告之前，这些修复都算「待夜审」。
   主会话交去的证据在本机 `/tmp/creance-j1-1213/evidence/`（已脱敏，重启会丢）：`ci-*.log`、
   各份时间线、变异 `mutation-r8/` 到 `mutation-r15/`。12-15 凌晨那批（F-165 到 F-172）：`wire-n10.sh`、`core-start.sh`，`wire-n10-n10.log`（第一版形态，修好之后会把好的通路报成 `slow`）、`wire-n10-n10b.log`（第二版形态，暴露了「修复之后立刻探针」）、`wire-n10-n10d.log`（最终版，五种故障）、`wire-n10-restopper.log`（D11）、`core-start-n10c.log`（逐秒采样两轮）、`wire-n10-base.log`（旧版对照）、`ci-r15.log`；P1 三个端点那批（`8163b22`）：`p1r2.sh`、`p1r2-p1r2c.log`、`p1r2-p1r2d.log`、`ci-r16c.log`；第 10 轮那批（`4f137fe`）：`wire-n11.sh`、`wire-n11-n11.log`、
-  `wire-n11-n11old.log`、`mutation-r16/`、`ci-r17.log`；第 11 轮那批（`a07aa24`）：`n12.sh`、`n12-n12.log`、`n12-n11.log`、`mutation-r17/`、`ci-r18.log`；终端 resize 那批（`6d96e23`，另有只动测试的 `31d6a7a`）：`p1r3.sh`、`p1r3.py`、`p1r3-p1r3.log`、`p1r3-old.log`、`mutation-r18/`、`ci-r20.log`（红：gate 的两条测试抢在自己的证据前面）、`ci-r21.log`（绿）；第 12 轮那批（`564bac4`）：`n13.sh`、`n13.py`、`n13-old.log`、`n13-new.log`、`loop.sh`、`loop-creance-n13.log`、`mutation-r19/`、`ci-r22.log`（探测脚本出错的几遍也留着：`n13-old-first.log`、`n13-old-second.log`、`n13-new-refused.log`、`n13-old-tailonly.log`、`n13-new-tailonly.log`）；第 13 轮那批（`6750b66`）：`n14.sh`、`n14.py`、`n14-old.log`、`n14-new.log`、`n14-newB.log`、`n14-oldF.log`、`n14-newF.log`、`n14-ssh-fds.py`、`n14-ssh-fds.log`、`mutation-r20/`、`ci-r23.log`、`ci-r24.log`；第 10 轮审计自己的变异在审计分支的 `harness/tools/r27-delta-f1da8a1/`，第 11 轮的在 `harness/tools/r28-delta-748dba2/`，第 12 轮的在 `harness/tools/r29-delta-4ba31ed/`；对照用的二进制副本 `creance-n9b`、`creance-n10a`、`creance-n10b`、`creance-n10`、`creance-p1r2`、`creance-n11`、`creance-n12`、`creance-n13`、`creance-n14`。
+  `wire-n11-n11old.log`、`mutation-r16/`、`ci-r17.log`；第 11 轮那批（`a07aa24`）：`n12.sh`、`n12-n12.log`、`n12-n11.log`、`mutation-r17/`、`ci-r18.log`；终端 resize 那批（`6d96e23`，另有只动测试的 `31d6a7a`）：`p1r3.sh`、`p1r3.py`、`p1r3-p1r3.log`、`p1r3-old.log`、`mutation-r18/`、`ci-r20.log`（红：gate 的两条测试抢在自己的证据前面）、`ci-r21.log`（绿）；第 12 轮那批（`564bac4`）：`n13.sh`、`n13.py`、`n13-old.log`、`n13-new.log`、`loop.sh`、`loop-creance-n13.log`、`mutation-r19/`、`ci-r22.log`（探测脚本出错的几遍也留着：`n13-old-first.log`、`n13-old-second.log`、`n13-new-refused.log`、`n13-old-tailonly.log`、`n13-new-tailonly.log`）；第 13 轮那批（`6750b66`）：`n14.sh`、`n14.py`、`n14-old.log`、`n14-new.log`、`n14-newB.log`、`n14-oldF.log`、`n14-newF.log`、`n14-ssh-fds.py`、`n14-ssh-fds.log`、`mutation-r20/`、`ci-r23.log`、`ci-r24.log`；托管 CI 那批（只动测试）：`ci-r25.log`、`ci-r26.log`；第 10 轮审计自己的变异在审计分支的 `harness/tools/r27-delta-f1da8a1/`，第 11 轮的在 `harness/tools/r28-delta-748dba2/`，第 12 轮的在 `harness/tools/r29-delta-4ba31ed/`；对照用的二进制副本 `creance-n9b`、`creance-n10a`、`creance-n10b`、`creance-n10`、`creance-p1r2`、`creance-n11`、`creance-n12`、`creance-n13`、`creance-n14`。
 - 没有合入、各有用处的分支（等业主看图的两个都已推送）：桌面页最小样式 `fix/desktop-page-layout`
   （`555f4f5`，D7）、方向 B 并入默认 `p1/fold-direction-b`（`01ca29d`，D9），都是在更早的 main
   上分的，合入前要在当前 main 上重跑门禁。审计分支：`audit/2026-12-13-r5`、`-r6`、
-  `audit/2026-12-14-r7`（已推送）、`audit/2026-12-14-r8`（没推送，findings 159 到 164）和
-  `audit/2026-12-15-r9`（没推送，findings 165 到 172）和
-  `audit/2026-12-15-r10`（没推送，findings 173 到 177）和
-  `audit/2026-12-15-r11`（没推送，findings 178 到 182）和
-  `audit/2026-12-15-r12`（没推送，findings 183）和
-  `audit/2026-12-15-r13`（findings 184 到 186，已结束）。第 14 轮的分支 `audit/2026-12-15-r14`
+  `audit/2026-12-14-r7`（已推送）、`audit/2026-12-14-r8`（12-15 已推送，findings 159 到 164）和
+  `audit/2026-12-15-r9`（12-15 已推送，findings 165 到 172）和
+  `audit/2026-12-15-r10`（12-15 已推送，findings 173 到 177）和
+  `audit/2026-12-15-r11`（12-15 已推送，findings 178 到 182）和
+  `audit/2026-12-15-r12`（12-15 已推送，findings 183）和
+  `audit/2026-12-15-r13`（findings 184 到 186，已结束；12-15 已推送）。第 14 轮的分支 `audit/2026-12-15-r14`
   **还没有开**（任务书已写好：`docs/NIGHT-AUDIT-BRIEF-2026-12-15-R14.md`，findings 从 187 起）。
 - 本机临时文件，都可以删，没有删：`/tmp/creance-mut`（变异沙箱：`target8`、`target9` 是共用的构建缓存，
   `wss5`、`wss8` 到 `wss20` 是工作区副本，另有脚本和日志）、`/tmp/creance-f153-installers`、
