@@ -3,6 +3,9 @@
 | # | 严重度 | 标题 | 攻击面 | 状态 |
 |---|---|---|---|---|
 <!-- NNN | S? | 一句话 | A? | 待修复/已修复(commit)/误报 -->
+| 186 | S5 | pty.spawn 的子进程继承多余从端描述符（fd-probe 实测 3 个：无 O_CLOEXEC 的从端经 Command dup2 后 exec 残留副本；今天无后果、随 ssh 退出全关）；term.rs:7 文档「恐慌路径也覆盖」与 session() 新结构不符（Child 裸值无护栏，当前无具名 panic 入口） | C/伪终端（6d96e23） | 新发现（r13；实机探针+静态） |
+| 185 | S5 | 终端通道 resize 帧无节流：每帧一次 open+TIOCSWINSZ+close 加一次 SIGWINCH（term.rs control()/pty.rs set_size），无同尺寸去抖无最小间隔；令牌门内、只影响自己那条会话，洪泛量级未实测 | C/终端通道（6d96e23） | 新发现（r13；静态走查） |
+| 184 | S5 | 第二个停止的 202 挂接应答无行为钉：把 run_id 从应答删掉的变体（s3）全测试存活 52/52——r19 申报盲区「stop 臂接缝之后」的应答半边自此有具体存活变体；修法=接缝闭包化（r12 A.1 那刀） | B/serve 生命周期接缝（564bac4） | 新发现（r13；独立变异） |
 | 183 | S5 | F-181 修复可绕过：GET /api/status 免令牌携带同一份安全检查报告全文（status_json.security 自 94f0aa6 起嵌 load_report 的 items[].detail）；实机探针 403/200 双证。伴生：inject_token 把活令牌注入免令牌 HTML（两步绕过，F-132 机制重放）；events/doctor 不在泄漏面 | B/serve 状态端点 | 新发现（r12；实机探针+静态） |
 | 182 | S5 | gate 测试收尾 remove_dir_all 与未 join 的看门狗线程竞速：并发构建负载下 ENOTEMPTY 假红（本轮 mut-clean 实况，单独重跑/全量重跑/ci-r28 全绿）；Gate::shutdown 只置旗不 join——F-164 同族第三形 | C3/gate 测试面 | 新发现（r11；实况+机制） |
 | 181 | S5 | GET /api/security-check 免令牌回报告全文：detail 可含 profile 路径、环境变量名、未知令牌形秘密前 8 字符——回环无 uid 检查，本机任意进程可读 0600 报告文件的内容 | B/8163b22 + escape 报告 | 新发现（r11；静态内容核对） |

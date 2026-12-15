@@ -1,0 +1,13 @@
+   report planted: mode 600, bytes 597
+   GET /: 200; meta token present: True
+     the meta token matches the token file: True
+   status without the token: 200; security: ran_at=42 passed=False escaped=2 items=3 (0 with a detail)
+     the report's text in that body: 0 of 3 markers; ids: ['config-valid', 'env-no-host-credentials', 'guest-probes']
+     an item's keys: ['id', 'layer', 'outcome']
+   report without the token: 403
+   report with the token: 200; markers in it: 3 of 3; items with a detail: 2 of 3
+   events without the token: 200; events: 1; report text in that body: 0 of 3 markers
+   stop with the token (nothing to stop): 409 操作失败；详情见 workbench 日志
+   stop events (action, ok, has run_id): [('stop', False, True)]
+   stop without the token: 403
+   serve listeners left on 17931: 0
