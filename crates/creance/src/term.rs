@@ -4,7 +4,8 @@
 //! 安全纪律：
 //! - 命令模板来自编译期注册表常量，用户输入只有 agent id 与尺寸；
 //! - ssh 走 apply_ssh_options 全部纪律（pinned host key/batch/strip env）；
-//! - WS 关闭=ssh 子进程必被杀（kill 在 scope end，恐慌路径也覆盖）；
+//! - WS 关闭=ssh 子进程必被杀：会话拿着的是 `KillOnDrop`，正常结束、提前返回、恐慌
+//!   退栈都经过它的 Drop（杀掉并收尸），不靠调用处记得；
 //! - 实例未运行=升级前就拒绝，不开半通道。
 //!
 //! 控制面只走 Text 帧（输入永远是 Binary 帧，粘贴的文字冒充不了控制帧）：
@@ -17,6 +18,7 @@ use crate::ws::{self, Frame};
 use creance_vm::pty::Pty;
 use std::io::{Read, Write};
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
 
 const OUTPUT_HIGH_WATERMARK: usize = 256 * 1024;
 
@@ -79,6 +81,44 @@ impl FlowControl {
         state.closed = true;
         drop(state);
         self.changed.notify_all();
+    }
+}
+
+/// The process on the pseudo-terminal, for as long as the session has it.
+/// However the session lets go of it — its end, an early return, a panic
+/// unwinding through — the process is killed and waited for. A `Child` that
+/// is only dropped keeps running.
+struct KillOnDrop(Option<Child>);
+
+impl KillOnDrop {
+    /// The process's pid, to tell it the window changed.
+    fn id(&self) -> u32 {
+        self.0.as_ref().map_or(0, Child::id)
+    }
+
+    /// Ends the process now; letting go afterwards does nothing more.
+    fn end(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        self.end();
+    }
+}
+
+/// Closes the flow when the session lets go of it, however it goes: the pump
+/// thread waits on the flow, and one that unwound out of a panic would never
+/// close it.
+struct CloseOnDrop(Arc<FlowControl>);
+
+impl Drop for CloseOnDrop {
+    fn drop(&mut self) {
+        self.0.close();
     }
 }
 
@@ -173,37 +213,40 @@ pub fn run(
     // 尺寸：它的标准输入和输出是宿主侧伪终端的从端。
     let pty =
         Pty::open(params.cols, params.rows).map_err(|e| format!("终端的伪终端开不出来：{e}"))?;
-    let child = pty.spawn(cmd).map_err(|e| format!("ssh 通道失败：{e}"))?;
-    session(stream, pty, child)
+    let ssh = KillOnDrop(Some(
+        pty.spawn(cmd).map_err(|e| format!("ssh 通道失败：{e}"))?,
+    ));
+    session(stream, pty, ssh)
 }
 
 /// 升级之后的一切：ssh（测试里是替身）在伪终端上，浏览器在流上。阻塞到
 /// 任一侧关闭。
-fn session(mut stream: std::net::TcpStream, mut pty: Pty, mut child: Child) -> Result<(), String> {
+fn session(
+    mut stream: std::net::TcpStream,
+    mut pty: Pty,
+    mut ssh: KillOnDrop,
+) -> Result<(), String> {
     // 浏览器侧断开=ssh 必死，不留孤儿会话占 guest：开不出两边的句柄时也一样。
-    let end = |child: &mut Child| {
-        let _ = child.kill();
-        let _ = child.wait();
-    };
+    // ssh 自始至终在 KillOnDrop 里，这条函数怎么出去它都会被杀。
     let mut up = match stream.try_clone() {
         Ok(up) => up,
         Err(e) => {
-            end(&mut child);
+            ssh.end();
             return Err(e.to_string());
         }
     };
     let mut reader = match pty.try_clone() {
         Ok(reader) => reader,
         Err(e) => {
-            end(&mut child);
+            ssh.end();
             return Err(format!("终端的伪终端读不了：{e}"));
         }
     };
 
     // ssh→browser 泵线程。写出去的字节先占用 credit；浏览器只在 xterm
     // 消费后回 ACK。这样 flood 输出不会把浏览器主线程当成无限缓冲。
-    let flow = std::sync::Arc::new(FlowControl::new());
-    let pump_flow = flow.clone();
+    let flow = CloseOnDrop(Arc::new(FlowControl::new()));
+    let pump_flow = Arc::clone(&flow.0);
     let pump = std::thread::spawn(move || {
         let mut buf = [0u8; 8192];
         loop {
@@ -232,7 +275,7 @@ fn session(mut stream: std::net::TcpStream, mut pty: Pty, mut child: Child) -> R
                 }
             }
             Frame::Text(data) => {
-                control(&mut pty, child.id(), &flow, &data);
+                control(&mut pty, ssh.id(), &flow.0, &data);
             }
             Frame::Ping(p) => {
                 let _ = ws::write_frame(&mut stream, 0xA, &p);
@@ -241,9 +284,10 @@ fn session(mut stream: std::net::TcpStream, mut pty: Pty, mut child: Child) -> R
             Frame::Pong(_) => {}
         }
     }
-    flow.close();
-    // 终了纪律：browser 侧断开=ssh 必死，不留孤儿会话占 guest
-    end(&mut child);
+    // 终了纪律：browser 侧断开=ssh 必死，不留孤儿会话占 guest。先放泵线程
+    // 走，再收 ssh；泵线程可能正等着流量余额，不先关它就不结束。
+    flow.0.close();
+    ssh.end();
     let _ = pump.join();
     Ok(())
 }
@@ -256,8 +300,9 @@ fn control(pty: &mut Pty, ssh: u32, flow: &FlowControl, frame: &[u8]) {
     } else if let Some((cols, rows)) = parse_resize(frame) {
         // 先改尺寸、后发信号：ssh 收到信号时读到的就是新尺寸。尺寸改不成
         // 就不发信号。ssh 还没连上时信号被丢掉（SIGWINCH 默认就是忽略），
-        // 不要紧：它建会话时读到的是伪终端上最新的尺寸。
-        let _ = pty.resize(cols, rows).and_then(|()| pty.window_change(ssh));
+        // 不要紧：它建会话时读到的是伪终端上最新的尺寸。拖动窗口时帧挨得
+        // 很近：伪终端把挨得近的并成最后一帧，间隔之后落上去（F-185）。
+        let _ = pty.resize(cols, rows, ssh);
     }
 }
 
@@ -271,18 +316,6 @@ mod tests {
     /// again when it is told the window changed.
     const STAND_IN: &str =
         r#"trap "echo WINDOW-CHANGED" WINCH; echo ready; while :; do sleep 0.2; done"#;
-
-    /// Kills the stand-in when the test lets go of it, however the test ends.
-    struct KillOnDrop(Option<Child>);
-
-    impl Drop for KillOnDrop {
-        fn drop(&mut self) {
-            if let Some(mut child) = self.0.take() {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
-        }
-    }
 
     fn stand_in() -> (Pty, KillOnDrop) {
         let pty = Pty::open(80, 24).expect("the pseudo-terminal was not opened");
@@ -405,16 +438,19 @@ mod tests {
         read_until(&pty, b"ready");
         control(
             &mut pty,
-            child.0.as_ref().unwrap().id(),
+            child.id(),
             &flow,
             br#"{"creance":"resize","cols":132,"rows":43}"#,
         );
-        assert_eq!(pty.size().unwrap(), (132, 43));
+        // The frame comes inside the interval after the start, so the
+        // pseudo-terminal gives it on the next tick; the signal follows the
+        // size, so once the word is here the size is too.
         assert!(
             read_until(&pty, b"WINDOW-CHANGED")
                 .windows(14)
                 .any(|w| w == b"WINDOW-CHANGED")
         );
+        assert_eq!(pty.size().unwrap(), (132, 43));
     }
 
     #[test]
@@ -429,7 +465,7 @@ mod tests {
             b"plain terminal input".as_slice(),
             b"",
         ] {
-            control(&mut pty, child.0.as_ref().unwrap().id(), &flow, frame);
+            control(&mut pty, child.id(), &flow, frame);
         }
         assert_eq!(pty.size().unwrap(), (80, 24));
     }
@@ -489,14 +525,14 @@ mod tests {
     /// its output reaches the browser, and a close frame ends everything.
     #[test]
     fn a_resize_frame_over_the_socket_reaches_the_process_and_the_session_ends() {
-        let (pty, mut child) = stand_in();
+        let (pty, child) = stand_in();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let mut browser = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         browser
             .set_read_timeout(Some(Duration::from_secs(10)))
             .unwrap();
         let server = listener.accept().unwrap().0;
-        let child = child.0.take().unwrap();
+        let pid = i32::try_from(child.id()).unwrap();
         let session = std::thread::spawn(move || session(server, pty, child));
         // Wait for the stand-in's word before resizing: a signal that comes
         // before it listens for it is dropped.
@@ -530,5 +566,56 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         session.join().unwrap().unwrap();
+        // Ended means gone: the session killed the process and waited for it.
+        assert!(
+            !creance_vm::pidfile::process_alive(pid),
+            "the stand-in outlived the session"
+        );
+    }
+
+    /// F-186: the promise in this module's head is the guard's, not a call
+    /// the session has to remember. Letting go of the guard however — without
+    /// `end` — kills the process and waits for it; `end` leaves nothing for
+    /// the let-go to signal again.
+    #[test]
+    fn letting_go_of_the_process_kills_it_and_waits() {
+        let (_pty, child) = stand_in();
+        let pid = i32::try_from(child.id()).unwrap();
+        read_until(&_pty, b"ready");
+        assert!(creance_vm::pidfile::process_alive(pid));
+        drop(child);
+        assert!(
+            !creance_vm::pidfile::process_alive(pid),
+            "the stand-in outlived the guard"
+        );
+
+        let (_pty, mut ended) = stand_in();
+        let pid = i32::try_from(ended.id()).unwrap();
+        ended.end();
+        assert!(ended.0.is_none(), "end left the process in the guard");
+        assert!(!creance_vm::pidfile::process_alive(pid));
+    }
+
+    /// F-186: the session takes the guard by value, so every way out of it
+    /// lets go of the process; and `run` wraps what it spawns in one before
+    /// anything else can fail.
+    #[test]
+    fn the_session_holds_the_process_by_the_guard() {
+        let source = include_str!("term.rs");
+        let signature = source
+            .split("fn session(")
+            .nth(1)
+            .and_then(|rest| rest.split(") -> Result<(), String> {").next())
+            .expect("the session's signature");
+        assert!(signature.contains("mut ssh: KillOnDrop,"), "{signature}");
+        assert!(source.contains("session(stream, pty, ssh)"));
+        assert!(source.contains("KillOnDrop(Some("));
+        let wrapped = source
+            .split("KillOnDrop(Some(")
+            .nth(1)
+            .and_then(|rest| rest.split(")).unwrap();").next())
+            .and_then(|rest| rest.split('?').next())
+            .expect("what run wraps");
+        assert!(wrapped.contains("pty.spawn(cmd)"), "{wrapped}");
     }
 }
