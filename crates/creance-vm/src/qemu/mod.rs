@@ -928,6 +928,13 @@ mod tests {
                     // AF_VSOCK socket/OwnedFd/connect/poll/getsockopt/fcntl
                     // and write-half shutdown, plus the module-level allow line.
                     "vsockctl.rs" => (9, 0),
+                    // The host-side pseudo-terminal: posix_openpt, the
+                    // OwnedFd takeovers ×2, fcntl, grantpt, unlockpt,
+                    // ptsname, CStr::from_ptr, open ×2, ioctl ×2, kill,
+                    // tcgetattr, the two speed calls, tcsetattr, close, and
+                    // the module-level allow line; one `zeroed` for the
+                    // termios the settings are read into.
+                    "pty.rs" => (19, 1),
                     _ => (0, 0),
                 };
                 assert_eq!(prod.matches("unsafe").count(), u, "{rel}: new unsafe block");

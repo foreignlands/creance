@@ -591,8 +591,24 @@ mod tests {
         let icmp_line = script
             .find("\nif [ -d /sys/class/net/creance0 ]; then echo icmp-tun")
             .expect("the ICMP line");
+        // The probe calls the guest's timeout by its full path, and this
+        // host may have none there (the hosted macOS runner has not): the
+        // line is given one of this test's own instead — perl's alarm,
+        // which is on every host the tests run on.
+        let timeout = dir.join("timeout");
+        std::fs::write(
+            &timeout,
+            "#!/bin/sh\nexec /usr/bin/perl -e 'alarm shift; exec @ARGV' \"$@\"\n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&timeout, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         let head = script[..icmp_line]
             .replace("/bin/true", "/usr/bin/true")
+            .replace("/usr/bin/timeout", &timeout.display().to_string())
             .replace("/dev/tcp/1.1.1.1/443", "/dev/tcp/127.0.0.1/9");
         let out = std::process::Command::new("sh")
             .args(["-c", &head])

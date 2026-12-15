@@ -649,9 +649,13 @@ mod tests {
         );
 
         // The terminal goes, and with it what was owed.
-        // SAFETY: dup copies a descriptor this test's own terminal holds;
-        // the copy is closed below whatever came of it.
-        let kept = unsafe { libc::dup(pty.master.as_raw_fd()) };
+        // SAFETY: fcntl copies a descriptor this test's own terminal holds;
+        // the copy is closed below whatever came of it. Close-on-exec, like
+        // every descriptor a test opens: without it the copy was inherited
+        // by a stand-in another test spawned meanwhile (the hosted macOS
+        // runner showed it: the child held one descriptor more than it was
+        // given, and that was this test's doing, not the spawn's).
+        let kept = unsafe { libc::fcntl(pty.master.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
         assert!(kept >= 0, "the master's descriptor was not copied");
         drop(pty);
         std::thread::sleep(RESIZE_MIN_INTERVAL * 4 + Duration::from_millis(300));
