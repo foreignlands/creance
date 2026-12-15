@@ -297,12 +297,23 @@ mod tests {
     #[test]
     fn roundtrip_alive_then_stop_kills_the_owner() {
         let file = tmp_file("rt");
-        let mut victim = spawn_sleep();
-        write(&file, victim.id() as i32).unwrap();
+        let victim = spawn_sleep();
+        let pid = victim.id() as i32;
+        write(&file, pid).unwrap();
         assert!(alive(&file), "fresh entry must be alive");
         assert!(owns(&file, victim.id()));
+        // The handle is let go of without a wait: `stop` reaps what it
+        // signalled (F-175), and whichever of this test and the reaper
+        // waits first gets the child — the other is told there is no such
+        // child. (The hosted macOS runner had the reaper first.) What is
+        // asked here is that the owner is gone, not who reaped it.
+        drop(victim);
         stop(&file);
-        victim.wait().unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while process_alive(pid) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(!process_alive(pid), "the owner stop signalled stayed");
         assert!(!alive(&file), "stopped process and removed file");
     }
 

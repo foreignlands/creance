@@ -616,7 +616,9 @@ mod tests {
                 stand_in("bzip2", "exit 0");
             }
             let guarded = needs_on!("bzip2", "aarch64|arm64", "缺 bzip2", "echo ran");
-            std::process::Command::new("/bin/sh")
+            // Under bash, the way the workbench runs an install: `pipefail`
+            // is bash's, and `/bin/sh` on the Linux runner is dash.
+            std::process::Command::new("/bin/bash")
                 .args(["-c", &format!("set -eo pipefail; {guarded}")])
                 .env("PATH", &bin)
                 .output()
