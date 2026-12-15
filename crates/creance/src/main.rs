@@ -42,7 +42,12 @@ fn main() {
             let _ = gate::close_gates(&profile());
             creance_proxy::service::stop(&profile())
         }),
-        Commands::ProxyStatus => cmd_proxy_status(),
+        Commands::ProxyStatus {
+            readiness_only: true,
+        } => cmd_proxy_readiness(),
+        Commands::ProxyStatus {
+            readiness_only: false,
+        } => cmd_proxy_status(),
         Commands::ProxyImport {
             name,
             file,
@@ -139,7 +144,11 @@ enum Commands {
     /// Stop the managed proxy core.
     ProxyStop,
     /// Show the applied node, route, endpoint and running state.
-    ProxyStatus,
+    ProxyStatus {
+        /// Report a sanitized readiness result without node, route or endpoint labels.
+        #[arg(long)]
+        readiness_only: bool,
+    },
     /// Import nodes from a Clash/Mihomo YAML file or subscription URL.
     ProxyImport {
         #[arg(long)]

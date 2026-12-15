@@ -15,23 +15,41 @@ pub fn cmd_proxy_start() -> i32 {
 }
 
 pub fn cmd_proxy_status() -> i32 {
+    cmd_proxy_status_impl(false)
+}
+
+pub fn cmd_proxy_readiness() -> i32 {
+    cmd_proxy_status_impl(true)
+}
+
+fn cmd_proxy_status_impl(readiness_only: bool) -> i32 {
     let path = config::config_path();
     let cfg = match config::load(&path) {
         Ok(c) => c,
+        Err(_) if readiness_only => return readiness_result("profile_unavailable", 2),
         Err(e) => return fail(e),
     };
     let profile = profile();
     let store = match creance_proxy::load(&profile) {
         Ok(s) => s,
+        Err(_) if readiness_only => return readiness_result("store_unavailable", 2),
         Err(e) => return fail(e),
     };
-    println!("endpoint: {}", store.endpoint());
-    println!("sources: {} ({} nodes)", store.sources.len(), store.count());
+    if !readiness_only {
+        println!("endpoint: {}", store.endpoint());
+        println!("sources: {} ({} nodes)", store.sources.len(), store.count());
+    }
     match cfg
         .resolved_proxy_url()
         .and_then(|u| creance_proxy::applied(&profile, &u, &cfg.proxy_revision))
     {
         Ok(applied) => {
+            if readiness_only {
+                return match creance_proxy::service::check_running(&profile, &applied) {
+                    Ok(()) => readiness_result("ready", 0),
+                    Err(reason) => readiness_result(readiness_reason(&reason), 3),
+                };
+            }
             let name = applied
                 .find(&applied.selected)
                 .map(|n| n.name.clone())
@@ -47,10 +65,30 @@ pub fn cmd_proxy_status() -> i32 {
             );
             0
         }
+        Err(_) if readiness_only => readiness_result("no_matching_applied_node", 2),
         Err(e) => {
             println!("applied: none ({e})");
             2
         }
+    }
+}
+
+fn readiness_result(value: &str, code: i32) -> i32 {
+    println!("core readiness: {value}");
+    code
+}
+
+/// Keep only bounded reason codes. Never print dynamic probe errors.
+fn readiness_reason(reason: &str) -> &'static str {
+    match reason {
+        "readiness: no bound interface" => "missing_binding",
+        "readiness: port" => "port_mismatch",
+        "readiness: interface" => "interface_mismatch",
+        "readiness: mode" => "mode_mismatch",
+        "readiness: unified-delay" => "delay_mode_mismatch",
+        "readiness: selection" => "selection_mismatch",
+        "readiness: rules" => "rules_mismatch",
+        _ => "probe_unavailable",
     }
 }
 
@@ -240,4 +278,29 @@ pub fn cmd_proxy_select(node: String) -> i32 {
         println!("applied {node}; run `creance proxy-start` to launch the core");
         Ok(())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::readiness_reason;
+
+    #[test]
+    fn readiness_codes_never_echo_dynamic_probe_details() {
+        for (input, expected) in [
+            ("readiness: no bound interface", "missing_binding"),
+            ("readiness: port", "port_mismatch"),
+            ("readiness: interface", "interface_mismatch"),
+            ("readiness: mode", "mode_mismatch"),
+            ("readiness: unified-delay", "delay_mode_mismatch"),
+            ("readiness: selection", "selection_mismatch"),
+            ("readiness: rules", "rules_mismatch"),
+            (
+                "unrecognized diagnostic with private text",
+                "probe_unavailable",
+            ),
+            ("readiness: port and extra data", "probe_unavailable"),
+        ] {
+            assert_eq!(readiness_reason(input), expected);
+        }
+    }
 }

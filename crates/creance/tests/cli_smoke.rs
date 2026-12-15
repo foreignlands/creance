@@ -153,3 +153,36 @@ fn cli_first_run_serves_its_bundled_ui_and_tracks_initialization() {
     assert_eq!(configured["setup_completed"], false);
     assert_eq!(configured["onboarding_complete"], false);
 }
+
+#[test]
+fn proxy_readiness_only_output_omits_route_and_node_details() {
+    let profile = Profile::new();
+    fs::write(profile.path().join("config.json"), b"{broken").unwrap();
+    let status = profile
+        .command()
+        .args(["proxy-status", "--readiness-only"])
+        .output()
+        .unwrap();
+    assert_eq!(status.status.code(), Some(2));
+    assert_eq!(status.stdout, b"core readiness: profile_unavailable\n");
+    assert!(status.stderr.is_empty());
+
+    fs::remove_file(profile.path().join("config.json")).unwrap();
+    assert!(
+        profile
+            .command()
+            .arg("init")
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let status = profile
+        .command()
+        .args(["proxy-status", "--readiness-only"])
+        .output()
+        .unwrap();
+    assert_eq!(status.status.code(), Some(2));
+    assert_eq!(status.stdout, b"core readiness: no_matching_applied_node\n");
+    assert!(status.stderr.is_empty());
+}
