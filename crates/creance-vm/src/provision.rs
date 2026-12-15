@@ -1222,9 +1222,17 @@ mod tests {
         let end = s[start..].find("\n  # creance-egress").unwrap() + start;
         let dir = std::env::temp_dir().join(format!("creance-f148-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
+        // The temp directory may itself sit under /tmp (on Linux it
+        // does), so the block's /tmp/ is rewritten first: after that, the
+        // paths put in place of the others are not rewritten a second
+        // time. (They were, once, on the hosted Linux runner: the install's
+        // destination came out doubled, and the install failed.) The
+        // archive is unpacked into the scratch directory too, not into the
+        // host's /tmp.
         let block = s[start..end]
-            .replace("/usr/local/bin/", &format!("{}/bin/", dir.display()))
             .replace("/tmp/", &format!("{}/tmp/", dir.display()))
+            .replace(" -C /tmp ", &format!(" -C {}/tmp ", dir.display()))
+            .replace("/usr/local/bin/", &format!("{}/bin/", dir.display()))
             .replace(
                 "/var/log/creance-toolchain.log",
                 &format!("{}/log", dir.display()),

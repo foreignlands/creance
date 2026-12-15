@@ -3869,6 +3869,11 @@ fn a_guest_that_keeps_losing_its_material_does_not_close_the_gate() {
     teardown(handle, &profile, &pid_file);
 }
 
+// The stand-in is the non-Linux stub (an empty struct). On Linux the
+// bridge is real and needs a device no test host has, so the dispatch's
+// vsock form is not exercised there — it is one of the Linux items that
+// wait for a machine.
+#[cfg(not(target_os = "linux"))]
 #[test]
 fn on_vsock_the_paths_repair_drops_the_bridge_and_sends_the_material_again() {
     // F-171. In the vsock form the host's end of the path is the bridge

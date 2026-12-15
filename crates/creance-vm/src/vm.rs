@@ -643,234 +643,6 @@ fn feed_script(
     })
 }
 
-#[cfg(test)]
-mod guest_script_tests {
-    use super::*;
-
-    /// The file without its test modules. The test modules sit in the
-    /// middle of this file, so "everything before the first one" — which
-    /// is what the pins used to read — left half the production code
-    /// unchecked.
-    fn production(src: &str) -> String {
-        let mut prod = String::new();
-        let mut rest = src;
-        while let Some(i) = rest.find("\n#[cfg(test)]\nmod ") {
-            prod.push_str(&rest[..i]);
-            let module = &rest[i + 1..];
-            let end = module.find("\n}\n").map_or(module.len(), |e| e + 3);
-            rest = &module[end..];
-        }
-        prod.push_str(rest);
-        prod
-    }
-
-    #[test]
-    fn bounded_call_returns_the_stdout_of_a_script_that_finishes() {
-        let out = feed_script(
-            &mut {
-                let mut cmd = std::process::Command::new("sh");
-                cmd.args(["-s"]);
-                cmd
-            },
-            "printf 'creance-wire-probe v1 %s\\n' route",
-            Duration::from_secs(10),
-        )
-        .unwrap();
-        assert_eq!(out.stdout, "creance-wire-probe v1 route\n");
-    }
-
-    fn sh() -> std::process::Command {
-        let mut cmd = std::process::Command::new("sh");
-        cmd.args(["-s"]);
-        cmd
-    }
-
-    #[test]
-    fn the_exit_code_travels_with_the_output() {
-        // F-150: a reader that sees only the output cannot tell a script
-        // that worked from one that failed quietly.
-        let answer =
-            feed_script(&mut sh(), "echo partial; exit 3", Duration::from_secs(10)).unwrap();
-        assert_eq!(answer.stdout, "partial\n");
-        assert_eq!(answer.status.and_then(|s| s.code()), Some(3));
-    }
-
-    #[test]
-    fn a_script_that_did_not_end_well_is_no_answer_to_whoever_needed_it_to_work() {
-        use std::os::unix::process::ExitStatusExt;
-        // `from_raw` takes a wait status: an exit code sits in its high byte.
-        let answer = |code: i32, out: &str| GuestAnswer {
-            status: Some(std::process::ExitStatus::from_raw(code << 8)),
-            stdout: out.to_owned(),
-        };
-        assert_eq!(ended_well(answer(0, "done\n")).unwrap(), "done\n");
-        let quiet = ended_well(answer(1, "")).unwrap_err();
-        assert!(quiet.contains("exit status: 1"), "{quiet}");
-        // What it printed does not redeem a failure...
-        assert!(ended_well(answer(2, "all good, trust me\n")).is_err());
-        // ...nor does a kill: the script stopped, it did not finish.
-        let killed = std::process::Command::new("sh")
-            .args(["-c", "echo half done; kill -9 $$"])
-            .output()
-            .unwrap();
-        assert!(killed.status.code().is_none(), "{:?}", killed.status);
-        assert!(
-            ended_well(GuestAnswer {
-                status: Some(killed.status),
-                stdout: String::from_utf8_lossy(&killed.stdout).into_owned()
-            })
-            .is_err()
-        );
-        // ...and a script that did not end is no answer either.
-        assert!(
-            ended_well(GuestAnswer {
-                status: None,
-                stdout: String::new()
-            })
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn bounded_call_gives_up_on_a_script_that_never_finishes() {
-        let started = std::time::Instant::now();
-        let err = feed_script(
-            &mut {
-                let mut cmd = std::process::Command::new("sh");
-                cmd.args(["-s"]);
-                cmd
-            },
-            // exec: the kill below must reach the sleeping process itself,
-            // not a shell that leaves an orphan behind.
-            "echo started; exec sleep 60",
-            Duration::from_millis(500),
-        )
-        .unwrap_err();
-        assert!(err.contains("timed out"), "{err}");
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "the deadline must end the wait"
-        );
-    }
-
-    #[test]
-    fn a_guest_call_waits_no_longer_than_the_caller_was_told() {
-        // F-146, the whole family: `feed_script` takes a deadline and
-        // nothing else, so no caller can wait for a guest that stopped
-        // answering. The calls that name no budget share one that is
-        // short enough to be an answer in itself.
-        let src = include_str!("vm.rs");
-        let prod = production(src);
-        assert!(
-            !prod.contains("#[cfg(test)]"),
-            "a test module survived in the production text"
-        );
-        assert!(
-            prod.contains("fn apply_ssh_options("),
-            "half the file is missing"
-        );
-        let wait = &prod[prod.find("fn feed_script(").unwrap()..];
-        let wait = &wait[..wait.find("-> Result<GuestAnswer, String>").unwrap()];
-        assert!(wait.contains("budget: Duration,"), "{wait}");
-        assert!(
-            !wait.contains("Option<"),
-            "a call without a deadline is back"
-        );
-        assert!(!wait.contains("wait_with_output()"), "{wait}");
-        assert!(
-            !prod.contains(".wait_with_output()"),
-            "an untimed wait on the guest transport is back"
-        );
-        let call = &src[src.find("pub fn guest_script(").unwrap()..];
-        let call = &call[..call.find("\n}").unwrap()];
-        assert!(
-            call.contains("guest_script_within(profile, instance, script, GUEST_SCRIPT_BUDGET)"),
-            "{call}"
-        );
-        assert!(
-            GUEST_SCRIPT_BUDGET <= Duration::from_secs(60),
-            "{GUEST_SCRIPT_BUDGET:?}"
-        );
-        // And it is ssh to the account's login shell, on every backend:
-        // `limactl shell` wraps what it sends in a login bash of Lima's
-        // own, and that reads the session user's startup files before the
-        // script (N8, seen on a real machine).
-        let transport = &prod[prod.find("fn guest_command(").unwrap()..];
-        let transport = &transport[..transport.find("\n}\n").unwrap()];
-        assert!(transport.contains("Command::new(\"ssh\")"), "{transport}");
-        assert!(!transport.contains("limactl"), "{transport}");
-        assert!(transport.contains(".args([\"sh\", \"-s\"])"), "{transport}");
-        assert!(!transport.contains("bash"), "{transport}");
-        // The deadline starts when the call does, and covers the listing
-        // that finds the guest's port: it used to be `Command::output`,
-        // with no end, in front of a bounded ssh.
-        for call in [
-            "pub fn guest_script_within(",
-            "pub fn guest_script_ok_within(",
-        ] {
-            let body = &src[src.find(call).unwrap()..];
-            let body = &body[..body.find("\n}\n").unwrap()];
-            assert!(
-                body.contains("guest_command(profile, instance, until)"),
-                "{body}"
-            );
-            assert!(body.contains("left(until)"), "{body}");
-        }
-        #[cfg(target_os = "macos")]
-        {
-            let listing = &prod[prod.find("fn lima_instances(").unwrap()..];
-            let listing = &listing[..listing.find("\n}\n").unwrap()];
-            assert!(
-                listing.contains("until.map_or(LIST_BUDGET, left).min(LIST_BUDGET)"),
-                "{listing}"
-            );
-            assert!(
-                listing.contains("bounded_output(&mut cmd, budget, \"limactl list\")"),
-                "{listing}"
-            );
-            assert_eq!(
-                prod.matches("args([\"list\", \"--json\"])").count(),
-                1,
-                "a listing outside the bounded one is back"
-            );
-        }
-    }
-
-    #[test]
-    #[cfg(target_os = "macos")]
-    fn a_listing_that_does_not_end_is_given_up_at_its_deadline() {
-        let mut quick = std::process::Command::new("sh");
-        quick.args(["-c", "echo listed"]);
-        let out = bounded_output(&mut quick, Duration::from_secs(10), "limactl list").unwrap();
-        assert!(out.status.success());
-        assert_eq!(String::from_utf8_lossy(&out.stdout), "listed\n");
-
-        // Each call runs on a thread of its own and the test waits a
-        // bounded time for its answer: a listing that is never given up
-        // must fail this test, not hang it.
-        let list = |budget: Duration| {
-            let (tx, rx) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
-                let mut stuck = std::process::Command::new("sh");
-                stuck.args(["-c", "exec sleep 60"]);
-                let _ = tx.send(bounded_output(&mut stuck, budget, "limactl list"));
-            });
-            let started = std::time::Instant::now();
-            let answer = rx
-                .recv_timeout(Duration::from_secs(10))
-                .expect("the listing was not given up");
-            (answer.unwrap_err(), started.elapsed())
-        };
-        let (err, took) = list(Duration::from_millis(300));
-        assert!(err.contains("limactl list timed out"), "{err}");
-        assert!(took < Duration::from_secs(5), "given up late: {took:?}");
-        // A deadline that has already passed is no wait at all.
-        let (err, took) = list(Duration::ZERO);
-        assert!(err.contains("timed out"), "{err}");
-        assert!(took < Duration::from_secs(5), "given up late: {took:?}");
-    }
-}
-
 /// Applies the cage ssh discipline to a Command: its own configuration and
 /// no other, our key, pinned host key, the generated identity, no control
 /// sockets, nothing of the host carried into the guest, batch mode. The
@@ -1819,5 +1591,234 @@ mod tests {
             crate::control::ControlTransport::Ip
         );
         assert!(effective_control_transport(Some("auto"), &target).is_err());
+    }
+
+    mod guest_script_tests {
+        use super::*;
+
+        /// The file without its test modules. The test modules sit in the
+        /// middle of this file, so "everything before the first one" — which
+        /// is what the pins used to read — left half the production code
+        /// unchecked.
+        fn production(src: &str) -> String {
+            let mut prod = String::new();
+            let mut rest = src;
+            while let Some(i) = rest.find("\n#[cfg(test)]\nmod ") {
+                prod.push_str(&rest[..i]);
+                let module = &rest[i + 1..];
+                let end = module.find("\n}\n").map_or(module.len(), |e| e + 3);
+                rest = &module[end..];
+            }
+            prod.push_str(rest);
+            prod
+        }
+
+        #[test]
+        fn bounded_call_returns_the_stdout_of_a_script_that_finishes() {
+            let out = feed_script(
+                &mut {
+                    let mut cmd = std::process::Command::new("sh");
+                    cmd.args(["-s"]);
+                    cmd
+                },
+                "printf 'creance-wire-probe v1 %s\\n' route",
+                Duration::from_secs(10),
+            )
+            .unwrap();
+            assert_eq!(out.stdout, "creance-wire-probe v1 route\n");
+        }
+
+        fn sh() -> std::process::Command {
+            let mut cmd = std::process::Command::new("sh");
+            cmd.args(["-s"]);
+            cmd
+        }
+
+        #[test]
+        fn the_exit_code_travels_with_the_output() {
+            // F-150: a reader that sees only the output cannot tell a script
+            // that worked from one that failed quietly.
+            let answer =
+                feed_script(&mut sh(), "echo partial; exit 3", Duration::from_secs(10)).unwrap();
+            assert_eq!(answer.stdout, "partial\n");
+            assert_eq!(answer.status.and_then(|s| s.code()), Some(3));
+        }
+
+        #[test]
+        fn a_script_that_did_not_end_well_is_no_answer_to_whoever_needed_it_to_work() {
+            use std::os::unix::process::ExitStatusExt;
+            // `from_raw` takes a wait status: an exit code sits in its high byte.
+            let answer = |code: i32, out: &str| GuestAnswer {
+                status: Some(std::process::ExitStatus::from_raw(code << 8)),
+                stdout: out.to_owned(),
+            };
+            assert_eq!(ended_well(answer(0, "done\n")).unwrap(), "done\n");
+            let quiet = ended_well(answer(1, "")).unwrap_err();
+            assert!(quiet.contains("exit status: 1"), "{quiet}");
+            // What it printed does not redeem a failure...
+            assert!(ended_well(answer(2, "all good, trust me\n")).is_err());
+            // ...nor does a kill: the script stopped, it did not finish.
+            let killed = std::process::Command::new("sh")
+                .args(["-c", "echo half done; kill -9 $$"])
+                .output()
+                .unwrap();
+            assert!(killed.status.code().is_none(), "{:?}", killed.status);
+            assert!(
+                ended_well(GuestAnswer {
+                    status: Some(killed.status),
+                    stdout: String::from_utf8_lossy(&killed.stdout).into_owned()
+                })
+                .is_err()
+            );
+            // ...and a script that did not end is no answer either.
+            assert!(
+                ended_well(GuestAnswer {
+                    status: None,
+                    stdout: String::new()
+                })
+                .is_err()
+            );
+        }
+
+        #[test]
+        fn bounded_call_gives_up_on_a_script_that_never_finishes() {
+            let started = std::time::Instant::now();
+            let err = feed_script(
+                &mut {
+                    let mut cmd = std::process::Command::new("sh");
+                    cmd.args(["-s"]);
+                    cmd
+                },
+                // exec: the kill below must reach the sleeping process itself,
+                // not a shell that leaves an orphan behind.
+                "echo started; exec sleep 60",
+                Duration::from_millis(500),
+            )
+            .unwrap_err();
+            assert!(err.contains("timed out"), "{err}");
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "the deadline must end the wait"
+            );
+        }
+
+        #[test]
+        fn a_guest_call_waits_no_longer_than_the_caller_was_told() {
+            // F-146, the whole family: `feed_script` takes a deadline and
+            // nothing else, so no caller can wait for a guest that stopped
+            // answering. The calls that name no budget share one that is
+            // short enough to be an answer in itself.
+            let src = include_str!("vm.rs");
+            let prod = production(src);
+            assert!(
+                !prod.contains("#[cfg(test)]"),
+                "a test module survived in the production text"
+            );
+            assert!(
+                prod.contains("fn apply_ssh_options("),
+                "half the file is missing"
+            );
+            let wait = &prod[prod.find("fn feed_script(").unwrap()..];
+            let wait = &wait[..wait.find("-> Result<GuestAnswer, String>").unwrap()];
+            assert!(wait.contains("budget: Duration,"), "{wait}");
+            assert!(
+                !wait.contains("Option<"),
+                "a call without a deadline is back"
+            );
+            assert!(!wait.contains("wait_with_output()"), "{wait}");
+            assert!(
+                !prod.contains(".wait_with_output()"),
+                "an untimed wait on the guest transport is back"
+            );
+            let call = &src[src.find("pub fn guest_script(").unwrap()..];
+            let call = &call[..call.find("\n}").unwrap()];
+            assert!(
+                call.contains(
+                    "guest_script_within(profile, instance, script, GUEST_SCRIPT_BUDGET)"
+                ),
+                "{call}"
+            );
+            assert!(
+                GUEST_SCRIPT_BUDGET <= Duration::from_secs(60),
+                "{GUEST_SCRIPT_BUDGET:?}"
+            );
+            // And it is ssh to the account's login shell, on every backend:
+            // `limactl shell` wraps what it sends in a login bash of Lima's
+            // own, and that reads the session user's startup files before the
+            // script (N8, seen on a real machine).
+            let transport = &prod[prod.find("fn guest_command(").unwrap()..];
+            let transport = &transport[..transport.find("\n}\n").unwrap()];
+            assert!(transport.contains("Command::new(\"ssh\")"), "{transport}");
+            assert!(!transport.contains("limactl"), "{transport}");
+            assert!(transport.contains(".args([\"sh\", \"-s\"])"), "{transport}");
+            assert!(!transport.contains("bash"), "{transport}");
+            // The deadline starts when the call does, and covers the listing
+            // that finds the guest's port: it used to be `Command::output`,
+            // with no end, in front of a bounded ssh.
+            for call in [
+                "pub fn guest_script_within(",
+                "pub fn guest_script_ok_within(",
+            ] {
+                let body = &src[src.find(call).unwrap()..];
+                let body = &body[..body.find("\n}\n").unwrap()];
+                assert!(
+                    body.contains("guest_command(profile, instance, until)"),
+                    "{body}"
+                );
+                assert!(body.contains("left(until)"), "{body}");
+            }
+            #[cfg(target_os = "macos")]
+            {
+                let listing = &prod[prod.find("fn lima_instances(").unwrap()..];
+                let listing = &listing[..listing.find("\n}\n").unwrap()];
+                assert!(
+                    listing.contains("until.map_or(LIST_BUDGET, left).min(LIST_BUDGET)"),
+                    "{listing}"
+                );
+                assert!(
+                    listing.contains("bounded_output(&mut cmd, budget, \"limactl list\")"),
+                    "{listing}"
+                );
+                assert_eq!(
+                    prod.matches("args([\"list\", \"--json\"])").count(),
+                    1,
+                    "a listing outside the bounded one is back"
+                );
+            }
+        }
+
+        #[test]
+        #[cfg(target_os = "macos")]
+        fn a_listing_that_does_not_end_is_given_up_at_its_deadline() {
+            let mut quick = std::process::Command::new("sh");
+            quick.args(["-c", "echo listed"]);
+            let out = bounded_output(&mut quick, Duration::from_secs(10), "limactl list").unwrap();
+            assert!(out.status.success());
+            assert_eq!(String::from_utf8_lossy(&out.stdout), "listed\n");
+
+            // Each call runs on a thread of its own and the test waits a
+            // bounded time for its answer: a listing that is never given up
+            // must fail this test, not hang it.
+            let list = |budget: Duration| {
+                let (tx, rx) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let mut stuck = std::process::Command::new("sh");
+                    stuck.args(["-c", "exec sleep 60"]);
+                    let _ = tx.send(bounded_output(&mut stuck, budget, "limactl list"));
+                });
+                let started = std::time::Instant::now();
+                let answer = rx
+                    .recv_timeout(Duration::from_secs(10))
+                    .expect("the listing was not given up");
+                (answer.unwrap_err(), started.elapsed())
+            };
+            let (err, took) = list(Duration::from_millis(300));
+            assert!(err.contains("limactl list timed out"), "{err}");
+            assert!(took < Duration::from_secs(5), "given up late: {took:?}");
+            // A deadline that has already passed is no wait at all.
+            let (err, took) = list(Duration::ZERO);
+            assert!(err.contains("timed out"), "{err}");
+            assert!(took < Duration::from_secs(5), "given up late: {took:?}");
+        }
     }
 }
