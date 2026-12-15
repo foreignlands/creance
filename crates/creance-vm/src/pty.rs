@@ -574,6 +574,15 @@ mod tests {
             !pty.window.lock().unwrap().draining,
             "the drain thread stayed"
         );
+
+        // Much later one more frame goes out at once, as a single frame does.
+        pty.resize(120, 40, child.0.id()).expect("resized");
+        assert_eq!(
+            pty.applications(),
+            told + 3,
+            "the frame after the burst waited"
+        );
+        assert_eq!(pty.size().expect("the size"), (120, 40));
     }
 
     #[test]
@@ -589,8 +598,11 @@ mod tests {
 
     /// A size still owed when the terminal is let go of is not given later:
     /// by then the device may be someone else's and the pid someone else's
-    /// too. The stand-in writes each signal to a file of its own, since the
-    /// terminal it would write to is the thing that goes away.
+    /// too. A copy of the master's descriptor keeps the device in place once
+    /// the handles are let go of — there for the taking, as another
+    /// terminal's would be by then. The stand-in writes each signal to a
+    /// file of its own, since the terminal it would write to is the thing
+    /// that goes away.
     #[test]
     fn a_size_owed_when_the_terminal_is_let_go_of_is_not_given_afterwards() {
         static LOGS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -631,9 +643,36 @@ mod tests {
         assert!(pty.window.lock().unwrap().pending.is_some());
 
         // The terminal goes, and with it what was owed.
+        // SAFETY: dup copies a descriptor this test's own terminal holds;
+        // the copy is closed below whatever came of it.
+        let kept = unsafe { libc::dup(pty.master.as_raw_fd()) };
+        assert!(kept >= 0, "the master's descriptor was not copied");
         drop(pty);
         std::thread::sleep(RESIZE_MIN_INTERVAL * 4 + Duration::from_millis(300));
-        assert_eq!(told(), 1);
+        assert_eq!(
+            told(),
+            1,
+            "a size was given after the terminal was let go of"
+        );
+        // SAFETY: `kept` is what dup gave back above, closed once here.
+        unsafe { libc::close(kept) };
         let _ = std::fs::remove_file(&log);
+    }
+
+    /// A size that could not be given is not written down as given: asked
+    /// for again, it is tried again instead of being dropped as the size the
+    /// terminal already has.
+    #[test]
+    fn a_size_that_did_not_reach_the_terminal_is_tried_again_next_time() {
+        let mut pty = Pty::open(80, 24).expect("the pseudo-terminal was not opened");
+        let _child = stand_in(&pty, "while :; do sleep 1; done");
+        settle();
+        // The terminal cannot be reached: its name is no longer one.
+        pty.path = CString::new("/dev/pts/none-such").expect("a name");
+        assert!(pty.resize(100, 30, 0).is_err());
+        assert!(
+            pty.resize(100, 30, 0).is_err(),
+            "the size that never reached the terminal was dropped for"
+        );
     }
 }
