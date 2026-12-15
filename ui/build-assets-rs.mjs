@@ -3,10 +3,11 @@
 // cargo build needs neither node nor OUT_DIR glue (and no concat!, which the
 // marker-scan pins ban in crate sources).
 import { readdirSync, statSync, writeFileSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const dist = new URL('./dist/', import.meta.url).pathname;
-const out = new URL('../crates/creance/src/ui_assets.rs', import.meta.url).pathname;
+const dist = fileURLToPath(new URL('./dist/', import.meta.url));
+const out = fileURLToPath(new URL('../crates/creance/src/ui_assets.rs', import.meta.url));
 
 function mime(p) {
   const ext = p.split('.').pop();

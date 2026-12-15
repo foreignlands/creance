@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Boxes, Check, ExternalLink, ShieldCheck } from '../ui/icons';
-import type { AcceptedResponse, ConfigResetResponse, DoctorCheck, EventsResponse, ImportedResponse, NodeInfo, NetworkVerifyResponse, ScanLocalResponse, SetupProgressResponse, StatusResponse } from '../api/types.gen';
+import type { AcceptedResponse, ConfigResetResponse, DoctorCheck, EventsResponse, FirstRunView, ImportedResponse, NodeInfo, NetworkVerifyResponse, ScanLocalResponse, SetupProgressResponse, StatusResponse } from '../api/types.gen';
 import { apiGet, apiPost } from '../api/client';
 
 type CheckResult = DoctorCheck;
@@ -130,8 +130,8 @@ export function ConfigRepair({ error }: { error: string }) {
   );
 }
 
-export function FirstRun({ initialStep = 'welcome' }: { initialStep?: Step }) {
-  const [step, setStep] = useState<Step>(initialStep);
+export function FirstRun({ view }: { view: FirstRunView }) {
+  const [step, setStep] = useState<Step>(view.resume_step);
   const [checks, setChecks] = useState<CheckResult[]>([]);
   const [memory, setMemory] = useState(8);
   const [cpus, setCpus] = useState(4);
@@ -153,14 +153,11 @@ export function FirstRun({ initialStep = 'welcome' }: { initialStep?: Step }) {
     setBusy(true);
     setError('');
     try {
-      try {
-        await apiPost('/api/init', {});
-      } catch (e) {
-        // An existing profile is fine; only a real init failure blocks.
-        if (!String(e).includes('exists')) throw e;
-      }
+      // Existing valid profiles are a success response from /api/init.
+      await apiPost('/api/init', {});
       const report = await apiGet<DoctorCheck[]>('/api/doctor');
-      setChecks(Array.isArray(report) ? report : []);
+      if (!Array.isArray(report)) throw new Error('前置检查结果格式不正确');
+      setChecks(report);
       setStep('doctor');
     } catch (e) {
       setError(String(e));
@@ -328,7 +325,7 @@ export function FirstRun({ initialStep = 'welcome' }: { initialStep?: Step }) {
     try {
       await apiPost<NetworkVerifyResponse>('/api/network-verify', { node: selectedNode });
       setProxyNotice('');
-      setStep('setup');
+      setStep((await apiGet<StatusResponse>('/api/status')).first_run.after_proxy_step);
     } catch (e) {
       setProxyNotice('');
       setError(String(e));
@@ -579,7 +576,7 @@ export function FirstRun({ initialStep = 'welcome' }: { initialStep?: Step }) {
             )}
             {step === 'proxy' && (
               <>
-                <button className="fr__btn" disabled={busy} onClick={() => setStep('setup')}>稍后配置</button>
+                <button className="fr__btn" disabled={busy} onClick={() => setStep(view.after_proxy_step)}>稍后配置</button>
                 <button className="fr__btn fr__btn--primary" disabled={busy || !selectedNode} onClick={chooseNodeAndContinue}>选择并验证</button>
               </>
             )}

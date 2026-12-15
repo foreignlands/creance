@@ -11,14 +11,14 @@ pub static ASSETS: &[(&str, &str, &[u8])] = &[
         include_bytes!("../../../ui/dist/assets/desktop-D-4RjDCF.js"),
     ),
     (
+        "assets/main---qNJ00J.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../../../ui/dist/assets/main---qNJ00J.js"),
+    ),
+    (
         "assets/main-Bgi9uvWI.css",
         "text/css; charset=utf-8",
         include_bytes!("../../../ui/dist/assets/main-Bgi9uvWI.css"),
-    ),
-    (
-        "assets/main-CAhRmpXC.js",
-        "text/javascript; charset=utf-8",
-        include_bytes!("../../../ui/dist/assets/main-CAhRmpXC.js"),
     ),
     (
         "assets/modulepreload-polyfill-B5Qt9EMX.js",
@@ -26,9 +26,9 @@ pub static ASSETS: &[(&str, &str, &[u8])] = &[
         include_bytes!("../../../ui/dist/assets/modulepreload-polyfill-B5Qt9EMX.js"),
     ),
     (
-        "assets/next-B2BJvW-3.js",
+        "assets/next-BfJHxXCy.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../../ui/dist/assets/next-B2BJvW-3.js"),
+        include_bytes!("../../../ui/dist/assets/next-BfJHxXCy.js"),
     ),
     (
         "assets/next-D2rX3fk1.css",

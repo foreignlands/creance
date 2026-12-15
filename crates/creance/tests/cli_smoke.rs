@@ -111,6 +111,8 @@ fn cli_first_run_serves_its_bundled_ui_and_tracks_initialization() {
     let empty = status(addr);
     assert_eq!(empty["configured"], false);
     assert_eq!(empty["onboarding_complete"], false);
+    assert_eq!(empty["first_run"]["resume_step"], "welcome");
+    assert_eq!(empty["first_run"]["after_proxy_step"], "setup");
     assert!(!profile.path().join("config.json").exists());
 
     let (head, bytes) = get(addr, "/");
