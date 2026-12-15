@@ -18,6 +18,7 @@
 
 | 做什么 | 命令 |
 |---|---|
+| Linux 日常开发门禁（不替代 CI 或实机验收） | `sh scripts/dev-check.sh`，分工见 [Linux-first 开发与验收](docs/LINUX-FIRST.md) |
 | 推送前的复合门禁（不可拆开替代） | `sh scripts/ci.sh` |
 | Rust 测试 | `cargo test --locked` |
 | UI 类型检查 / 单测 | `cd ui && npm run typecheck && npx vitest run` |
