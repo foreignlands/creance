@@ -1,14 +1,25 @@
 name: release
 
-# Draft binary release pipeline. Signing/notarization is intentionally absent
-# until the owner enables it; artifacts must therefore stay marked draft.
+# Build and verify both native installers. Publication is separate: an
+# explicit, tagged run may create a draft prerelease, never a public release.
 on:
+  pull_request:
+    paths:
+      - '.github/workflows/release.yml'
+      - 'scripts/package-installers.sh'
+      - 'scripts/build-local-app.sh'
+      - 'scripts/check-release-version.sh'
+      - 'scripts/fetch-proxy-core.sh'
   workflow_dispatch:
     inputs:
       version:
         description: Release version, for example v0.10.0
         required: true
         type: string
+      prepare_draft:
+        description: Create a release draft for this exact tag
+        type: boolean
+        default: false
   push:
     tags:
       - 'v*'
@@ -26,16 +37,30 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: ui/package-lock.json
-      - name: Resolve version
+      - name: Resolve and verify version
         id: version
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
         run: |
-          if [ "${{ github.event_name }}" = workflow_dispatch ]; then
-            echo "value=${{ inputs.version }}" >> "$GITHUB_OUTPUT"
-          else
-            echo "value=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Verify release tag matches Cargo versions
-        run: sh scripts/check-release-version.sh "${{ steps.version.outputs.value }}"
+          set -eu
+          case "$GITHUB_EVENT_NAME" in
+            pull_request)
+              version="v$(awk -F'"' '/^version = / {print $2; exit}' app/Cargo.toml)" ;;
+            workflow_dispatch) version="$REQUESTED_VERSION" ;;
+            push) version="$GITHUB_REF_NAME" ;;
+            *) exit 1 ;;
+          esac
+          sh scripts/check-release-version.sh "$version"
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+      - name: Check draft prerequisites
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.prepare_draft }}
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          test "$GITHUB_REF_TYPE" = tag
+          test "$VERSION" = "$GITHUB_REF_NAME"
+          test -s LICENSE
+          test -s THIRD-PARTY-NOTICES.md
       - name: Verify committed UI artifacts are fresh
         run: |
           cd ui
@@ -43,9 +68,16 @@ jobs:
           cd ..
           sh scripts/check-ui-dist.sh
       - name: Fetch pinned proxy core
-        run: sh scripts/fetch-proxy-core.sh
+        run: env -u MIHOMO_VERSION sh scripts/fetch-proxy-core.sh
       - name: Build CLI
         run: cargo build --release --locked -p creance
+      - name: Install desktop build and packaging dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential libxdo-dev \
+            libssl-dev libayatana-appindicator3-dev librsvg2-dev dpkg-dev desktop-file-utils
+      - name: Build desktop
+        run: cargo build --release --locked --manifest-path app/Cargo.toml
       - name: Package tarball
         run: |
           set -eu
@@ -57,9 +89,17 @@ jobs:
           cp target/proxy-core/mihomo package/proxy-core/mihomo
           chmod +x package/bin/creance package/proxy-core/mihomo
           cp README.md docs/QUICKSTART.md package/
+          for notice in LICENSE THIRD-PARTY-NOTICES.md; do
+            if [ -f "$notice" ]; then cp "$notice" package/; fi
+          done
           tar -C package -czf "dist/${name}.tar.gz" .
           (cd dist && sha256sum "${name}.tar.gz" > "${name}.tar.gz.sha256")
+      - name: Build and verify native installer
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+        run: sh scripts/package-installers.sh "$VERSION"
       - uses: actions/upload-artifact@v4
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.prepare_draft && github.ref_type == 'tag' }}
         with:
           name: linux-x86_64
           path: dist/*
@@ -74,16 +114,30 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: ui/package-lock.json
-      - name: Resolve version
+      - name: Resolve and verify version
         id: version
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
         run: |
-          if [ "${{ github.event_name }}" = workflow_dispatch ]; then
-            echo "value=${{ inputs.version }}" >> "$GITHUB_OUTPUT"
-          else
-            echo "value=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Verify release tag matches Cargo versions
-        run: sh scripts/check-release-version.sh "${{ steps.version.outputs.value }}"
+          set -eu
+          case "$GITHUB_EVENT_NAME" in
+            pull_request)
+              version="v$(awk -F'"' '/^version = / {print $2; exit}' app/Cargo.toml)" ;;
+            workflow_dispatch) version="$REQUESTED_VERSION" ;;
+            push) version="$GITHUB_REF_NAME" ;;
+            *) exit 1 ;;
+          esac
+          sh scripts/check-release-version.sh "$version"
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+      - name: Check draft prerequisites
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.prepare_draft }}
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          test "$GITHUB_REF_TYPE" = tag
+          test "$VERSION" = "$GITHUB_REF_NAME"
+          test -s LICENSE
+          test -s THIRD-PARTY-NOTICES.md
       - name: Verify committed UI artifacts are fresh
         run: |
           cd ui
@@ -91,7 +145,7 @@ jobs:
           cd ..
           sh scripts/check-ui-dist.sh
       - name: Fetch pinned proxy core
-        run: sh scripts/fetch-proxy-core.sh
+        run: env -u MIHOMO_VERSION sh scripts/fetch-proxy-core.sh
       - name: Build CLI
         run: cargo build --release --locked -p creance
       - name: Package CLI tarball
@@ -105,6 +159,9 @@ jobs:
           cp target/proxy-core/mihomo package/proxy-core/mihomo
           chmod +x package/bin/creance package/proxy-core/mihomo
           cp README.md docs/QUICKSTART.md package/
+          for notice in LICENSE THIRD-PARTY-NOTICES.md; do
+            if [ -f "$notice" ]; then cp "$notice" package/; fi
+          done
           tar -C package -czf "dist/${name}.tar.gz" .
           (cd dist && shasum -a 256 "${name}.tar.gz" > "${name}.tar.gz.sha256")
       - name: Build unsigned local app bundle
@@ -117,38 +174,55 @@ jobs:
             app/target/release/creance.app \
             "dist/creance-${version}-macos-arm64.app.zip"
           (cd dist && shasum -a 256 "creance-${version}-macos-arm64.app.zip" > "creance-${version}-macos-arm64.app.zip.sha256")
+      - name: Build and verify native installer
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+        run: sh scripts/package-installers.sh "$VERSION"
       - uses: actions/upload-artifact@v4
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.prepare_draft && github.ref_type == 'tag' }}
         with:
           name: macos-arm64
           path: dist/*
           if-no-files-found: error
 
   draft-release:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.prepare_draft && github.ref_type == 'tag' }}
     needs: [linux-x86_64, macos-arm64]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
+      # Checkout cleans the workspace, so only download artifacts afterwards.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          pattern: '*'
+          name: linux-x86_64
           path: release-assets
-          merge-multiple: true
-      - uses: actions/checkout@v4
-      - name: Create draft release
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos-arm64
+          path: release-assets
+      - name: Verify tag and create draft prerelease
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ inputs.version }}
         run: |
           set -eu
-          if [ "${{ github.event_name }}" = workflow_dispatch ]; then
-            version="${{ inputs.version }}"
-          else
-            version="${GITHUB_REF_NAME}"
-          fi
-          sh scripts/check-release-version.sh "$version"
-          ls -lh release-assets
-          gh release create "$version" \
-            --draft \
-            --title "creance $version" \
-            --generate-notes \
-            release-assets/*
+          test "$VERSION" = "$GITHUB_REF_NAME"
+          git merge-base --is-ancestor HEAD refs/remotes/origin/main
+          sh scripts/check-release-version.sh "$VERSION"
+          cd release-assets
+          set --
+          for suffix in linux-amd64.deb linux-x86_64.tar.gz macos-arm64.dmg \
+              macos-arm64.tar.gz macos-arm64.app.zip; do
+            asset="creance-$VERSION-$suffix"
+            test -s "$asset"
+            sha256sum --strict --check "$asset.sha256"
+            set -- "$@" "$asset" "$asset.sha256"
+          done
+          gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --draft --prerelease --latest=false --title "creance $VERSION" \
+            --generate-notes "$@"
