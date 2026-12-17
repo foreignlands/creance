@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Boxes, Check, ExternalLink, ShieldCheck } from '../ui/icons';
 import type { AcceptedResponse, ConfigResetResponse, DoctorCheck, EventsResponse, FirstRunView, ImportedResponse, NodeInfo, NetworkVerifyResponse, ScanLocalResponse, SetupProgressResponse, StatusResponse } from '../api/types.gen';
 import { apiGet, apiPost } from '../api/client';
+import { requireAcceptedRunId } from '../api/operations';
 
 type CheckResult = DoctorCheck;
 export type Step = 'welcome' | 'doctor' | 'setup' | 'proxy' | 'up' | 'done';
@@ -175,7 +176,7 @@ export function FirstRun({ view }: { view: FirstRunView }) {
       // to the returned run_id and wait for ITS terminal event, while the
       // provision-written phase marker drives the visible progress panel.
       const accepted = await apiPost<AcceptedResponse>('/api/setup', { memory, cpus });
-      const runId = accepted.run_id;
+      const runId = requireAcceptedRunId(accepted);
       let completed = false;
       for (let i = 0; i < 600; i++) {
         await new Promise((r) => setTimeout(r, 2000));
@@ -341,7 +342,7 @@ export function FirstRun({ view }: { view: FirstRunView }) {
       // /api/up is accepted asynchronously (202); poll status/events so the
       // wizard reflects the VM actually coming up instead of lying "done".
       const accepted = await apiPost<AcceptedResponse>('/api/up', {});
-      const runId = accepted.run_id;
+      const runId = requireAcceptedRunId(accepted);
       // First boot downloads and provisions a VM image; the wizard itself
       // tells the user this can take 10–20 minutes. Polling for only four
       // minutes used to fall silent and invite a duplicate /api/up click.
