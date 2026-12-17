@@ -3,7 +3,7 @@
 # Not for distribution: colleagues need signed/notarized builds.
 set -eu
 cd "$(dirname "$0")/.."
-cargo build --release --manifest-path app/Cargo.toml
+cargo build --release --locked --manifest-path app/Cargo.toml
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' app/Cargo.toml | head -1)
 APP=app/target/release/creance.app
 rm -rf "$APP"
@@ -12,6 +12,9 @@ cp app/target/release/creance-app "$APP/Contents/MacOS/creance-app"
 # creance-proxy::service::core_path() expects the core next to the binary.
 cp target/proxy-core/mihomo "$APP/Contents/MacOS/mihomo"
 chmod +x "$APP/Contents/MacOS/mihomo"
+for notice in LICENSE THIRD-PARTY-NOTICES.md; do
+  if [ -f "$notice" ]; then install -m 0644 "$notice" "$APP/Contents/Resources/"; fi
+done
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -33,10 +36,14 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 if [ -f app/icons/icon.png ]; then
-  rm -rf /tmp/creance.iconset && mkdir -p /tmp/creance.iconset
-  sips -z 512 512 app/icons/icon.png --out /tmp/creance.iconset/icon_512x512.png >/dev/null
-  cp /tmp/creance.iconset/icon_512x512.png /tmp/creance.iconset/icon_256x256.png
-  iconutil -c icns /tmp/creance.iconset -o "$APP/Contents/Resources/icon.icns"
+  icon_tmp=$(mktemp -d)
+  trap 'rm -rf "$icon_tmp"' EXIT
+  trap 'exit 1' HUP INT TERM
+  iconset="$icon_tmp/creance.iconset"
+  mkdir "$iconset"
+  sips -z 512 512 app/icons/icon.png --out "$iconset/icon_512x512.png" >/dev/null
+  sips -z 256 256 app/icons/icon.png --out "$iconset/icon_256x256.png" >/dev/null
+  iconutil -c icns "$iconset" -o "$APP/Contents/Resources/icon.icns"
 fi
 codesign --force --deep --sign - "$APP"
 echo "built $APP (ad-hoc signed, local only)"

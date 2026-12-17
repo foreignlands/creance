@@ -21,3 +21,30 @@ update CHANGELOG, `git tag -s vX.Y.Z`.
 
 ## Support window
 Latest minor: full maintenance. Previous minor: security fixes only.
+
+## 0.10 installer previews
+
+Use the GitHub Actions **release** workflow to verify the installers separately
+from the product CI gate. It builds Ubuntu 24.04 x86_64 `.deb` and Apple Silicon
+`.dmg` from locked dependencies, checks the pinned proxy digest, inspects the
+built packages, and does not publish on a PR or tag push. An Ubuntu 24.04 build
+does not imply Ubuntu 22.04 compatibility. Linux CLI tarballs and macOS CLI
+tarballs and app ZIPs are kept as companion formats.
+
+For an approved version, select the existing `vX.Y.Z` tag in a manual **release**
+run, supply the same version, and enable **prepare_draft**. The run requires the
+maintainer-approved `LICENSE` and `THIRD-PARTY-NOTICES.md`, including verified
+Mihomo licensing and corresponding source availability for the exact bundled
+release. Presence of these files is a build check, not a license review.
+After both installers pass their artifact checks, the job creates a draft
+pre-release with SHA-256 sidecars; it does not publish or change the latest
+release. Do not create a release or move an existing tag just to retry CI.
+
+Before publishing, verify clean install, repeat install/upgrade, launch and
+uninstall outside the developer profile. Ubuntu needs a compatible QEMU/KVM
+host for actual environment acceptance; macOS needs Apple Silicon and Lima/vz.
+Record app and VM results separately. The current macOS builder is ad hoc signed
+and not notarized, for local engineering checks only. Do not distribute it
+publicly unless the project owner has approved that packaging policy. Never
+ask users to disable Gatekeeper. Keep signing/notarization a separate release
+gate and state the actual signing status in release notes.
