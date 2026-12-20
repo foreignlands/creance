@@ -24,37 +24,44 @@ Latest minor: full maintenance. Previous minor: security fixes only.
 
 ## 0.10 installer previews
 
-Use the GitHub Actions **release** workflow to verify the installers separately
+Use the GitHub Actions **release** workflow to verify package builds separately
 from the product CI gate. It builds Ubuntu 24.04 x86_64 `.deb` and Apple Silicon
-`.dmg` from locked dependencies, checks the pinned proxy digest, inspects the
-built packages, and does not publish on a PR or tag push. An Ubuntu 24.04 build
-does not imply Ubuntu 22.04 compatibility. Linux CLI tarballs and macOS CLI
-tarballs and app ZIPs are kept as companion formats.
+`.dmg` from locked dependencies, checks the pinned proxy digest, and inspects
+both packages. This workflow is **build-only** on PRs, tag pushes, and manual
+runs. For a manual check, select the ref to build and enter its matching
+`vX.Y.Z` version. It never uploads artifacts or creates a release. Ubuntu 24.04
+builds do not imply Ubuntu 22.04 compatibility. The CLI tarballs and macOS app
+ZIP are build-only companion formats for the first preview.
 
-Do not use the tagged draft path for private testing: the public repository's
-Actions artifacts are downloadable before the draft is created. Keep CI
-build-only until the exact assets are cleared for distribution.
+### Before the first public upload
 
-For an approved version, select the existing `vX.Y.Z` tag in a manual **release**
-run, supply the same version, and enable **prepare_draft**. The run requires the
-maintainer-approved `LICENSE` and `THIRD-PARTY-NOTICES.md`, including verified
-Mihomo licensing and corresponding source availability for the exact bundled
-release. Presence of these files is a build check, not a license review.
-After both installers pass their artifact checks, the job creates a draft
-pre-release with SHA-256 sidecars; it does not publish or change the latest
-release. Do not create a release or move an existing tag just to retry CI.
+1. Build candidates from the approved commit on private build hosts, and retain
+   them privately for acceptance. A draft release does not make the public
+   repository's Actions artifacts private.
+2. Verify the maintainer-approved `LICENSE` and `THIRD-PARTY-NOTICES.md`, and
+   review the licensing and availability of corresponding source for the exact
+   bundled Mihomo builds. The presence of a notice is not a license review.
+   Verify the Linux CPU baseline before advertising compatibility.
+3. Prepare the macOS distribution package with the approved Developer ID
+   identity and verify notarization and stapling before distribution. The
+   build-only macOS app is ad hoc signed for local engineering checks. Never
+   distribute that build or ask users to disable Gatekeeper.
+4. Test the exact final installers: clean install, repeat install/upgrade,
+   launch and uninstall with a disposable profile. On Ubuntu, install via apt
+   without preinstalled AppIndicator, start from the desktop launcher, and
+   verify closing the window and restoring it from the tray. Also test a
+   source-to-DEB upgrade: the source-installed CLI in `~/.local/bin` can take
+   precedence on PATH, while `/usr/bin/creance` selects the packaged CLI.
+   Uninstall must leave the existing user profile intact. Ubuntu needs a
+   compatible QEMU/KVM host for actual environment acceptance; macOS needs
+   Apple Silicon and Lima/vz. Record app and VM results separately.
 
-Before the first public artifact upload, verify clean install, repeat
-install/upgrade, launch and uninstall with a disposable profile. On Ubuntu,
-install via apt without preinstalled AppIndicator, start from the desktop
-launcher, and verify that closing the window and restoring it from the tray
-works. Also check a source-to-DEB upgrade: a source-installed CLI in
-`~/.local/bin` can take precedence on PATH, while `/usr/bin/creance` selects
-the packaged CLI. Uninstall must leave the existing user profile intact.
-Ubuntu needs a compatible QEMU/KVM host for actual environment acceptance;
-macOS needs Apple Silicon and Lima/vz.
-Record app and VM results separately. The current macOS builder is ad hoc signed
-and not notarized, for local engineering checks only. Do not use its output
-for a public draft run. Before distributing a macOS preview, verify the
-approved signing identity and notarization on the exact final package. Never
-ask users to disable Gatekeeper.
+### Preparing the release
+
+After acceptance, generate and verify SHA-256 sidecars for the exact final
+bytes, after signing and stapling where applicable. Confirm the existing
+`vX.Y.Z` tag points to the tested commit on `main` and matches the package
+version. Create a GitHub draft prerelease separately, using only the accepted
+`.deb`, `.dmg`, their final sidecars, and any required corresponding-source
+assets. Do not rebuild between acceptance and upload, set it as latest stable,
+or move an existing tag to retry CI.
