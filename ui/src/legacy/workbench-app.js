@@ -1,4 +1,5 @@
 import { createWorkbenchRefresh } from '../workbench/refresh';
+import { bindTerminalSession, terminalSize } from '../workbench/terminal-session';
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c =>
@@ -301,50 +302,43 @@ $('agent-list').addEventListener('click', async e => {
   }
   row.classList.remove('busy');
 });
-let termObj = null, termWs = null, fitObj = null;
+let termSession = null;
 function openTerm(a) {
   closeTerm();
   $('term-card').style.display = '';
   $('term-title').textContent = a.name + ' · guest 内终端';
-  termObj = new Terminal({cursorBlink:true, fontSize:13, theme:{background:'#000000'}});
-  fitObj = new FitAddon.FitAddon();
-  termObj.loadAddon(fitObj);
-  termObj.open($('term-box'));
-  // WebGL renderer: flood output no longer repaints through the default renderer
-  // path. It is lazy-loaded so the workbench shell does not pay the parse
-  // cost before the first terminal. Failure is non-fatal—the terminal stays
-  // on xterm's default renderer.
-  const termForWebgl = termObj;
-  import('@xterm/addon-webgl').then(({ WebglAddon }) => {
-    if (termObj === termForWebgl) {
-      try { termForWebgl.loadAddon(new WebglAddon()); }
-      catch (_) { log('WebGL 渲染不可用，终端使用标准渲染器'); }
-    }
-  }).catch(() => log('WebGL 渲染器加载失败，终端使用标准渲染器'));
-  fitObj.fit();
+  const term = new Terminal({cursorBlink:true, fontSize:13, theme:{background:'#000000'}});
+  const fitter = new FitAddon.FitAddon();
+  term.loadAddon(fitter);
+  term.open($('term-box'));
+  fitter.fit();
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-  const dims = fitObj.proposeDimensions() || {cols:80, rows:24};
-  termWs = new WebSocket(`${proto}://${location.host}/api/term?agent=${encodeURIComponent(a.id)}&cols=${dims.cols}&rows=${dims.rows}&token=${encodeURIComponent(creanceToken())}`);
-  termWs.binaryType = 'arraybuffer';
-  termWs.onopen = () => log(a.name + ' 终端已连接（guest 内）');
-  termWs.onmessage = e => {
-    if (e.data instanceof ArrayBuffer) {
-      const bytes = new Uint8Array(e.data);
-      // ACK only after xterm consumed the bytes; serve uses this credit as
-      // real backpressure and stops reading guest stdout when we fall behind.
-      termObj.write(bytes, () => {
-        if (termWs?.readyState === 1) {
-          termWs.send(JSON.stringify({creance:'output-ack', bytes: bytes.byteLength}));
-        }
-      });
-    } else {
-      termObj.write(e.data);
-    }
-  };
-  termWs.onclose = () => { log(a.name + ' 终端已断开'); termObj?.write('\r\n[连接已关闭]\r\n'); };
-  termWs.onerror = () => log(a.name + ' 终端连接失败——环境在运行吗？（creance up）', true);
-  const inputEncoder = new TextEncoder();
-  termObj.onData(d => { if (termWs?.readyState === 1) termWs.send(inputEncoder.encode(d)); });
+  const proposed = fitter.proposeDimensions();
+  const dims = terminalSize(proposed) ? proposed : {cols:80, rows:24};
+  let socket;
+  try {
+    socket = new WebSocket(`${proto}://${location.host}/api/term?agent=${encodeURIComponent(a.id)}&cols=${dims.cols}&rows=${dims.rows}&token=${encodeURIComponent(creanceToken())}`);
+  } catch (error) {
+    term.dispose();
+    closeTerm();
+    throw error;
+  }
+  const session = bindTerminalSession({
+    terminal: term, socket, fitter, initialSize: dims,
+    onOpen: () => log(a.name + ' 终端已连接（guest 内）'),
+    onClose: () => log(a.name + ' 终端已断开'),
+    onError: () => log(a.name + ' 终端连接失败——环境在运行吗？（creance up）', true),
+  });
+  termSession = session;
+
+  // Lazy renderer; late load or failure from a dismissed terminal is silent.
+  import('@xterm/addon-webgl').then(({ WebglAddon }) => {
+    if (!session.isLive()) return;
+    try { term.loadAddon(new WebglAddon()); }
+    catch (_) { log('WebGL 渲染不可用，终端使用标准渲染器'); }
+  }).catch(() => {
+    if (session.isLive()) log('WebGL 渲染器加载失败，终端使用标准渲染器');
+  });
   $('term-card').scrollIntoView({behavior:'smooth'});
 }
 async function openDesk(a) {
@@ -373,11 +367,11 @@ async function closeDesk() {
   try { await j('/api/desktop/close', {}); log('桌面通道已关闭'); } catch (_) {}
 }
 function closeTerm() {
-  if (termWs) { try { termWs.close(); } catch (_) {} termWs = null; }
-  if (termObj) { termObj.dispose(); termObj = null; }
-  $('term-card').style.display = 'none';
+  const previous = termSession;
+  termSession = null;
+  try { previous?.dispose(); } finally { $('term-card').style.display = 'none'; }
 }
-window.addEventListener('resize', () => { if (fitObj && termObj) fitObj.fit(); });
+window.addEventListener('resize', () => termSession?.fit());
 /* 首期向导：无状态驱动——store 无节点=首配，已应用节点=完成永不再现。
    三屏：①导入订阅（主机下载勾选随行）②选择节点 ③启动核心+出口检查 */
 let wizStep = 0;
