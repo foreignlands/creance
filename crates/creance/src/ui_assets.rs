@@ -6,14 +6,14 @@ pub static ASSETS: &[(&str, &str, &[u8])] = &[
         include_bytes!("../../../ui/dist/assets/addon-webgl-COf1RnBN.js"),
     ),
     (
+        "assets/client-IDm94OjB.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../../../ui/dist/assets/client-IDm94OjB.js"),
+    ),
+    (
         "assets/desktop-D-4RjDCF.js",
         "text/javascript; charset=utf-8",
         include_bytes!("../../../ui/dist/assets/desktop-D-4RjDCF.js"),
-    ),
-    (
-        "assets/main---qNJ00J.js",
-        "text/javascript; charset=utf-8",
-        include_bytes!("../../../ui/dist/assets/main---qNJ00J.js"),
     ),
     (
         "assets/main-Bgi9uvWI.css",
@@ -21,19 +21,24 @@ pub static ASSETS: &[(&str, &str, &[u8])] = &[
         include_bytes!("../../../ui/dist/assets/main-Bgi9uvWI.css"),
     ),
     (
+        "assets/main-DmBs-qDb.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../../../ui/dist/assets/main-DmBs-qDb.js"),
+    ),
+    (
         "assets/modulepreload-polyfill-B5Qt9EMX.js",
         "text/javascript; charset=utf-8",
         include_bytes!("../../../ui/dist/assets/modulepreload-polyfill-B5Qt9EMX.js"),
     ),
     (
-        "assets/next-CbekwpKC.js",
-        "text/javascript; charset=utf-8",
-        include_bytes!("../../../ui/dist/assets/next-CbekwpKC.js"),
-    ),
-    (
         "assets/next-DpSws91N.css",
         "text/css; charset=utf-8",
         include_bytes!("../../../ui/dist/assets/next-DpSws91N.css"),
+    ),
+    (
+        "assets/next-bprXjduE.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../../../ui/dist/assets/next-bprXjduE.js"),
     ),
     (
         "desktop.html",

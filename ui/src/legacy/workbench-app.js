@@ -1,3 +1,5 @@
+import { createWorkbenchRefresh } from '../workbench/refresh';
+
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c =>
   ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -28,9 +30,29 @@ async function j(url, body) {
   return v;
 }
 const dot = (cls, label) => `<span class="dot ${cls}"></span>${esc(label)}`;
-async function refresh() {
-  try {
-    const s = await j('/api/status');
+const statusFields = ['instance', 'applied', 'core', 'route', 'nodes', 'tz', 'gate', 'runtime', 'exit'];
+const readinessRowLabels = {environment:'环境', network:'网络', security_check:'安全检查'};
+const readinessStateLabels = {ok:'已确认', unknown:'未知', attention:'需关注', down:'不可用'};
+function renderReadiness(readiness) {
+  $('readiness-label').textContent = readiness?.label || '环境就绪状态未知';
+  $('readiness-reason').textContent = readiness?.reason || '';
+  const rows = Array.isArray(readiness?.rows) ? readiness.rows.filter(row => row && typeof row.evidence === 'string') : [];
+  $('readiness-rows').innerHTML = rows.map(row =>
+    `<div class="row"><span class="k">${esc(readinessRowLabels[row.id] || row.id)}</span><span class="v">${esc(readinessStateLabels[row.state] || '未知')} · ${esc(row.evidence)}</span></div>`
+  ).join('');
+}
+
+const refresh = createWorkbenchRefresh({
+  status(s) {
+    if (!s) {
+      $('live').classList.add('off');
+      $('live').textContent = '暂无法读取状态';
+      for (const field of statusFields) $(`st-${field}`).textContent = '—';
+      renderReadiness(null);
+      $('node-list').textContent = '等待状态恢复后读取节点列表';
+      return;
+    }
+    renderReadiness(s.readiness);
     $('live').classList.remove('off');
     $('live').textContent = 'serve 在线';
     $('st-instance').textContent = s.instance || '—';
@@ -69,7 +91,12 @@ async function refresh() {
     $('st-exit').textContent = s.exit
       ? `${s.exit.ip || '—'} · ${s.exit.country || '未知'} · ${new Date((s.exit.observed_at || 0) * 1000).toLocaleTimeString()}`
       : '尚未验证';
-    const nodes = await j('/api/nodes');
+  },
+  nodes(s, nodes) {
+    if (nodes === null) {
+      $('node-list').innerHTML = '<div class="empty">暂无法读取节点列表</div>';
+      return;
+    }
     if (wizardShouldShow(s, nodes) && $('wizard').style.display !== 'flex' && !sessionStorage.getItem('wiz-done')) openWizard();
     $('node-list').innerHTML = nodes.length ? nodes.map(n =>
       `<div class="node ${n.id === s.selected ? 'sel' : ''}" data-id="${esc(n.id)}">
@@ -77,11 +104,8 @@ async function refresh() {
         ${n.id === s.selected ? '<span class="pill ok cur">当前</span>' : ''}
         <span class="t">${esc(n.type)} · ${esc(n.source)}</span></div>`).join('')
       : '<div class="empty">暂无节点 — 先在上方导入订阅</div>';
-  } catch (e) {
-    $('live').classList.add('off');
-    $('live').textContent = 'serve 不可达';
-  }
-}
+  },
+});
 function busy(btn, on) {
   document.querySelectorAll('button').forEach(b => b.disabled = on);
   if (btn) btn.classList.toggle('busy', on);
