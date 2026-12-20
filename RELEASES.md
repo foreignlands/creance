@@ -31,6 +31,10 @@ built packages, and does not publish on a PR or tag push. An Ubuntu 24.04 build
 does not imply Ubuntu 22.04 compatibility. Linux CLI tarballs and macOS CLI
 tarballs and app ZIPs are kept as companion formats.
 
+Do not use the tagged draft path for private testing: the public repository's
+Actions artifacts are downloadable before the draft is created. Keep CI
+build-only until the exact assets are cleared for distribution.
+
 For an approved version, select the existing `vX.Y.Z` tag in a manual **release**
 run, supply the same version, and enable **prepare_draft**. The run requires the
 maintainer-approved `LICENSE` and `THIRD-PARTY-NOTICES.md`, including verified
@@ -40,11 +44,17 @@ After both installers pass their artifact checks, the job creates a draft
 pre-release with SHA-256 sidecars; it does not publish or change the latest
 release. Do not create a release or move an existing tag just to retry CI.
 
-Before publishing, verify clean install, repeat install/upgrade, launch and
-uninstall outside the developer profile. Ubuntu needs a compatible QEMU/KVM
-host for actual environment acceptance; macOS needs Apple Silicon and Lima/vz.
+Before the first public artifact upload, verify clean install, repeat
+install/upgrade, launch and uninstall with a disposable profile. On Ubuntu,
+install via apt without preinstalled AppIndicator, start from the desktop
+launcher, and verify that closing the window and restoring it from the tray
+works. Also check a source-to-DEB upgrade: a source-installed CLI in
+`~/.local/bin` can take precedence on PATH, while `/usr/bin/creance` selects
+the packaged CLI. Uninstall must leave the existing user profile intact.
+Ubuntu needs a compatible QEMU/KVM host for actual environment acceptance;
+macOS needs Apple Silicon and Lima/vz.
 Record app and VM results separately. The current macOS builder is ad hoc signed
-and not notarized, for local engineering checks only. Do not distribute it
-publicly unless the project owner has approved that packaging policy. Never
-ask users to disable Gatekeeper. Keep signing/notarization a separate release
-gate and state the actual signing status in release notes.
+and not notarized, for local engineering checks only. Do not use its output
+for a public draft run. Before distributing a macOS preview, verify the
+approved signing identity and notarization on the exact final package. Never
+ask users to disable Gatekeeper.

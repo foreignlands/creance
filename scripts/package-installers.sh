@@ -72,6 +72,8 @@ SOURCE
         shlibs:Depends=?*) deps=${deps#shlibs:Depends=} ;;
         *) echo "unexpected dpkg-shlibdeps output" >&2; exit 1 ;;
     esac
+    # The desktop tray loads AppIndicator at runtime, outside dpkg-shlibdeps.
+    tray_dep=libayatana-appindicator3-1
     cat > "$stage/DEBIAN/control" <<CONTROL
 Package: creance
 Version: $version
@@ -79,7 +81,7 @@ Architecture: amd64
 Maintainer: Creance project <https://github.com/foreignlands/creance/issues>
 Section: devel
 Priority: optional
-Depends: $deps
+Depends: $deps, $tray_dep
 Recommends: qemu-system-x86, qemu-utils, openssh-client
 Homepage: https://github.com/foreignlands/creance
 Description: Creance desktop workspace and command-line tools
@@ -89,6 +91,8 @@ CONTROL
     dpkg-deb --extract "$work/$name" "$work/check"
     test "$(dpkg-deb -f "$work/$name" Architecture)" = amd64
     test "$(dpkg-deb -f "$work/$name" Version)" = "$version"
+    dpkg-deb -f "$work/$name" Depends | tr ',' '\n' |
+        grep -Eq "^[[:space:]]*$tray_dep([[:space:]]|$)"
     test "$(readlink "$work/check/usr/bin/creance")" = ../lib/creance/creance
     test -x "$work/check/usr/lib/creance/creance-app"
     installed_version=$(CREANCE_CONFIG="$work/config.json" "$work/check/usr/bin/creance" --version)
