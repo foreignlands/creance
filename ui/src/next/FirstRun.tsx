@@ -1,8 +1,8 @@
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { Boxes, Check, ExternalLink, ShieldCheck } from '../ui/icons';
-import type { AcceptedResponse, ConfigResetResponse, DoctorCheck, FirstRunView, ImportedResponse, NodeInfo, NetworkVerifyResponse, ScanLocalResponse, SetupProgressResponse, StatusResponse } from '../api/types.gen';
+import type { AcceptedResponse, ConfigResetResponse, DoctorCheck, FirstRunView, ImportedResponse, NodeInfo, NetworkVerifyResponse, ScanLocalResponse, StatusResponse } from '../api/types.gen';
 import { apiGet, apiPost } from '../api/client';
-import { readOperationPoll, requireAcceptedRunId } from '../api/operations';
+import { requireAcceptedRunId, waitForAcceptedOperation } from '../api/operations';
 
 type CheckResult = DoctorCheck;
 export type Step = 'welcome' | 'doctor' | 'setup' | 'proxy' | 'up' | 'done';
@@ -150,6 +150,9 @@ export function FirstRun({ view }: { view: FirstRunView }) {
   const [localConfigs, setLocalConfigs] = useState<ScanLocalResponse['found']>([]);
   const [proxyNotice, setProxyNotice] = useState('');
   const [setupPhase, setSetupPhase] = useState('idle');
+  const provisionWait = useRef<AbortController | null>(null);
+
+  useEffect(() => () => provisionWait.current?.abort(), []);
 
   async function start() {
     setBusy(true);
@@ -168,42 +171,36 @@ export function FirstRun({ view }: { view: FirstRunView }) {
     }
   }
 
-  async function setup() {
+  async function runProvision(action: 'setup' | 'up') {
+    if (provisionWait.current) return;
+    const controller = new AbortController();
+    provisionWait.current = controller;
     setBusy(true);
     setError('');
-    setSetupPhase('starting');
+    if (action === 'setup') setSetupPhase('starting');
+    const label = action === 'setup' ? '创建' : '启动';
     try {
-      // VM creation also blocks for minutes. It is asynchronous now; attach
-      // to the returned run_id and wait for ITS terminal event, while the
-      // provision-written phase marker drives the visible progress panel.
-      const accepted = await apiPost<AcceptedResponse>('/api/setup', { memory, cpus });
-      const runId = requireAcceptedRunId(accepted);
-      let completed = false;
-      for (let i = 0; i < 600; i++) {
-        await new Promise((r) => setTimeout(r, 2000));
-        const [{ events, done, inactiveWithoutResult }, progress] = await Promise.all([
-          readOperationPoll('setup', runId),
-          apiGet<SetupProgressResponse>('/api/setup-progress').catch(() => null),
-        ]);
-        if (progress?.phase) setSetupPhase(progress.phase);
-        if (events !== null) setFeed(events);
-        if (inactiveWithoutResult) {
-          throw new Error('未能确认创建结果；请先查看环境状态和事件日志，不要重复操作。');
-        }
-        if (done) {
-          if (!done.ok) throw new Error('创建环境失败；详情见 workbench 日志');
-          setStep('up');
-          completed = true;
-          break;
-        }
-      }
-      if (!completed) {
-        throw new Error('等待超过 20 分钟，仍未能确认创建结果；请先查看环境状态和事件日志。');
+      const accepted = await apiPost<AcceptedResponse>(
+        action === 'setup' ? '/api/setup' : '/api/up',
+        action === 'setup' ? { memory, cpus } : {},
+      );
+      if (controller.signal.aborted) return;
+      const result = await waitForAcceptedOperation(action, requireAcceptedRunId(accepted), {
+        signal: controller.signal, onEvents: setFeed, onSetupPhase: setSetupPhase,
+      });
+      if (controller.signal.aborted || result.kind === 'disposed') return;
+      if (result.kind === 'terminal') {
+        if (!result.event.ok) throw new Error(`${label}环境失败；详情见 workbench 日志`);
+        setStep(action === 'setup' ? 'up' : 'done');
+      } else {
+        const lead = result.kind === 'timeout' ? '已等待 20 分钟，' : '';
+        throw new Error(`${lead}仍未能确认${label}结果；界面停止等待不会取消后台操作。请先查看环境状态和事件日志，不要重复操作。`);
       }
     } catch (e) {
-      setError(String(e));
+      if (!controller.signal.aborted) setError(String(e));
     } finally {
-      setBusy(false);
+      provisionWait.current = null;
+      if (!controller.signal.aborted) setBusy(false);
     }
   }
 
@@ -327,42 +324,6 @@ export function FirstRun({ view }: { view: FirstRunView }) {
       setStep((await apiGet<StatusResponse>('/api/status')).first_run.after_proxy_step);
     } catch (e) {
       setProxyNotice('');
-      setError(String(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function up() {
-    setBusy(true);
-    setError('');
-    try {
-      // /api/up is accepted asynchronously (202); poll status/events so the
-      // wizard reflects the VM actually coming up instead of lying "done".
-      const accepted = await apiPost<AcceptedResponse>('/api/up', {});
-      const runId = requireAcceptedRunId(accepted);
-      // First boot downloads and provisions a VM image; the wizard itself
-      // tells the user this can take 10–20 minutes. Polling for only four
-      // minutes used to fall silent and invite a duplicate /api/up click.
-      let completed = false;
-      for (let i = 0; i < 600; i++) {
-        await new Promise((r) => setTimeout(r, 2000));
-        const { events, done, inactiveWithoutResult } = await readOperationPoll('up', runId);
-        if (events !== null) setFeed(events);
-        if (inactiveWithoutResult) {
-          throw new Error('未能确认启动结果；请先查看环境状态和事件日志，不要重复操作。');
-        }
-        if (done) {
-          if (!done.ok) throw new Error('启动失败；详情见 workbench 日志');
-          setStep('done');
-          completed = true;
-          break;
-        }
-      }
-      if (!completed) {
-        throw new Error('等待超过 20 分钟，仍未能确认启动结果；请先查看环境状态和事件日志。若启动线程仍在运行，重新点击只会恢复等待，不会重复启动。');
-      }
-    } catch (e) {
       setError(String(e));
     } finally {
       setBusy(false);
@@ -571,7 +532,7 @@ export function FirstRun({ view }: { view: FirstRunView }) {
               </button>
             )}
             {step === 'setup' && (
-              <button className="fr__btn fr__btn--primary" disabled={busy} onClick={setup}>创建</button>
+              <button className="fr__btn fr__btn--primary" disabled={busy} onClick={() => void runProvision('setup')}>创建</button>
             )}
             {step === 'proxy' && (
               <>
@@ -580,7 +541,7 @@ export function FirstRun({ view }: { view: FirstRunView }) {
               </>
             )}
             {step === 'up' && (
-              <button className="fr__btn fr__btn--primary" disabled={busy} onClick={up}>启动</button>
+              <button className="fr__btn fr__btn--primary" disabled={busy} onClick={() => void runProvision('up')}>启动</button>
             )}
             {step === 'done' && (
               <button className="fr__btn fr__btn--primary" onClick={() => window.location.reload()}>进入工作台</button>

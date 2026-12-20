@@ -17,8 +17,8 @@ async function parse<T>(res: Response): Promise<T> {
   }
 }
 
-export async function apiGet<T>(path: string): Promise<T> {
-  return parse<T>(await fetch(path));
+export async function apiGet<T>(path: string, signal?: AbortSignal): Promise<T> {
+  return parse<T>(await (signal ? fetch(path, { signal }) : fetch(path)));
 }
 
 export async function apiPost<T, B = unknown>(path: string, body: B): Promise<T> {
