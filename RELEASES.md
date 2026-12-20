@@ -22,16 +22,18 @@ update CHANGELOG, `git tag -s vX.Y.Z`.
 ## Support window
 Latest minor: full maintenance. Previous minor: security fixes only.
 
-## 0.10 installer previews
+## Stable release installers
 
 Use the GitHub Actions **release** workflow to verify package builds separately
 from the product CI gate. It builds Ubuntu 24.04 x86_64 `.deb` and Apple Silicon
 `.dmg` from locked dependencies, checks the pinned proxy digest, and inspects
-both packages. This workflow is **build-only** on PRs, tag pushes, and manual
-runs. For a manual check, select the ref to build and enter its matching
-`vX.Y.Z` version. It never uploads artifacts or creates a release. Ubuntu 24.04
-builds do not imply Ubuntu 22.04 compatibility. The CLI tarballs and macOS app
-ZIP are build-only companion formats for the first preview.
+both packages. It is **manual and build-only**: PRs and tag pushes do not
+run it. Keep ordinary development on product CI; only dispatch a package
+check after the maintainer declares a stable version ready. Select the tested
+ref and enter its matching `vX.Y.Z` version. This workflow never uploads
+artifacts or creates a release. Ubuntu 24.04 builds do not imply Ubuntu 22.04
+compatibility. The CLI tarballs and macOS app ZIP are build-only companion
+formats.
 
 ### Before the first public upload
 
@@ -61,7 +63,7 @@ ZIP are build-only companion formats for the first preview.
 After acceptance, generate and verify SHA-256 sidecars for the exact final
 bytes, after signing and stapling where applicable. Confirm the existing
 `vX.Y.Z` tag points to the tested commit on `main` and matches the package
-version. Create a GitHub draft prerelease separately, using only the accepted
+version. Prepare a GitHub release draft separately, using only the accepted
 `.deb`, `.dmg`, their final sidecars, and any required corresponding-source
-assets. Do not rebuild between acceptance and upload, set it as latest stable,
-or move an existing tag to retry CI.
+assets. Do not rebuild between acceptance and upload, publish the draft
+without maintainer approval, or move an existing tag to retry CI.
