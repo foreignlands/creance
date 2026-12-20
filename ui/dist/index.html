@@ -4,8 +4,9 @@
 <meta charset="utf-8">
 <title>creance</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
-  <script type="module" crossorigin src="./assets/main---qNJ00J.js"></script>
+  <script type="module" crossorigin src="./assets/main-DmBs-qDb.js"></script>
   <link rel="modulepreload" crossorigin href="./assets/modulepreload-polyfill-B5Qt9EMX.js">
+  <link rel="modulepreload" crossorigin href="./assets/client-IDm94OjB.js">
   <link rel="stylesheet" crossorigin href="./assets/main-Bgi9uvWI.css">
 </head>
 <body>
@@ -40,6 +41,11 @@
 <div class="grid" id="proxy-cards">
   <div class="card">
     <h2>状态</h2>
+    <section aria-label="环境就绪状态">
+      <strong id="readiness-label">正在读取就绪状态…</strong>
+      <p class="hint" id="readiness-reason"></p>
+      <div id="readiness-rows"></div>
+    </section>
     <div class="row"><span class="k">实例</span><span class="v mono" id="st-instance">—</span></div>
     <div class="row"><span class="k">出口配置</span><span class="v" id="st-applied">—</span></div>
     <div class="row"><span class="k">核心运行</span><span class="v" id="st-core">—</span></div>
