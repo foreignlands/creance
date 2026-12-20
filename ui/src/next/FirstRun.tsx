@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Boxes, Check, ExternalLink, ShieldCheck } from '../ui/icons';
-import type { AcceptedResponse, ConfigResetResponse, DoctorCheck, EventsResponse, FirstRunView, ImportedResponse, NodeInfo, NetworkVerifyResponse, ScanLocalResponse, SetupProgressResponse, StatusResponse } from '../api/types.gen';
+import type { AcceptedResponse, ConfigResetResponse, DoctorCheck, FirstRunView, ImportedResponse, NodeInfo, NetworkVerifyResponse, ScanLocalResponse, SetupProgressResponse, StatusResponse } from '../api/types.gen';
 import { apiGet, apiPost } from '../api/client';
-import { requireAcceptedRunId } from '../api/operations';
+import { readOperationPoll, requireAcceptedRunId } from '../api/operations';
 
 type CheckResult = DoctorCheck;
 export type Step = 'welcome' | 'doctor' | 'setup' | 'proxy' | 'up' | 'done';
@@ -180,18 +180,14 @@ export function FirstRun({ view }: { view: FirstRunView }) {
       let completed = false;
       for (let i = 0; i < 600; i++) {
         await new Promise((r) => setTimeout(r, 2000));
-        const [status, events, progress] = await Promise.all([
-          apiGet<StatusResponse>('/api/status').catch(() => ({}) as Partial<StatusResponse>),
-          apiGet<EventsResponse>('/api/events').catch(() => ({ events: [] })),
+        const [{ events, done, inactiveWithoutResult }, progress] = await Promise.all([
+          readOperationPoll('setup', runId),
           apiGet<SetupProgressResponse>('/api/setup-progress').catch(() => null),
         ]);
         if (progress?.phase) setSetupPhase(progress.phase);
-        setFeed(events.events ?? []);
-        const done = (events.events ?? [])
-          .filter((e) => e.action === 'setup' && e.run_id === runId)
-          .pop();
-        if (!done && status.setup_in_flight === false) {
-          throw new Error('创建结果事件已丢失（可能 serve 已重启）；请查看环境状态后重试');
+        if (events !== null) setFeed(events);
+        if (inactiveWithoutResult) {
+          throw new Error('未能确认创建结果；请先查看环境状态和事件日志，不要重复操作。');
         }
         if (done) {
           if (!done.ok) throw new Error('创建环境失败；详情见 workbench 日志');
@@ -201,7 +197,7 @@ export function FirstRun({ view }: { view: FirstRunView }) {
         }
       }
       if (!completed) {
-        throw new Error('创建等待超过 20 分钟仍未完成；请查看事件日志后重试。');
+        throw new Error('等待超过 20 分钟，仍未能确认创建结果；请先查看环境状态和事件日志。');
       }
     } catch (e) {
       setError(String(e));
@@ -349,14 +345,10 @@ export function FirstRun({ view }: { view: FirstRunView }) {
       let completed = false;
       for (let i = 0; i < 600; i++) {
         await new Promise((r) => setTimeout(r, 2000));
-        const status = await apiGet<StatusResponse>('/api/status').catch(() => ({}) as Partial<StatusResponse>);
-        const events = await apiGet<EventsResponse>('/api/events').catch(() => ({ events: [] }));
-        setFeed(events.events ?? []);
-        const done = (events.events ?? [])
-          .filter((e) => e.action === 'up' && e.run_id === runId)
-          .pop();
-        if (!done && status.up_in_flight === false) {
-          throw new Error('启动结果事件已丢失（可能 serve 已重启）；请查看环境状态后重试');
+        const { events, done, inactiveWithoutResult } = await readOperationPoll('up', runId);
+        if (events !== null) setFeed(events);
+        if (inactiveWithoutResult) {
+          throw new Error('未能确认启动结果；请先查看环境状态和事件日志，不要重复操作。');
         }
         if (done) {
           if (!done.ok) throw new Error('启动失败；详情见 workbench 日志');
@@ -366,7 +358,7 @@ export function FirstRun({ view }: { view: FirstRunView }) {
         }
       }
       if (!completed) {
-        throw new Error('启动等待超过 20 分钟仍未完成；请先查看事件日志。若启动线程仍在运行，重新点击只会恢复等待，不会重复启动。');
+        throw new Error('等待超过 20 分钟，仍未能确认启动结果；请先查看环境状态和事件日志。若启动线程仍在运行，重新点击只会恢复等待，不会重复启动。');
       }
     } catch (e) {
       setError(String(e));
