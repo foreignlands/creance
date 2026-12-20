@@ -189,5 +189,13 @@ source `~/.bashrc`——被监控方理论上可致盲或伪造这些行。消�
 
 ## License
 
-MIT. Containment research and borrowed ideas are credited in ROADMAP.md.
+Creance's own code and documentation in this revision are source-available
+under the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE), a custom license
+rather than an OSI-approved open-source license. Third-party materials remain
+under their respective licenses and notices.
+
+Prior revisions distributed under the
+[MIT License](https://github.com/foreignlands/creance/blob/c719d804a1b861fbeca3a21d08c0bbd3d19a731f/LICENSE)
+remain available under those terms. Containment research and borrowed ideas
+are credited in ROADMAP.md.
 creance is an independent community project, not affiliated with Anthropic.
