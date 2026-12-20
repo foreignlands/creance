@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { Boxes, Check, ExternalLink, ShieldCheck } from '../ui/icons';
 import type { AcceptedResponse, ConfigResetResponse, DoctorCheck, FirstRunView, ImportedResponse, NodeInfo, NetworkVerifyResponse, ScanLocalResponse, SetupProgressResponse, StatusResponse } from '../api/types.gen';
 import { apiGet, apiPost } from '../api/client';
@@ -141,6 +141,7 @@ export function FirstRun({ view }: { view: FirstRunView }) {
   const [feed, setFeed] = useState<Array<{ action: string; ok: boolean; at: number }>>([]);
   const [nodes, setNodes] = useState<NodeInfo[]>([]);
   const [selectedNode, setSelectedNode] = useState('');
+  const proxyNodeGroup = useId();
   const [subName, setSubName] = useState('我的订阅');
   const [subUrl, setSubUrl] = useState('');
   const [hostDownload, setHostDownload] = useState(true);
@@ -312,6 +313,7 @@ export function FirstRun({ view }: { view: FirstRunView }) {
   }
 
   async function chooseNodeAndContinue() {
+    if (busy) return;
     if (!selectedNode) {
       setError('请先点击选择一个出口节点');
       return;
@@ -511,17 +513,21 @@ export function FirstRun({ view }: { view: FirstRunView }) {
                     ) : (
                       <div className="fr__nodes" role="radiogroup" aria-label="出口节点">
                         {nodes.map((n) => (
-                          <button
-                            type="button"
+                          <label
                             key={n.id}
                             className={`fr__node ${selectedNode === n.id ? 'fr__node--selected' : ''}`}
-                            role="radio"
-                            aria-checked={selectedNode === n.id}
-                            onClick={() => setSelectedNode(n.id)}
                           >
+                            <input
+                              className="fr__node-radio"
+                              type="radio"
+                              name={proxyNodeGroup}
+                              checked={selectedNode === n.id}
+                              disabled={busy}
+                              onChange={() => setSelectedNode(n.id)}
+                            />
                             <span className="fr__nodename">{n.name}</span>
                             <span className="fr__nodemeta">{n.type} · {n.source}</span>
-                          </button>
+                          </label>
                         ))}
                       </div>
                     )}
