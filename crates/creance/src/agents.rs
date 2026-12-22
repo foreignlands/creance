@@ -32,6 +32,8 @@ pub struct AgentEntry {
     pub detect: &'static str,
     /// guest 内安装命令（bash -c 执行）；空=需手工安装，UI 给指引
     pub install: &'static str,
+    /// Explicit vendor or verified bundle update, empty = not supported.
+    pub update: &'static str,
     /// guest 内启动命令；cli 类在终端里跑，desktop 类经 Xvnc 通道
     pub launch: &'static str,
     /// 接入依据（开源/官方 linux 版），UI 存疑时给用户看
@@ -71,11 +73,7 @@ impl AgentEntry {
     /// A successful exit without a command on the launch PATH is a failure.
     pub(crate) fn install_script(&self) -> String {
         format!(
-            r#"{}set -eo pipefail
-umask 077
-mkdir -p "$HOME/.cache/creance"
-exec 9<"$HOME/.cache/creance"
-flock -n 9 || {{ echo 'creance: 安装忙或无法加锁，稍后重新检查' >&2; exit 1; }}
+            r#"{}{}
 if ( {} ) >/dev/null; then exit 0; fi
 work="$(mktemp -d "$HOME/.cache/creance/work.XXXXXXXX")"
 trap 'rm -rf -- "$work"' EXIT
@@ -86,9 +84,46 @@ cd "$work"
 ( {} ) >/dev/null || {{ echo 'creance: 安装后找不到可执行命令，请检查安装目录' >&2; exit 1; }}
 "#,
             creance_vm::toolchain::TRUSTED_PATH_PREAMBLE,
+            AGENT_LOCK,
             self.detect_script(),
             self.install,
             self.detect_script()
+        )
+    }
+
+    /// An explicit update shares the install lock and verifies the actual
+    /// command before and after. Never attempt an administrator install.
+    pub(crate) fn update_script(&self) -> String {
+        let path = self
+            .path_assignment()
+            .expect("updatable CLI has a home PATH");
+        format!(
+            r#"{}{}
+if ! ( {} ) >/dev/null; then
+    echo 'creance: 请先安装 Agent' >&2; exit 1
+fi
+work="$(mktemp -d "$HOME/.cache/creance/work.XXXXXXXX")"
+trap 'rm -rf -- "$work"' EXIT
+(
+cd "$work"
+{}
+agent="$(command -v {})"
+case "$agent" in
+    "$HOME"/.local/bin/*|"$HOME"/.opencode/bin/*) ;;
+    *) echo 'creance: 仅更新用户目录中的 Agent' >&2; exit 1 ;;
+esac
+before="$("$agent" --version)"
+( {} ) >&2 </dev/null
+after="$("$agent" --version)"
+printf '%s\n%s\n' "$before" "$after"
+)
+"#,
+            creance_vm::toolchain::TRUSTED_PATH_PREAMBLE,
+            AGENT_LOCK,
+            self.detect_script(),
+            path,
+            self.launch,
+            self.update,
         )
     }
 
@@ -108,6 +143,13 @@ cd "$work"
         format!("{path}{privacy}exec {}", self.launch)
     }
 }
+
+const AGENT_LOCK: &str = r#"set -eo pipefail
+umask 077
+mkdir -p "$HOME/.cache/creance"
+exec 9<"$HOME/.cache/creance"
+flock -n 9 || { echo 'creance: 安装或更新忙，稍后重新检查' >&2; exit 1; }
+"#;
 
 /// Vendor scripts are fetched before they run and checked for a shell header before
 /// bash sees it: on an intercepting network an installer URL answered with
@@ -165,6 +207,15 @@ rm -rf -- "$d"
 exit 1"#
 );
 
+// Explicit updates trust the official npm HTTPS registry's version and
+// SHA-512 integrity metadata. The first install keeps its independent pin.
+const GEMINI_UPDATE: &str = concat!(
+    "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; export PATH; ",
+    "node --input-type=module <<'CREANCE_GEMINI_UPDATE'\n",
+    include_str!("gemini-update.mjs"),
+    "\nCREANCE_GEMINI_UPDATE\n"
+);
+
 /// 首期内置注册表。核实口径（2026-11-27 联网核实）：
 /// 全部开源或有官方 Linux 渠道；star 数为那时值。
 pub const REGISTRY: &[AgentEntry] = &[
@@ -174,6 +225,7 @@ pub const REGISTRY: &[AgentEntry] = &[
         kind: "cli",
         detect: "which claude",
         install: shell_installer!("https://claude.ai/install.sh"),
+        update: "claude update",
         launch: "claude",
         note: "面板启动默认关闭可选遥测、错误报告与反馈。模型请求仍会外发。",
         home_bins: LOCAL_BIN,
@@ -184,6 +236,7 @@ pub const REGISTRY: &[AgentEntry] = &[
         kind: "cli",
         detect: "which codex",
         install: shell_installer!("https://chatgpt.com/codex/install.sh"),
+        update: "codex update",
         launch: "codex",
         note: "OpenAI 官方独立安装器，无需 npm",
         home_bins: LOCAL_BIN,
@@ -197,6 +250,7 @@ pub const REGISTRY: &[AgentEntry] = &[
             shell_installer!("https://opencode.ai/install"),
             " --no-modify-path"
         ),
+        update: "opencode upgrade",
         launch: "opencode",
         note: "开源（sst/opencode）",
         home_bins: &[OPENCODE_BIN, creance_vm::toolchain::AGENT_HOME_BIN],
@@ -207,6 +261,7 @@ pub const REGISTRY: &[AgentEntry] = &[
         kind: "cli",
         detect: "which gemini",
         install: GEMINI_INSTALL,
+        update: GEMINI_UPDATE,
         launch: "gemini",
         note: "Google 官方 CLI 0.74.1，校验下载摘要。需要 Node.js 20+，不含可选原生扩展。",
         home_bins: LOCAL_BIN,
@@ -220,6 +275,7 @@ pub const REGISTRY: &[AgentEntry] = &[
             r#"export UV_UNMANAGED_INSTALL="$HOME/.local/share/creance/aider-uv" UV_TOOL_DIR="$HOME/.local/share/creance/aider-tools" UV_TOOL_BIN_DIR="$HOME/.local/bin"; "#,
             shell_installer!("https://aider.chat/install.sh")
         ),
+        update: "aider --yes-always --upgrade",
         launch: "aider",
         note: "Aider 官方安装器，使用独立 uv 目录按需下载 Python 3.12",
         home_bins: LOCAL_BIN,
@@ -236,6 +292,7 @@ pub const REGISTRY: &[AgentEntry] = &[
                 "https://github.com/aaif-goose/goose/releases/latest/download/download_cli.sh"
             )
         ),
+        update: "CONFIGURE=false goose update",
         launch: "goose",
         note: "Linux 需要 bzip2。安装后首次启动时再配置。",
         home_bins: LOCAL_BIN,
@@ -246,6 +303,7 @@ pub const REGISTRY: &[AgentEntry] = &[
         kind: "desktop",
         detect: "test -d /opt/antigravity || which antigravity",
         install: "",
+        update: "",
         launch: "antigravity",
         note: "官方 Linux 桌面版；需手工装一次。若提示未装而实际已装，可能是老 provision 缺桌面资产——重建环境",
         home_bins: &[],
@@ -260,6 +318,7 @@ pub const REGISTRY: &[AgentEntry] = &[
         // （0.8.9 实测：旧 provision chmod 漏了它，-x 误杀所有老 guest）
         detect: "test -f /usr/local/bin/creance-oauth",
         install: "",
+        update: "",
         launch: "chromium",
         note: "内置浏览器通道——OAuth 授权与网页访问",
         home_bins: &[],
@@ -270,6 +329,7 @@ pub const REGISTRY: &[AgentEntry] = &[
         kind: "cli",
         detect: "true",
         install: "",
+        update: "",
         launch: "bash",
         note: "guest 内的裸 shell",
         home_bins: EVERY_HOME_BIN,
@@ -283,6 +343,7 @@ pub const REGISTRY: &[AgentEntry] = &[
             shell_installer!("https://cli.kiro.dev/install"),
             " --no-modify-path"
         ),
+        update: "kiro-cli update",
         launch: "kiro-cli",
         note: "亚马逊官方 CLI；Linux glibc 2.34+ / musl 有官方安装器（2026-12 核实）",
         home_bins: LOCAL_BIN,
@@ -295,10 +356,22 @@ pub fn registry_json() -> serde_json::Value {
             .iter()
             .map(|a| serde_json::json!({
                 "id": a.id, "name": a.name, "kind": a.kind,
-                "installable": !a.install.is_empty(), "note": a.note,
+                "installable": !a.install.is_empty(), "updatable": !a.update.is_empty(), "note": a.note,
             }))
             .collect::<Vec<_>>()
     )
+}
+
+/// Two bounded human-readable version lines, never arbitrary installer output.
+pub(crate) fn update_versions(bytes: &[u8]) -> Option<(String, String)> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let mut lines = text.trim_end_matches('\n').split('\n');
+    let clean = |s: &str| {
+        (!s.is_empty() && s.len() <= 160 && !s.chars().any(char::is_control)).then(|| s.to_owned())
+    };
+    let before = clean(lines.next()?)?;
+    let after = clean(lines.next()?)?;
+    lines.next().is_none().then_some((before, after))
 }
 
 pub fn find(id: &str) -> Option<&'static AgentEntry> {
@@ -308,6 +381,86 @@ pub fn find(id: &str) -> Option<&'static AgentEntry> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_installable_cli_has_an_explicit_update_and_non_agents_do_not() {
+        for a in REGISTRY {
+            assert_eq!(!a.install.is_empty(), !a.update.is_empty(), "{}", a.id);
+            if !a.update.is_empty() {
+                let script = a.update_script();
+                assert!(script.starts_with(creance_vm::toolchain::TRUSTED_PATH_PREAMBLE));
+                assert!(script.contains(AGENT_LOCK));
+                assert!(script.contains("--version"));
+                assert!(script.contains("仅更新用户目录中的 Agent"));
+            }
+        }
+    }
+
+    #[test]
+    fn update_runs_under_install_lock_and_observes_the_changed_version() {
+        let home = scratch("update-command");
+        let agent = find("codex").unwrap();
+        let script = agent.update_script().replace(
+            creance_vm::toolchain::TRUSTED_PATH_PREAMBLE,
+            "export PATH=\"$HOME/bin:/usr/bin:/bin\"\n",
+        );
+        let run = || {
+            start_install(&home, "", &script)
+                .wait_with_output()
+                .unwrap()
+        };
+        assert!(
+            !run().status.success(),
+            "an absent agent must not be installed by update"
+        );
+        let personal = home.join(".local/bin");
+        std::fs::create_dir_all(&personal).unwrap();
+        let version = home.join("version");
+        std::fs::write(&version, "1.0.0").unwrap();
+        executable(
+            &personal.join("codex"),
+            r#"#!/bin/sh
+case "$1" in
+  --version) cat "$HOME/version";;
+  update) printf '1.1.0' > "$HOME/version";;
+  *) exit 4;;
+esac
+"#,
+        );
+        executable(&home.join("bin/flock"), "#!/bin/sh\nexit 1\n");
+        assert!(!run().status.success());
+        assert_eq!(std::fs::read_to_string(&version).unwrap(), "1.0.0");
+        executable(&home.join("bin/flock"), "#!/bin/sh\nexit 0\n");
+        let answer = run();
+        assert!(
+            answer.status.success(),
+            "{}",
+            String::from_utf8_lossy(&answer.stderr)
+        );
+        assert_eq!(
+            update_versions(&answer.stdout),
+            Some(("1.0.0".into(), "1.1.0".into()))
+        );
+        assert!(leftovers(&home).is_empty());
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn update_versions_rejects_empty_extra_or_control_output() {
+        assert_eq!(
+            update_versions(b"1.0.0\n1.1.0\n"),
+            Some(("1.0.0".into(), "1.1.0".into()))
+        );
+        for bad in [
+            b"".as_slice(),
+            b"1\n",
+            b"1\n2\n3\n",
+            b"1\n\x1b2\n",
+            b"1\n\n",
+        ] {
+            assert_eq!(update_versions(bad), None);
+        }
+    }
 
     #[test]
     fn registry_ids_unique_and_kinds_valid() {
@@ -526,7 +679,7 @@ mod tests {
         let serve = production(include_str!("serve.rs"));
         assert!(serve.contains("launch: agent.start(),"));
         assert!(!serve.contains("agent.launch.to_owned()"));
-        assert!(serve.contains("guest_exec(ctx, &agent.detect_script(), GUEST_EXEC_BUDGET)"));
+        assert!(serve.contains("guest_exec(ctx, &agent.detect_script(), GUEST_EXEC_BUDGET, None)"));
         assert!(!serve.contains("guest_exec(ctx, agent.detect,"));
         let term = production(include_str!("term.rs"));
         assert!(term.contains("stty rows {} cols {} 2>/dev/null; {}\","));

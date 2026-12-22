@@ -367,7 +367,7 @@ async function refreshAgents() {
     $('agent-list').innerHTML = agentsCache.map(a =>
       `<div class="side-item" data-id="${esc(a.id)}" title="${esc(a.note)}">
         <span class="ico" style="background:${KIND_COLOR[a.kind]||'#86868b'}">${esc(a.name.slice(0,1).toUpperCase())}</span>
-        ${esc(a.name)}<span class="st" id="ast-${esc(a.id)}"></span></div>`).join('');
+        ${esc(a.name)}<span class="st" id="ast-${esc(a.id)}"></span>${a.updatable ? `<button type="button" class="ghost agent-update" data-update="1" aria-label="检查并更新 ${esc(a.name)}">更新</button>` : ''}</div>`).join('');
   } catch (e) { $('agent-list').innerHTML = '<div class="empty" style="padding:8px">加载失败</div>'; }
 }
 $('agent-list').addEventListener('click', async e => {
@@ -375,12 +375,30 @@ $('agent-list').addEventListener('click', async e => {
   if (!row || !row.dataset.id) return;
   const a = agentsCache.find(x => x.id === row.dataset.id);
   if (!a || pendingAgents.has(a.id)) return;
+  const updating = Boolean(e.target.closest('[data-update]')?.dataset?.update);
+  if (updating && !a.updatable) return;
+  if (updating && activeTerminal?.agentId === a.id && activeTerminal.socket.readyState < 2) {
+    log(a.name + ' 正在终端中运行，请先结束会话再更新。', true);
+    return;
+  }
   pendingAgents.add(a.id);
   row.classList.add('busy');
   try {
     // 懒安装逻辑：先检测；未装→安装；已装→启动
     const d = await j('/api/agents/detect', {id: a.id});
     if (typeof d.installed !== 'boolean') throw Error('无法确认安装状态，请重新检查');
+    if (updating) {
+      if (!d.installed) { log(a.name + ' 尚未安装，请先点击 Agent 名称安装。', true); return; }
+      $('ast-' + a.id).textContent = '更新中';
+      const result = await j('/api/agents/update', {id: a.id});
+      if (result.ok !== true || typeof result.before !== 'string' || typeof result.after !== 'string' || typeof result.changed !== 'boolean') {
+        throw Error('尚未确认更新结果，请重新检查');
+      }
+      $('ast-' + a.id).textContent = '已装';
+      $('ast-' + a.id).classList.add('inst');
+      log(a.name + (result.changed ? ' 版本变化：' + result.before + ' → ' + result.after : ' 更新检查完成，版本未变：' + result.after));
+      return;
+    }
     if (!d.installed) {
       $('ast-' + a.id).textContent = '';
       $('ast-' + a.id).classList.remove('inst');
@@ -411,6 +429,14 @@ $('agent-list').addEventListener('click', async e => {
     log(a.name + ': ' + e2.message, true);
     $('ast-' + a.id).textContent = '';
     $('ast-' + a.id).classList.remove('inst');
+    if (updating) {
+      try {
+        if ((await j('/api/agents/detect', {id: a.id})).installed === true) {
+          $('ast-' + a.id).textContent = '已装';
+          $('ast-' + a.id).classList.add('inst');
+        }
+      } catch (_) { /* do not report stale installation state */ }
+    }
   } finally {
     pendingAgents.delete(a.id);
     row.classList.remove('busy');
@@ -429,7 +455,7 @@ function openTerm(a) {
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
   const dims = fit.proposeDimensions() || {cols:80, rows:24};
   const socket = new WebSocket(`${proto}://${location.host}/api/term?agent=${encodeURIComponent(a.id)}&cols=${dims.cols}&rows=${dims.rows}&token=${encodeURIComponent(creanceToken())}`);
-  activeTerminal = { terminal, socket, fit };
+  activeTerminal = { terminal, socket, fit, agentId: a.id };
   const current = () => activeTerminal?.socket === socket;
   // WebGL renderer: flood output no longer repaints through the default renderer
   // path. It is lazy-loaded so the workbench shell does not pay the parse

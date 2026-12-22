@@ -130,6 +130,10 @@ CLI、工作台和桌面使用启动时指定的配置。初始化请使用独�
 
 首段下载只允许 HTTPS 和 HTTPS 重定向。除 Gemini 外，安装器取自各厂商的动态脚本，脚本头检查只能拦截明显不合格式的响应，不能证明脚本的发布者或约束它继续下载的内容。选择安装意味着信任对应厂商及其依赖。安装器可能修改来宾用户的 shell 配置，例如 Codex 可能添加 PATH。首次建机时的系统组件下载走另一条路径，详见[首启限制](OPEN-ITEMS-2026-12-13.md)。
 
+**更新：** 点击 CLI 旁的“更新”按钮，先复核当前安装及出口，再在原来宾内执行厂商更新命令。工作台显示操作前后的版本；版本未变不代表实际升级，也不保证已是最新版。安装与更新共享串行锁，仅允许用户目录内的命令，未安装时不自动安装。更新前请退出该 Agent 会话（工作台会挡住正在连接的对应终端），更新失败请重新检查状态，不删除已有命令。Goose 的 bzip2 由新环境首启准备；旧磁盘若缺少该依赖，不会自动获取管理员权限。
+
+Gemini 首装仍使用固定 SHA-256。显式更新读取官方 npm HTTPS registry 的 latest 元数据，仅接受固定包名、正式数字版本、精确官方 tarball 地址和 SHA-512 integrity；先验证整个包和新版本运行，再原子切换 Creance 管理的入口，保留旧包，不覆盖个人安装、不降级、不运行 npm 生命周期脚本。这一更新的信任根是 npm registry 的 HTTPS 元数据，而非新版本的独立代码内固定摘要。
+
 ### Claude Code 隐私边界
 
 面板启动的 Claude Code 进程默认设置 `DISABLE_TELEMETRY=1`、`DISABLE_ERROR_REPORTING=1`、`DISABLE_FEEDBACK_COMMAND=1`、`CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1` 和 `CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1`。这些设置减少可选指标、错误报告、反馈和自动安装。其他 Agent 与手动打开的终端不继承这组启动参数。Creance 保留安全预检和自动更新，不改已有设置文件。项目设置和组织策略可能影响最终行为，参见[厂商数据说明](https://code.claude.com/docs/en/data-usage)和[配置优先级](https://code.claude.com/docs/en/settings)。

@@ -123,6 +123,8 @@
   .side-item .st { margin-left:auto; font-size:10.5px; color:var(--faint); }
   .side-item .st.inst { color:var(--ok); }
   .side-item.busy { opacity:.6; pointer-events:none; }
+  .agent-update { flex:none; font-size:10.5px; padding:2px 5px; }
+  .agent-update:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
   .maincol { flex:1; min-width:0; }
   .wizard-mask { position:fixed; inset:0; background:color-mix(in srgb,var(--bg) 82%,transparent);
     backdrop-filter:blur(8px); z-index:50; display:flex; align-items:center; justify-content:center; padding:20px; }
