@@ -429,7 +429,7 @@ timeout "$TOOLCHAIN_BUDGET" sh -c '
   # it. It goes EARLY — the extras line at the tail can die to a spent
   # budget, and a missing socat is a silent wire outage, not a cosmetic
   # gap (live lesson: the extras line never ran, gatewire crash-looped).
-  apt-get install '"$APT_OPTS"' -y -qq socat xz-utils fonts-liberation >> /var/log/creance-toolchain.log 2>&1 || true
+  apt-get install '"$APT_OPTS"' -y -qq socat xz-utils bzip2 fonts-liberation >> /var/log/creance-toolchain.log 2>&1 || true
   node_fallback=skipped
   [ -x /usr/local/bin/node ] || {{ node_fallback=ok; apt-get install '"$APT_OPTS"' -y -qq nodejs npm >> /var/log/creance-toolchain.log 2>&1 || node_fallback=failed; }}
   echo "node fallback $node_fallback node=$(command -v node || echo missing)" >> /var/log/creance-toolchain.log
@@ -1007,6 +1007,18 @@ mod tests {
             String::from_utf8_lossy(&out.stdout),
             "ssh-ed25519 AAAAPLAIN\nssh-rsa AAAARSA\n",
         );
+    }
+
+    #[test]
+    fn goose_dependency_is_in_the_early_shared_toolchain_install() {
+        let s = script();
+        let apt = s
+            .find("socat xz-utils bzip2 fonts-liberation")
+            .expect("Goose bzip2");
+        let browser = s
+            .find("case \"$ARCH\" in\n    x64)   CREANCE_CFT_SHA256")
+            .unwrap();
+        assert!(apt < browser);
     }
 
     #[test]

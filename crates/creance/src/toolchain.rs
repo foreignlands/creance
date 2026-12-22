@@ -336,7 +336,9 @@ mod tests {
             .split("#[cfg(test)]")
             .next()
             .unwrap();
-        let install = serve.find("(\"POST\", \"/api/agents/install\")").unwrap();
+        let install = serve
+            .find("(\"POST\", \"/api/agents/install\" | \"/api/agents/update\")")
+            .unwrap();
         // The route that follows the install handler in the table.
         let end = serve[install..]
             .find("(\"POST\", \"/api/proxy/import-paste\")")

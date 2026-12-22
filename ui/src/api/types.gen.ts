@@ -244,11 +244,13 @@ export type DesktopOpenResponse = { ok: boolean, port: number, };
 
 export type DesktopStatusResponse = { open: boolean, };
 
-export type AgentInfo = { id: string, name: string, kind: string, installable: boolean, note: string, };
+export type AgentInfo = { id: string, name: string, kind: string, installable: boolean, updatable: boolean, note: string, };
 
 export type AgentIdRequest = { id: string, };
 
 export type AgentDetectResponse = { installed: boolean, };
+
+export type AgentUpdateResponse = { ok: boolean, before: string, after: string, changed: boolean, };
 
 export type DoctorStatus = "ok" | "warn" | "fail";
 

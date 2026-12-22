@@ -393,8 +393,30 @@ fn guest_exec(
     ctx: &ServeCtx,
     script: &str,
     budget: Duration,
+    agent_binding: Option<&(String, u64)>,
 ) -> Result<std::process::Output, String> {
+    let started = Instant::now();
+    // A mutation must resolve its SSH target while the same lifecycle
+    // permit protects the checked gate generation. Read-only detection and
+    // unrelated desktop launch retain their existing path.
+    let permit = if let Some(binding) = agent_binding {
+        let permit = Environment::bound(&ctx.profile, &ctx.config_path)
+            .and_then(|env| env.writer("agent-exec"))
+            .map_err(|e| e.to_string())?;
+        if install_binding(ctx).as_ref() != Some(binding) {
+            return Err("环境或网络已变化，请重新检查".into());
+        }
+        Some(permit)
+    } else {
+        None
+    };
     let instance = running_instance(&ctx.profile)?;
+    if permit
+        .as_ref()
+        .is_some_and(|target| target.instance != instance)
+    {
+        return Err("环境已变化，请重新检查".into());
+    }
     let target = creance_vm::vm::ssh_target(&ctx.profile, &instance)?;
     let mut cmd = std::process::Command::new("ssh");
     creance_vm::vm::apply_ssh_options(&mut cmd, &target)?;
@@ -424,13 +446,67 @@ fn guest_exec(
         .stderr(std::process::Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| format!("guest 通道失败：{e}"))?;
     use std::io::Write as _;
+    let send = (|| -> Result<(), String> {
+        if let Some(binding) = agent_binding {
+            // Do not hand over the mutation until the SSH channel has
+            // authenticated and answered. A replacement cannot redirect an
+            // already authenticated connection to another VM.
+            agent_channel_ready(
+                &mut child,
+                budget
+                    .saturating_sub(started.elapsed())
+                    .min(Duration::from_secs(12)),
+            )?;
+            if install_binding(ctx).as_ref() != Some(binding) {
+                return Err("环境或网络已变化，请重新检查".into());
+            }
+        }
+        child
+            .stdin
+            .take()
+            .expect("piped")
+            .write_all(script.as_bytes())
+            .map_err(|e| format!("guest 写入失败：{e}"))
+    })();
+    // The user can stop or replace the VM during a long agent download.
+    // Never hold the lifecycle writer across the operation's full budget.
+    drop(permit);
+    if let Err(error) = send {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(error);
+    }
+    let budget = budget.saturating_sub(started.elapsed());
+    answered(wait_bounded(child, budget)?, budget)
+}
+
+/// Only a harmless, unique marker is sent before the authenticated SSH
+/// transport proves it reached the selected shell. Read exactly its bytes
+/// (not buffered lines), so none of the later script's output is consumed.
+fn agent_channel_ready(child: &mut std::process::Child, budget: Duration) -> Result<(), String> {
+    use std::io::{Read, Write};
+    let marker = format!("creance-agent-ready-{}\n", creance_vm::token());
+    let prelude = format!("printf '%s\\n' '{}'\n", marker.trim_end());
     child
         .stdin
-        .take()
+        .as_mut()
         .expect("piped")
-        .write_all(script.as_bytes())
-        .map_err(|e| format!("guest 写入失败：{e}"))?;
-    answered(wait_bounded(child, budget)?, budget)
+        .write_all(prelude.as_bytes())
+        .map_err(|e| format!("guest 握手写入失败：{e}"))?;
+    let mut stdout = child.stdout.take().expect("piped");
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let mut observed = vec![0; marker.len()];
+        let confirmed = stdout.read_exact(&mut observed).is_ok() && observed == marker.as_bytes();
+        let _ = tx.send((confirmed, stdout));
+    });
+    match rx.recv_timeout(budget) {
+        Ok((true, stdout)) => {
+            child.stdout = Some(stdout);
+            Ok(())
+        }
+        _ => Err("无法确认 Agent 所属的客体 SSH 通道，请重新检查".into()),
+    }
 }
 
 /// What the caller is told of a guest command. A command that ran out of
@@ -910,7 +986,7 @@ fn route(
                 "setsid env DISPLAY=:99 {} >/dev/null 2>&1 & echo launched",
                 agent.launch
             );
-            match guest_exec(ctx, &script, GUEST_EXEC_BUDGET) {
+            match guest_exec(ctx, &script, GUEST_EXEC_BUDGET, None) {
                 Ok(out) if out.status.success() => (200, api::json(&api::OkResponse { ok: true })),
                 Ok(_) => (409, api::error_json("启动失败——应用已安装吗？")),
                 Err(e) => (409, api::error_json(e)),
@@ -935,6 +1011,7 @@ fn route(
                     name: a.name.to_owned(),
                     kind: a.kind.to_owned(),
                     installable: !a.install.is_empty(),
+                    updatable: !a.update.is_empty(),
                     note: a.note.to_owned(),
                 })
                 .collect::<Vec<_>>(),
@@ -943,7 +1020,7 @@ fn route(
             let Some(agent) = crate::agents::find(&v.id) else {
                 return (404, api::error_json("unknown agent"));
             };
-            match guest_exec(ctx, &agent.detect_script(), GUEST_EXEC_BUDGET) {
+            match guest_exec(ctx, &agent.detect_script(), GUEST_EXEC_BUDGET, None) {
                 Ok(out) if !matches!(out.status.code(), Some(0 | 1)) => {
                     (409, api::error_json("无法确认安装状态，请检查环境后重试"))
                 }
@@ -956,54 +1033,94 @@ fn route(
                 Err(e) => (409, api::error_json(e)),
             }
         }),
-        ("POST", "/api/agents/install") => typed_action::<api::AgentIdRequest>(body, |v| {
-            let Some(agent) = crate::agents::find(&v.id) else {
-                return (404, api::error_json("unknown agent"));
-            };
-            if agent.install.is_empty() {
-                return (
-                    409,
-                    api::error_json(format!("{} 需要手工安装——{}", agent.name, agent.note)),
-                );
-            }
-            let Some(binding) = install_binding(ctx) else {
-                return (
-                    409,
-                    api::error_json("网络尚未确认可用，请检查环境和出口后再安装"),
-                );
-            };
-            let script = agent.install_script();
-            match guest_exec(ctx, &script, AGENT_INSTALL_BUDGET) {
-                Ok(out) if out.status.success() => {
-                    // Do not lock the environment for a 15-minute download.
-                    // Serialize only the audit with profile replacement.
-                    let Ok(target) = Environment::bound(&ctx.profile, &ctx.config_path)
-                        .and_then(|env| env.writer("agent-check"))
-                    else {
-                        return (409, api::error_json("环境正在变更，请重新检查安装结果"));
-                    };
-                    if install_binding(ctx).as_ref() != Some(&binding) {
-                        return (409, api::error_json("环境或网络已变化，请重新检查安装状态"));
-                    }
-                    let instance = target.instance.clone();
-                    let confirmed = crate::toolchain::refresh(&ctx.profile, &instance)
-                        .is_ok_and(|missing| !missing.agents.iter().any(|cmd| cmd == agent.launch));
-                    if !confirmed || install_binding(ctx).as_ref() != Some(&binding) {
-                        return (409, api::error_json("无法确认安装后的环境状态，请重新检查"));
-                    }
-                    (200, api::json(&api::OkResponse { ok: true }))
+        ("POST", "/api/agents/install" | "/api/agents/update") => {
+            typed_action::<api::AgentIdRequest>(body, |v| {
+                let updating = path == "/api/agents/update";
+                let Some(agent) = crate::agents::find(&v.id) else {
+                    return (404, api::error_json("unknown agent"));
+                };
+                if updating && agent.update.is_empty() {
+                    return (409, api::error_json("该 Agent 不支持工作台更新"));
                 }
-                Ok(out) => (
-                    409,
-                    api::error_json(installer_failure(
-                        &out.stderr,
-                        &out.stdout,
-                        network_now(ctx),
-                    )),
-                ),
-                Err(e) => (409, api::error_json(e)),
-            }
-        }),
+                if !updating && agent.install.is_empty() {
+                    return (
+                        409,
+                        api::error_json(format!("{} 需要手工安装——{}", agent.name, agent.note)),
+                    );
+                }
+                let Some(binding) = install_binding(ctx) else {
+                    return (
+                        409,
+                        api::error_json(if updating {
+                            "网络尚未确认可用，请检查环境和出口后再更新"
+                        } else {
+                            "网络尚未确认可用，请检查环境和出口后再安装"
+                        }),
+                    );
+                };
+                let script = if updating {
+                    agent.update_script()
+                } else {
+                    agent.install_script()
+                };
+                match guest_exec(ctx, &script, AGENT_INSTALL_BUDGET, Some(&binding)) {
+                    Ok(out) if out.status.success() => {
+                        // Do not lock the environment for a 15-minute download.
+                        // Serialize only the audit with profile replacement.
+                        let Ok(target) = Environment::bound(&ctx.profile, &ctx.config_path)
+                            .and_then(|env| env.writer("agent-check"))
+                        else {
+                            return (409, api::error_json("环境正在变更，请重新检查安装结果"));
+                        };
+                        if install_binding(ctx).as_ref() != Some(&binding) {
+                            return (409, api::error_json("环境或网络已变化，请重新检查安装状态"));
+                        }
+                        let instance = target.instance.clone();
+                        let confirmed = crate::toolchain::refresh(&ctx.profile, &instance)
+                            .is_ok_and(|missing| {
+                                !missing.agents.iter().any(|cmd| cmd == agent.launch)
+                            });
+                        if !confirmed || install_binding(ctx).as_ref() != Some(&binding) {
+                            return (409, api::error_json("无法确认安装后的环境状态，请重新检查"));
+                        }
+                        if updating {
+                            let Some((before, after)) = crate::agents::update_versions(&out.stdout)
+                            else {
+                                return (
+                                    409,
+                                    api::error_json("更新命令结束，但无法确认版本，请重新检查"),
+                                );
+                            };
+                            let changed = before != after;
+                            (
+                                200,
+                                api::json(&api::AgentUpdateResponse {
+                                    ok: true,
+                                    before,
+                                    after,
+                                    changed,
+                                }),
+                            )
+                        } else {
+                            (200, api::json(&api::OkResponse { ok: true }))
+                        }
+                    }
+                    Ok(out) => (
+                        409,
+                        api::error_json({
+                            let message =
+                                installer_failure(&out.stderr, &out.stdout, network_now(ctx));
+                            if updating {
+                                message.replacen("安装失败", "更新失败", 1)
+                            } else {
+                                message
+                            }
+                        }),
+                    ),
+                    Err(e) => (409, api::error_json(e)),
+                }
+            })
+        }
         ("POST", "/api/proxy/import-paste") => typed_action::<api::ImportPasteRequest>(body, |v| {
             let name = v.name.as_str();
             let content = v.content.as_str();
@@ -2428,6 +2545,75 @@ mod tests {
     }
 
     #[test]
+    fn agent_channel_ready_consumes_only_the_authenticated_marker() {
+        let mut child = std::process::Command::new("/bin/bash")
+            .args(["--norc", "-s"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        agent_channel_ready(&mut child, Duration::from_secs(2)).unwrap();
+        use std::io::Write as _;
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(b"printf 'actual output\\n'\n")
+            .unwrap();
+        let answer = answered(
+            wait_bounded(child, Duration::from_secs(2)).unwrap(),
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        assert!(answer.status.success());
+        assert_eq!(answer.stdout, b"actual output\n");
+    }
+
+    #[test]
+    fn agent_channel_ready_rejects_wrong_output_and_is_bounded() {
+        // A stalled or unrelated transport cannot get the update script.
+        for script in ["read x; printf 'wrong'; exit 0", "read x; exec sleep 30"] {
+            let mut child = std::process::Command::new("/bin/sh")
+                .args(["-c", script])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            let since = Instant::now();
+            assert!(agent_channel_ready(&mut child, Duration::from_millis(150)).is_err());
+            assert!(since.elapsed() < Duration::from_secs(2));
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
+    #[test]
+    fn agent_mutation_is_admitted_under_the_writer_and_rechecked_before_send() {
+        let source = include_str!("serve.rs");
+        let code = &source[source.find("fn guest_exec(").unwrap()..];
+        let code = &code[..code.find("\n}\n").unwrap()];
+        let locked = code.find("env.writer(\"agent-exec\")").unwrap();
+        let resolve = code.find("vm::ssh_target").unwrap();
+        let started = code.find("cmd.spawn()").unwrap();
+        let ready = code.find("agent_channel_ready").unwrap();
+        let rechecked = code[ready..].find("install_binding(ctx)").unwrap() + ready;
+        let sent = code.find("write_all(script.as_bytes())").unwrap();
+        let unlocked = code.find("drop(permit)").unwrap();
+        let waited = code.find("wait_bounded(child, budget)").unwrap();
+        assert!(
+            locked < resolve
+                && resolve < started
+                && started < ready
+                && ready < rechecked
+                && rechecked < sent
+                && sent < unlocked
+                && unlocked < waited
+        );
+    }
+
+    #[test]
     fn a_guest_command_that_never_answers_is_given_up_at_its_budget() {
         // F-146: the workbench used to wait for a guest command with no
         // deadline — one stalled install held a connection slot and a thread
@@ -2549,7 +2735,7 @@ mod tests {
             budgeted, 3,
             "launch, detect and install each reach the guest once"
         );
-        assert!(prod.contains("guest_exec(ctx, &script, AGENT_INSTALL_BUDGET)"));
+        assert!(prod.contains("guest_exec(ctx, &script, AGENT_INSTALL_BUDGET, Some(&binding))"));
         assert!(prod.contains("let _ = child.kill();"));
     }
 
@@ -3802,6 +3988,23 @@ mod tests {
     }
 
     #[test]
+    fn agent_update_needs_a_confirmed_network_and_a_registered_updater() {
+        let (profile, ctx) = own_ctx("update-preflight");
+        let (status, result) = posted(&ctx, "/api/agents/update", r#"{"id":"codex"}"#);
+        assert_eq!(status, 409);
+        assert!(result["error"].as_str().unwrap().contains("网络"));
+        assert_eq!(
+            posted(&ctx, "/api/agents/update", r#"{"id":"terminal"}"#).0,
+            409
+        );
+        assert_eq!(
+            posted(&ctx, "/api/agents/update", r#"{"id":"unknown"}"#).0,
+            404
+        );
+        std::fs::remove_dir_all(profile).unwrap();
+    }
+
+    #[test]
     fn proxy_pair_writers_observe_the_same_lifecycle_permit_as_migration() {
         let (profile, ctx) = two_sources("pair-lock");
         let guard = crate::lifecycle::acquire(&profile, "keychain-migrate").unwrap();
@@ -4956,7 +5159,10 @@ mod tests {
         // acts before reading config would mutate real host state from a
         // test run; the router is a plain match, so a verbatim source pin
         // is exactly as strong and has zero side effects.
-        let source = include_str!("serve.rs");
+        let source = include_str!("serve.rs")
+            .split("\n#[cfg(test)]\nmod tests {")
+            .next()
+            .unwrap();
         let mut paths: Vec<&str> = Vec::new();
         for needle in ["'/api/", "\"/api/"] {
             for m in WORKBENCH_JS.match_indices(needle) {
@@ -4969,9 +5175,21 @@ mod tests {
         paths.dedup();
         assert!(!paths.is_empty(), "UI must call at least one endpoint");
         for path in paths {
-            let hit = ["GET", "POST"]
-                .iter()
-                .any(|m| source.contains(&format!("(\"{m}\", \"{path}\")")));
+            let hit = source.lines().any(|line| {
+                let Some((pattern, _)) = line.trim().split_once(" =>") else {
+                    return false;
+                };
+                ["GET", "POST"].iter().any(|method| {
+                    let prefix = format!("(\"{method}\", ");
+                    pattern
+                        .strip_prefix(&prefix)
+                        .and_then(|p| p.strip_suffix(')'))
+                        .is_some_and(|p| {
+                            p.split(" | ")
+                                .any(|literal| literal == format!("\"{path}\""))
+                        })
+                })
+            });
             assert!(hit, "UI calls {path} but the router does not serve it");
         }
         // All fetches must stay loopback-relative — an absolute URL in

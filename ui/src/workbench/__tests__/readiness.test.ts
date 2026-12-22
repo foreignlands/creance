@@ -48,6 +48,8 @@ const summary = {
 async function mount(status: () => Response, start?: () => Response, lookup?: () => Response, stored?: object) {
   vi.useFakeTimers();
   vi.resetModules();
+  StubSocket.opened = [];
+  StubTerminal.opened = [];
   const element = () => ({
     textContent: '', innerHTML: '', style: { display: 'none' }, hidden: false,
     disabled: false, onclick: () => {}, addEventListener: vi.fn(), after: vi.fn(),
@@ -89,7 +91,7 @@ async function mount(status: () => Response, start?: () => Response, lookup?: ()
         { ...summary, run_id: 91, started_at: 1700000100, finished_at: 1700000101 },
         { ...summary, action: 'stop', run_id: 87, state: 'unknown', started_at: 1700000000, finished_at: undefined },
       ] });
-      case '/api/agents': return Response.json([{ id: 'test', kind: 'cli', name: 'Test', note: '', installable: true },
+      case '/api/agents': return Response.json([{ id: 'test', kind: 'cli', name: 'Test', note: '', installable: true, updatable: true },
         { id: 'manual', kind: 'desktop', name: 'Manual', note: '', installable: false }]);
       case '/api/agents/detect': return Response.json({ installed: true });
       case '/api/nodes': return Response.json([]);
@@ -135,6 +137,53 @@ describe('workbench readiness', () => {
       ? Response.json({ installed: false }) : Response.json({ ok: true }));
     await click(event);
     expect(get('ast-test').textContent).toBe('已装');
+  });
+
+  it('uses the explicit update API without launching or installing an existing Agent', async () => {
+    const {get, fetch} = await mount(() => Response.json(stopped));
+    const row = {dataset: {id: 'test'}, classList: get('agent-list').classList};
+    const click = get('agent-list').addEventListener.mock.calls[0][1];
+    const event = {target: {closest: (selector: string) => selector === '[data-update]' ? {dataset: {update: '1'}} : row}};
+    fetch.mockImplementation(async path => path.endsWith('/detect')
+      ? Response.json({installed: true})
+      : Response.json({ok: true, before: '1.0.0', after: '1.1.0', changed: true}));
+    await Promise.all([click(event), click(event)]);
+    expect(fetch.mock.calls.filter(([path]) => path.endsWith('/update'))).toHaveLength(1);
+    expect(fetch.mock.calls.filter(([path]) => path.endsWith('/install'))).toHaveLength(0);
+    expect(get('ast-test').textContent).toBe('已装');
+  });
+
+  it('does not install or launch from the update button when the Agent is absent', async () => {
+    const {get, fetch} = await mount(() => Response.json(stopped));
+    const row = {dataset: {id: 'test'}, classList: get('agent-list').classList};
+    const click = get('agent-list').addEventListener.mock.calls[0][1];
+    fetch.mockImplementation(async () => Response.json({installed: false}));
+    await click({target: {closest: (selector: string) => selector === '[data-update]' ? {dataset: {update: '1'}} : row}});
+    expect(fetch.mock.calls.filter(([path]) => path.endsWith('/update') || path.endsWith('/install'))).toHaveLength(0);
+  });
+
+  it('rechecks actual installation after an update error instead of restarting the Agent', async () => {
+    const {get, fetch} = await mount(() => Response.json(stopped));
+    const row = {dataset: {id: 'test'}, classList: get('agent-list').classList};
+    const click = get('agent-list').addEventListener.mock.calls[0][1];
+    fetch.mockImplementation(async path => path.endsWith('/detect')
+      ? Response.json({installed: true}) : Response.json({error: 'download failed'}, {status: 409}));
+    await click({target: {closest: (selector: string) => selector === '[data-update]' ? {dataset: {update: '1'}} : row}});
+    expect(fetch.mock.calls.filter(([path]) => path.endsWith('/detect'))).toHaveLength(2);
+    expect(fetch.mock.calls.filter(([path]) => path.endsWith('/install'))).toHaveLength(0);
+    expect(get('ast-test').textContent).toBe('已装');
+  });
+
+  it('does not update an Agent with an active workbench terminal', async () => {
+    vi.stubGlobal('WebSocket', StubSocket);
+    vi.stubGlobal('location', {host: 'synthetic.invalid', protocol: 'https:'});
+    const {get, fetch} = await mount(() => Response.json(stopped));
+    const row = {dataset: {id: 'test'}, classList: get('agent-list').classList};
+    const click = get('agent-list').addEventListener.mock.calls[0][1];
+    await click({target: {closest: () => row}});
+    StubSocket.opened[0].readyState = 1;
+    await click({target: {closest: (selector: string) => selector === '[data-update]' ? {dataset: {update: '1'}} : row}});
+    expect(fetch.mock.calls.filter(([path]) => path.endsWith('/update'))).toHaveLength(0);
   });
 
   it('never forwards input, output, acknowledgements, or close notices from a replaced terminal', async () => {

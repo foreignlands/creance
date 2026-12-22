@@ -757,6 +757,7 @@ pub struct AgentInfo {
     pub name: String,
     pub kind: String,
     pub installable: bool,
+    pub updatable: bool,
     pub note: String,
 }
 
@@ -768,6 +769,14 @@ pub struct AgentIdRequest {
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 pub struct AgentDetectResponse {
     pub installed: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct AgentUpdateResponse {
+    pub ok: bool,
+    pub before: String,
+    pub after: String,
+    pub changed: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
@@ -875,6 +884,7 @@ pub fn typescript_declarations() -> String {
     decl::<AgentInfo>(&mut out, &cfg);
     decl::<AgentIdRequest>(&mut out, &cfg);
     decl::<AgentDetectResponse>(&mut out, &cfg);
+    decl::<AgentUpdateResponse>(&mut out, &cfg);
     decl::<DoctorStatus>(&mut out, &cfg);
     decl::<DoctorCheck>(&mut out, &cfg);
     // ts-rs emits inline-documented fields as `<field>, \n/** ... */`;
