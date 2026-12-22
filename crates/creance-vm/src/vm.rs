@@ -233,12 +233,36 @@ const STRIPPED: &[&str] = &[
     "no_proxy",
     "ANTHROPIC_API_KEY",
     "CLAUDE_CODE_OAUTH_TOKEN",
+    "CREANCE_BUNDLE_PASSWORD",
+    "ANTHROPIC_AUTH_TOKEN",
+    "CLAUDE_CONFIG_DIR",
+    "CODEX_HOME",
+    "CODEX_ACCESS_TOKEN",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "GOOGLE_CLOUD_ACCESS_TOKEN",
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "GH_ENTERPRISE_TOKEN",
+    "GITHUB_ENTERPRISE_TOKEN",
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "AWS_SHARED_CREDENTIALS_FILE",
+    "AWS_CONFIG_FILE",
+    "SSH_AUTH_SOCK",
+    "SSH_AGENT_PID",
+    "BASH_ENV",
+    "ENV",
     "CAGE_LIMA_CACHE_DIR",
     "CAGE_LOGICAL_LIMA_HOME",
     "AGENT_VM_STATE_DIR",
     "AGENT_VM_LIMA_HOME",
     "LIMA_HOME",
 ];
+
+fn sensitive_name(name: &str) -> bool {
+    name.starts_with("OTEL_") || name.ends_with("_API_KEY") || STRIPPED.contains(&name)
+}
 
 /// The child environment cage's checks see: everything but `STRIPPED`, plus
 /// `extra`. Documented and tested here; `limactl` applies the same filter
@@ -248,18 +272,29 @@ fn sanitize_env_pairs(
     extra: &[(&str, String)],
 ) -> Vec<(String, String)> {
     vars.into_iter()
-        .filter(|(k, _)| !STRIPPED.contains(&k.as_str()))
+        .filter(|(k, _)| !sensitive_name(k))
         .chain(extra.iter().map(|(k, v)| (k.to_string(), v.clone())))
         .collect()
 }
 
 pub fn sanitized_env(extra: &[(&str, String)]) -> Vec<(String, String)> {
-    sanitize_env_pairs(std::env::vars(), extra)
+    sanitize_env_pairs(
+        std::env::vars_os()
+            .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))),
+        extra,
+    )
 }
 
 /// Applies `STRIPPED` to a Command the way [`sanitized_env`] documents.
 pub fn strip_env(cmd: &mut std::process::Command) {
-    for name in STRIPPED {
+    // Cover inherited names and overrides already queued on the Command.
+    // Do not decode values or require a Unicode process environment.
+    let names: Vec<_> = std::env::vars_os()
+        .map(|(name, _)| name)
+        .chain(cmd.get_envs().map(|(name, _)| name.to_owned()))
+        .filter(|name| sensitive_name(&name.to_string_lossy()))
+        .collect();
+    for name in names {
         cmd.env_remove(name);
     }
 }
@@ -410,22 +445,14 @@ pub fn stop_vm(profile: &str, instance: &str) -> i32 {
 /// Whether the backend definitely reports this instance as stopped. Only
 /// that answer counts: running, broken, an unknown name or a backend that
 /// could not be asked all read as false, and the stop is then attempted.
-#[cfg(target_os = "macos")]
 pub fn instance_stopped(profile: &str, instance: &str) -> bool {
-    let Ok((asked_ok, text)) = run_captured(profile, &["list", "--json"]) else {
-        return false;
-    };
-    reports_stopped(asked_ok, &text, instance)
+    instance_facts(profile, instance).is_some_and(|facts| !facts.running)
 }
 
 /// Reads a `limactl list --json` answer for one instance: true only when
 /// the backend answered and that instance's line says `Stopped`.
 pub fn reports_stopped(asked_ok: bool, list_output: &str, instance: &str) -> bool {
-    asked_ok
-        && list_output
-            .lines()
-            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-            .any(|v| v["name"] == instance && v["status"] == "Stopped")
+    asked_ok && facts_from_list(list_output, instance).is_some_and(|facts| !facts.running)
 }
 
 /// The egress NAT peers each backend owns — the single source rendered
@@ -853,14 +880,14 @@ fn lima_instances(profile: &str, until: Option<std::time::Instant>) -> Result<St
     cmd.env("LIMA_HOME", lima_home(profile))
         .args(["list", "--json"]);
     let out = bounded_output(&mut cmd, budget, "limactl list")?;
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    String::from_utf8(out.stdout).map_err(|e| format!("limactl list: {e}"))
 }
 
 /// `Command::output` with a deadline. stdout is collected and stderr is
 /// not: reading two pipes without a standstill takes a thread each, and
 /// the callers here never read the second. A command that has not ended
 /// by its deadline is killed and reported as a timeout.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
 fn bounded_output(
     cmd: &mut std::process::Command,
     budget: Duration,
@@ -877,8 +904,7 @@ fn bounded_output(
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut buf = Vec::new();
-        let _ = stdout.read_to_end(&mut buf);
-        let _ = tx.send(buf);
+        let _ = tx.send(stdout.read_to_end(&mut buf).map(|_| buf));
     });
     let deadline = Instant::now() + budget;
     let status = loop {
@@ -895,7 +921,14 @@ fn bounded_output(
             Err(e) => return Err(format!("{what} wait: {e}")),
         }
     };
-    let out = rx.recv_timeout(Duration::from_secs(2)).unwrap_or_default();
+    // Partial stdout can say "Stopped" even though the query failed.
+    if !status.success() {
+        return Err(format!("{what} failed: {status}"));
+    }
+    let out = rx
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .map_err(|e| format!("{what} stdout: {e}"))?
+        .map_err(|e| format!("{what} stdout: {e}"))?;
     Ok(std::process::Output {
         status,
         stdout: out,
@@ -954,7 +987,7 @@ pub fn setup_instance(profile: &str, instance: &str, options: &SetupOptions) -> 
 }
 
 /// Deletes the instance outright — the VM disk, not the host workspace.
-/// F-051: re-running setup must actually rebuild the instance.
+/// Reserved for explicit replacement operations. Ordinary setup is create-only.
 pub fn delete(profile: &str, instance: &str) -> i32 {
     #[cfg(target_os = "macos")]
     {
@@ -978,7 +1011,9 @@ pub struct InstanceFacts {
     pub arch: Option<String>,
 }
 
-/// The instance's facts, or `None` when the backend cannot be asked.
+/// A single observation, including the reported sizes. Only a confirmed
+/// stop yields `Some` with `running == false`. A missing instance or
+/// inconclusive backend evidence yields `None`.
 pub fn instance_facts(profile: &str, instance: &str) -> Option<InstanceFacts> {
     #[cfg(target_os = "macos")]
     {
@@ -990,7 +1025,7 @@ pub fn instance_facts(profile: &str, instance: &str) -> Option<InstanceFacts> {
         // The QEMU backend answers only whether it runs; its sizes are
         // not read here (no Linux machine to verify that on).
         Some(InstanceFacts {
-            running: crate::qemu::instance_running(profile, instance),
+            running: crate::qemu::observed_running(profile, instance)?,
             ..Default::default()
         })
     }
@@ -998,30 +1033,38 @@ pub fn instance_facts(profile: &str, instance: &str) -> Option<InstanceFacts> {
 
 /// One instance's facts out of `limactl list --json` output: one JSON
 /// object per line, the instance's own report of what it runs with.
-#[cfg(any(target_os = "macos", test))]
 pub(crate) fn facts_from_list(text: &str, instance: &str) -> Option<InstanceFacts> {
-    text.lines()
+    let mut matches = text
+        .lines()
         .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-        .find(|v| v["name"] == instance)
-        .map(|v| InstanceFacts {
-            running: v["status"] == "Running",
-            cpus: v["cpus"].as_u64().and_then(|n| u32::try_from(n).ok()),
-            memory_bytes: v["memory"]
-                .as_u64()
-                .or_else(|| v["memory"].as_str().and_then(size_bytes)),
-            disk_bytes: v["disk"]
-                .as_u64()
-                .or_else(|| v["disk"].as_str().and_then(size_bytes)),
-            arch: v["arch"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned),
-        })
+        .filter(|v| v["name"] == instance);
+    let v = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    let running = match v["status"].as_str()? {
+        "Running" => true,
+        "Stopped" => false,
+        _ => return None,
+    };
+    Some(InstanceFacts {
+        running,
+        cpus: v["cpus"].as_u64().and_then(|n| u32::try_from(n).ok()),
+        memory_bytes: v["memory"]
+            .as_u64()
+            .or_else(|| v["memory"].as_str().and_then(size_bytes)),
+        disk_bytes: v["disk"]
+            .as_u64()
+            .or_else(|| v["disk"].as_str().and_then(size_bytes)),
+        arch: v["arch"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned),
+    })
 }
 
 /// Lima 2.3 writes sizes as a number of bytes; older versions wrote
 /// `8GiB` or `512MiB`. Anything else is not a size this can read.
-#[cfg(any(target_os = "macos", test))]
 fn size_bytes(s: &str) -> Option<u64> {
     let at = s.find(|c: char| c.is_ascii_alphabetic()).unwrap_or(s.len());
     let (number, unit) = s.split_at(at);
@@ -1037,9 +1080,17 @@ fn size_bytes(s: &str) -> Option<u64> {
     n.checked_mul(1024u64.checked_pow(power)?)
 }
 
-/// Whether the named instance reports itself running.
+/// Legacy liveness check, also used during boot. A negative answer
+/// is not proof of a stop. Use [`instance_stopped`] for that.
 pub fn instance_running(profile: &str, instance: &str) -> bool {
-    instance_facts(profile, instance).is_some_and(|facts| facts.running)
+    #[cfg(target_os = "macos")]
+    {
+        instance_facts(profile, instance).is_some_and(|facts| facts.running)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        crate::qemu::instance_running(profile, instance)
+    }
 }
 
 /// How many workspace mounts this instance's config declares — the escape
@@ -1140,6 +1191,21 @@ mod tests {
     }
 
     #[test]
+    fn observed_vm_status_from_lima_requires_one_definite_answer() {
+        let it = "env-1";
+        for answer in [
+            listed(it, "Broken"),
+            listed(it, "Starting"),
+            format!(r#"{{"name":"{it}"}}"#),
+            format!("{}\n{}", listed(it, "Stopped"), listed(it, "Running")),
+        ] {
+            assert_eq!(facts_from_list(&answer, it), None, "{answer}");
+            assert!(!reports_stopped(true, &answer, it));
+        }
+        assert!(!reports_stopped(false, &listed(it, "Stopped"), it));
+    }
+
+    #[test]
     fn a_size_this_cannot_read_is_no_size() {
         assert_eq!(size_bytes("1024"), Some(1024));
         assert_eq!(size_bytes("2GiB"), Some(2 * 1024 * 1024 * 1024));
@@ -1195,11 +1261,66 @@ mod tests {
             .find("run_attached(profile, &[\"stop\", instance])")
             .expect("everything else is stopped for real");
         assert!(ask < tell, "the question comes before limactl stop");
-        // The question goes through the one helper that sets LIMA_HOME.
+        // Both stop and status use the same deadline-bound, profile-scoped listing.
         let gate = src.find("pub fn instance_stopped(").unwrap();
         let gate_end = src[gate..].find("\n}\n").unwrap() + gate;
-        assert!(src[gate..gate_end].contains("run_captured(profile, &[\"list\", \"--json\"])"));
-        assert!(src[gate..gate_end].contains("reports_stopped(asked_ok, &text, instance)"));
+        assert!(src[gate..gate_end].contains("instance_facts(profile, instance)"));
+        let facts = src.find("pub fn instance_facts(").unwrap();
+        let facts_end = src[facts..].find("\n}\n").unwrap() + facts;
+        assert!(src[facts..facts_end].contains("lima_instances(profile, None)"));
+        let list = src.find("fn lima_instances(").unwrap();
+        let list_end = src[list..].find("\n}\n").unwrap() + list;
+        let list = &src[list..list_end];
+        assert!(
+            list.find("strip_env(&mut cmd)").unwrap()
+                < list
+                    .find("cmd.env(\"LIMA_HOME\", lima_home(profile))")
+                    .unwrap()
+        );
+        assert!(list.contains("bounded_output(&mut cmd, budget, \"limactl list\")"));
+    }
+
+    #[test]
+    fn host_agent_secrets_and_telemetry_stay_out_of_transport_children() {
+        let names = [
+            "CREANCE_BUNDLE_PASSWORD",
+            "OPENAI_API_KEY",
+            "ANTHROPIC_AUTH_TOKEN",
+            "GEMINI_API_KEY",
+            "GOOGLE_APPLICATION_CREDENTIALS",
+            "GOOGLE_API_KEY",
+            "GH_TOKEN",
+            "GITHUB_TOKEN",
+            "SSH_AUTH_SOCK",
+            "CODEX_HOME",
+            "CLAUDE_CONFIG_DIR",
+            "AWS_SECRET_ACCESS_KEY",
+            "AWS_SESSION_TOKEN",
+            "OTEL_EXPORTER_OTLP_HEADERS",
+            "OTEL_EXPORTER_OTLP_ENDPOINT",
+            "OTEL_EXPORTER_OTLP_LOGS_HEADERS",
+            "OTEL_RESOURCE_ATTRIBUTES",
+            "MY_PROVIDER_API_KEY",
+            "BASH_ENV",
+        ];
+        let input = names.map(|n| (n.to_owned(), "fixture".to_owned()));
+        let mut cmd = std::process::Command::new("unused");
+        cmd.envs(input.clone()).env("LANG", "C");
+        strip_env(&mut cmd);
+        let allowed = sanitize_env_pairs(input, &[]);
+        assert!(allowed.is_empty(), "{allowed:?}");
+        let entries: std::collections::HashMap<_, _> = cmd.get_envs().collect();
+        for name in names {
+            assert_eq!(
+                entries.get(std::ffi::OsStr::new(name)),
+                Some(&None),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            entries.get(std::ffi::OsStr::new("LANG")),
+            Some(&Some(std::ffi::OsStr::new("C")))
+        );
     }
 
     #[test]
@@ -1788,7 +1909,16 @@ mod tests {
         }
 
         #[test]
-        #[cfg(target_os = "macos")]
+        fn observed_vm_status_rejects_unsuccessful_lima_listing_with_partial_stdout() {
+            let mut failed = std::process::Command::new("sh");
+            failed.args([
+                "-c",
+                r#"echo '{"name":"env-1","status":"Stopped"}'; exit 1"#,
+            ]);
+            assert!(bounded_output(&mut failed, Duration::from_secs(2), "limactl list").is_err());
+        }
+
+        #[test]
         fn a_listing_that_does_not_end_is_given_up_at_its_deadline() {
             let mut quick = std::process::Command::new("sh");
             quick.args(["-c", "echo listed"]);

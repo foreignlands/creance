@@ -5,6 +5,8 @@
 //! of truth for the endpoint: config.json must name the same endpoint and
 //! revision or the gate stays closed.
 
+mod transaction;
+
 use creance_vm::{iso8601_now, token};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -30,7 +32,7 @@ pub fn bootstrap_dns_urls() -> Vec<String> {
     ]
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Node {
     pub id: String,
     pub name: String,
@@ -39,7 +41,7 @@ pub struct Node {
     pub config: serde_json::Map<String, serde_json::Value>,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct NodeIssue {
     pub index: usize,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -49,7 +51,7 @@ pub struct NodeIssue {
     pub reason: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Source {
     pub id: String,
     pub name: String,
@@ -65,6 +67,36 @@ pub struct Source {
     pub nodes: Vec<Node>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<NodeIssue>,
+}
+
+impl Source {
+    fn from_data(
+        id: String,
+        name: &str,
+        url: &str,
+        data: &[u8],
+        interval_hours: u32,
+        usage: &str,
+    ) -> Result<Self, String> {
+        let name = name.trim();
+        if name.is_empty() || name.len() > 100 {
+            return Err("请填写 1–100 字节的来源名称".to_owned());
+        }
+        let (nodes, skipped) = crate::import::parse_nodes(data, &id)?;
+        let now = iso8601_now();
+        Ok(Self {
+            id,
+            name: name.to_owned(),
+            url: url.to_owned(),
+            interval_hours,
+            updated_at: now.clone(),
+            attempted_at: now,
+            error: String::new(),
+            usage: usage.to_owned(),
+            nodes,
+            skipped,
+        })
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -136,42 +168,44 @@ fn relocate_port_if_in_use(store: &mut Store) -> Result<bool, String> {
     Ok(true)
 }
 
-/// Writes the endpoint either into config.json or into the keychain entry it
-/// references. Keychain write order is fail-closed: a later disk failure
-/// leaves a mismatch and the gate closed rather than a mixed live route.
-fn assign_endpoint(config: &mut creance_vm::config::Config, endpoint: &str) -> Result<(), String> {
-    if creance_vm::secret::is_reference(&config.proxy_url) {
-        let entry = config.proxy_url[creance_vm::secret::PREFIX.len()..].to_owned();
-        creance_vm::secret::store(&entry, endpoint)
-    } else {
-        config.proxy_url = endpoint.to_owned();
-        Ok(())
+fn read_sources(path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?
+        .take(MAX_STORE_SIZE as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_STORE_SIZE {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "代理来源超过 32 MiB",
+        ));
     }
+    Ok(bytes)
 }
 
 /// Loads the store, yielding a fresh one when absent. A malformed store
 /// fails loudly: proxy credentials must never be silently reset.
 pub fn load(profile: &str) -> Result<Store, String> {
+    creance_vm::config::require_proxy_settled(Path::new(profile))?;
     let path = Path::new(&dir(profile)).join("sources.json");
-    let bytes = match std::fs::read(&path) {
+    let bytes = match read_sources(&path) {
         Ok(b) => b,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(Store {
-                version: 1,
-                port: DEFAULT_PORT,
-                auth: token(),
-                sources: Vec::new(),
-                ..Default::default()
-            });
-        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Store::fresh()),
         // Fail closed on permission/IO errors: a fresh store would mint a
         // new random auth and the next save would overwrite the real file.
         Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
     };
+    creance_vm::config::require_proxy_settled(Path::new(profile))?;
+    decode_store(&bytes)
+}
+
+/// Validate an existing store in memory using the same rules as an on-disk
+/// store. Only `load` can turn a missing file into a fresh local store.
+pub fn decode_store(bytes: &[u8]) -> Result<Store, String> {
     if bytes.len() > MAX_STORE_SIZE {
         return Err("Cage 代理配置无效，请恢复私有配置备份".to_owned());
     }
-    let s: Store = serde_json::from_slice(&bytes)
+    let s: Store = serde_json::from_slice(bytes)
         .map_err(|_| "Cage 代理配置无效，请恢复私有配置备份".to_owned())?;
     if s.version != 1 || !(1024..=65535).contains(&s.port) || s.auth.len() != 48 {
         return Err("Cage 代理配置无效，请恢复私有配置备份".to_owned());
@@ -180,12 +214,18 @@ pub fn load(profile: &str) -> Result<Store, String> {
 }
 
 /// Serializes with a two-space indent, the same shape users may inspect.
-pub fn save(profile: &str, store: &Store) -> Result<(), String> {
+fn encode_store(store: &Store) -> Result<Vec<u8>, String> {
     let mut bytes = serde_json::to_vec_pretty(store).map_err(|e| e.to_string())?;
     bytes.push(b'\n');
     if bytes.len() > MAX_STORE_SIZE {
         return Err("代理来源配置总大小超过 32 MiB，请减少来源或节点；原配置已保留".to_owned());
     }
+    Ok(bytes)
+}
+
+pub fn save(profile: &str, store: &Store) -> Result<(), String> {
+    creance_vm::config::require_proxy_settled(Path::new(profile))?;
+    let bytes = encode_store(store)?;
     write_private(
         Path::new(&dir(profile))
             .join("sources.json")
@@ -214,11 +254,52 @@ pub fn write_private(path: &str, data: &[u8]) -> Result<(), String> {
 }
 
 impl Store {
+    fn fresh() -> Self {
+        Self {
+            version: 1,
+            port: DEFAULT_PORT,
+            auth: token(),
+            ..Default::default()
+        }
+    }
+
+    /// Restore sources and a valid route preference. The local endpoint and
+    /// revision belong to the destination, which must apply the route again.
+    pub fn for_restore(&self) -> Result<Self, String> {
+        if !self.selected.is_empty() {
+            self.route()?;
+        } else if !self.chain.is_empty() {
+            return Err("代理链缺少最终出口，无法恢复".to_owned());
+        }
+        Ok(Self {
+            sources: self.sources.clone(),
+            selected: self.selected.clone(),
+            chain: self.chain.clone(),
+            ..Self::fresh()
+        })
+    }
+
     /// The SOCKS5 endpoint guests are pinned to: loopback only, a generic
     /// username (no product brand — the credentials appear in core logs
     /// and configs), a 48-hex password from the store.
     pub fn endpoint(&self) -> String {
         format!("socks5://session:{}@127.0.0.1:{}", self.auth, self.port)
+    }
+
+    /// Validate the same snapshot that supplied the displayed node list.
+    pub fn check_applied(&self, endpoint: &str, revision: &str) -> Result<(), String> {
+        if self.find(&self.selected).is_none() {
+            return Err("尚未选择代理节点，请在网络与代理中添加来源并选择节点".to_owned());
+        }
+        if revision.is_empty()
+            || self.revision.is_empty()
+            || revision != self.revision
+            || endpoint != self.endpoint()
+        {
+            return Err("代理节点尚未应用或配置不一致，请重新应用节点；外网保持关闭".to_owned());
+        }
+        self.route()?;
+        Ok(())
     }
 
     pub fn find(&self, id: &str) -> Option<&Node> {
@@ -275,9 +356,6 @@ impl Store {
         Ok(reversed)
     }
 
-    /// Imports or refreshes one source. A refresh must retain every hop of
-    /// the saved route; losing the current exit or a transit hop aborts the
-    /// import and keeps the old configuration.
     /// Registers a subscription source WITHOUT fetching it (声明式重建)：
     /// the declaration is pure disk state — nodes appear after the next
     /// `proxy-refresh`. Name collisions update the URL in place.
@@ -308,43 +386,45 @@ impl Store {
         Ok(())
     }
 
-    pub fn import(
+    /// Add one source and return the number of nodes imported from it.
+    pub fn import_source(
         &mut self,
         name: &str,
-        raw_url: &str,
+        url: &str,
         data: &[u8],
-        id: &str,
         interval_hours: u32,
         usage: &str,
-    ) -> Result<(), String> {
-        let name = name.trim();
-        if name.is_empty() || name.len() > 100 {
-            return Err("请填写 1–100 字节的来源名称".to_owned());
-        }
-        let id = if id.is_empty() {
-            token()[..16].to_owned()
-        } else {
-            id.to_owned()
-        };
-        let (nodes, skipped) = crate::import::parse_nodes(data, &id)?;
-        let now = iso8601_now();
-        let source = Source {
-            id: id.clone(),
-            name: name.to_owned(),
-            url: raw_url.to_owned(),
+    ) -> Result<usize, String> {
+        let source = Source::from_data(
+            token()[..16].to_owned(),
+            name,
+            url,
+            data,
             interval_hours,
-            updated_at: now.clone(),
-            attempted_at: now,
-            error: String::new(),
-            usage: usage.to_owned(),
-            nodes,
-            skipped,
-        };
-        let Some(i) = self.sources.iter().position(|s| s.id == id) else {
-            self.sources.push(source);
-            return Ok(());
-        };
-        // Refresh: the whole current route must survive.
+            usage,
+        )?;
+        let count = source.nodes.len();
+        self.sources.push(source);
+        Ok(count)
+    }
+
+    /// Commit only if this exact source survived the unlocked fetch. Other
+    /// sources may have changed, and timestamps alone have second precision.
+    pub fn refresh_source(&mut self, expected: &Source, data: &[u8]) -> Result<(), String> {
+        let i = self
+            .sources
+            .iter()
+            .position(|s| s == expected)
+            .ok_or("来源在刷新期间已被修改或删除，未写入本次结果")?;
+        let source = Source::from_data(
+            expected.id.clone(),
+            &expected.name,
+            &expected.url,
+            data,
+            expected.interval_hours,
+            "refresh",
+        )?;
+        // A refresh must retain every hop of the current route.
         let route = if self.selected.is_empty() {
             Vec::new()
         } else {
@@ -377,7 +457,7 @@ impl Store {
 
     /// Removes one source by name, its nodes with it. The current route must
     /// not run through it: the owner applies another node first, the rule a
-    /// refresh follows too ([`Store::import`]). Answers how many nodes left.
+    /// refresh follows too ([`Store::refresh_source`]). Answers how many nodes left.
     pub fn remove_source(&mut self, name: &str) -> Result<usize, String> {
         let name = name.trim();
         // The bound every source name is created under; it also bounds what
@@ -417,13 +497,48 @@ impl Drop for StoreLock {
     }
 }
 
+enum LockMode {
+    Write,
+    Recover,
+    Check,
+}
+
+/// Gate checks must never wait behind a writer that is revoking the gate.
+pub fn try_with_store_lock<T>(
+    profile: &str,
+    f: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    let _guard = store_lock(profile, LockMode::Check)?;
+    f()
+}
+
 /// Takes the profile's store lock (an exclusive flock on `proxy/.lock`).
 #[allow(unsafe_code)] // libc::flock/close on our own private lock file
-fn store_lock(profile: &str) -> Result<StoreLock, String> {
+fn store_lock(profile: &str, mode: LockMode) -> Result<StoreLock, String> {
+    let check_pending = || {
+        if !matches!(mode, LockMode::Recover) {
+            creance_vm::config::require_proxy_settled(Path::new(profile))?;
+        }
+        if creance_vm::config::identity_pending(Path::new(profile)) {
+            return Err("身份切换记录需要核对，已停止修改代理配置。".to_owned());
+        }
+        Ok(())
+    };
+    check_pending()?;
     let d = dir(profile);
-    creance_vm::private::ensure_private_dir(&d).map_err(|e| e.to_string())?;
+    let checking = matches!(mode, LockMode::Check);
+    if checking {
+        if !std::fs::symlink_metadata(&d).is_ok_and(|m| m.is_dir()) {
+            return Err("代理目录不可用。".to_owned());
+        }
+    } else {
+        creance_vm::private::ensure_private_dir(&d).map_err(|e| e.to_string())?;
+    }
     let path = Path::new(&d).join(".lock");
+    use std::os::unix::fs::OpenOptionsExt;
     let file = std::fs::OpenOptions::new()
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .mode(0o600)
         .create(true)
         .write(true)
         .truncate(false)
@@ -431,51 +546,63 @@ fn store_lock(profile: &str) -> Result<StoreLock, String> {
         .map_err(|e| format!("cannot open store lock: {e}"))?;
     let fd = std::os::unix::io::IntoRawFd::into_raw_fd(file);
     unsafe {
-        if libc::flock(fd, libc::LOCK_EX) != 0 {
+        if libc::flock(fd, libc::LOCK_EX | if checking { libc::LOCK_NB } else { 0 }) != 0 {
             let err = std::io::Error::last_os_error();
             libc::close(fd);
             return Err(format!("cannot lock store: {err}"));
         }
     }
-    Ok(StoreLock { fd })
+    let guard = StoreLock { fd };
+    // A competing switch may have left a journal while we waited.
+    check_pending()?;
+    Ok(guard)
 }
 
 /// Runs `f` while holding the profile's store lock, serializing every
 /// load → modify → save sequence against the same profile (FINDING-014).
-/// Callers must not nest this: `select_and_apply` and `start_managed` lock
+/// Callers must not nest this: `select_with_revocation` and `start_with_revocation` lock
 /// internally, so wrap only their own unlocked steps.
 pub fn with_store_lock<T>(
     profile: &str,
     f: impl FnOnce() -> Result<T, String>,
 ) -> Result<T, String> {
-    let _guard = store_lock(profile)?;
+    let _guard = store_lock(profile, LockMode::Write)?;
     f()
+}
+
+/// Explicit, local-only recovery. Never restarts the proxy or replays a credential write.
+pub fn recover_revision(profile: &str, config_path: &str) -> Result<&'static str, String> {
+    crate::service::validate_profile_config(profile, config_path)?;
+    if !creance_vm::config::proxy_pending(Path::new(profile)) {
+        return Ok("没有待恢复的代理变更。");
+    }
+    let _guard = store_lock(profile, LockMode::Recover)?;
+    transaction::recover(profile, config_path, &transaction::System).map_err(|_| {
+        "无法确认代理恢复结果。请保留 proxy/pending-revision，核对原配置路径、两份文件和钥匙串，勿删除记录或重复应用。".to_owned()
+    })
 }
 
 /// The single source of truth for the private endpoint used by cage: the
 /// store must agree with config.json down to the revision.
 pub fn applied(profile: &str, endpoint: &str, revision: &str) -> Result<Store, String> {
     let store = load(profile)?;
-    if store.find(&store.selected).is_none() {
-        return Err("尚未选择代理节点，请在网络与代理中添加来源并选择节点".to_owned());
-    }
-    if revision.is_empty()
-        || store.revision.is_empty()
-        || revision != store.revision
-        || endpoint != store.endpoint()
-    {
-        return Err("代理节点尚未应用或配置不一致，请重新应用节点；外网保持关闭".to_owned());
-    }
-    store.route()?;
+    store.check_applied(endpoint, revision)?;
     Ok(store)
 }
 
 /// Applies the named (or hashed) node as the selected exit end-to-end: store
 /// selection, revision rotation, and the config.json fields that [`applied`]
 /// later verifies.
-pub fn select_and_apply(profile: &str, config_path: &str, node: &str) -> Result<Store, String> {
-    let _guard = store_lock(profile)?;
-    let mut store = load(profile)?;
+pub fn select_with_revocation(
+    profile: &str,
+    config_path: &str,
+    node: &str,
+    before_rotate: impl FnOnce() -> Result<(), String>,
+) -> Result<Store, String> {
+    crate::service::validate_profile_config(profile, config_path)?;
+    let _guard = store_lock(profile, LockMode::Write)?;
+    let mut revision = transaction::Revision::open(profile, config_path)?;
+    let store = &mut revision.store;
     let resolved = store
         .sources
         .iter()
@@ -484,8 +611,9 @@ pub fn select_and_apply(profile: &str, config_path: &str, node: &str) -> Result<
         .map(|n| n.id.clone())
         .ok_or_else(|| format!("节点 {node} 不存在于任何来源"))?;
     store.selected = resolved;
-    save_rotating_revision(profile, config_path, &mut store)?;
-    Ok(store)
+    store.route()?;
+    before_rotate()?;
+    revision.commit(true, &transaction::System)
 }
 
 /// Removes one source, its nodes with it, and applies that the way a
@@ -494,76 +622,38 @@ pub fn select_and_apply(profile: &str, config_path: &str, node: &str) -> Result<
 /// selection, the port and the rules, never the node list — so the caller
 /// is the one that stops and starts it. Refuses when the current route runs
 /// through that source.
-pub fn remove_source_and_apply(
+pub fn remove_with_revocation(
     profile: &str,
     config_path: &str,
     name: &str,
+    before_rotate: impl FnOnce() -> Result<(), String>,
 ) -> Result<usize, String> {
-    let _guard = store_lock(profile)?;
-    let mut store = load(profile)?;
+    crate::service::validate_profile_config(profile, config_path)?;
+    let _guard = store_lock(profile, LockMode::Write)?;
+    let mut revision = transaction::Revision::open(profile, config_path)?;
+    let store = &mut revision.store;
     let removed = store.remove_source(name)?;
-    save_rotating_revision(profile, config_path, &mut store)?;
+    before_rotate()?;
+    revision.commit(true, &transaction::System)?;
     Ok(removed)
-}
-
-/// Persists `store` with a rotated revision and writes that revision into the
-/// config. The pair must never disagree (see [`applied`]): the config is read
-/// before anything is written, and the store is rolled back when the config
-/// cannot be written. The caller holds the store lock.
-fn save_rotating_revision(
-    profile: &str,
-    config_path: &str,
-    store: &mut Store,
-) -> Result<(), String> {
-    store.revision = token();
-    // Load the config before touching the store: an unreadable config must
-    // never leave a half-applied selection behind (FINDING-014).
-    let mut config = creance_vm::config::load(config_path)?;
-    let previous = std::fs::read(Path::new(&dir(profile)).join("sources.json")).ok();
-    // keychain 引用形的 proxy_url 不得被真值回填覆盖——更新钥匙串
-    // 里的秘密本身，字段保持引用。失败则在任何持久化之前中止
-    // （keychain 已写而 config 回滚的残余 = applied 比对失败 =
-    // 闸保持关闭，安全方向）。
-    assign_endpoint(&mut config, &store.endpoint())?;
-    save(profile, store)?;
-    config.proxy_revision = store.revision.clone();
-    if let Err(e) = creance_vm::config::write_private_config(config_path, &config) {
-        // Roll the store back so applied() never sees a mismatched pair.
-        let path = Path::new(&dir(profile))
-            .join("sources.json")
-            .to_str()
-            .unwrap_or_default()
-            .to_owned();
-        match &previous {
-            Some(bytes) => {
-                let _ = write_private(&path, bytes);
-            }
-            None => {
-                let _ = std::fs::remove_file(&path);
-            }
-        }
-        return Err(format!("代理配置写入失败，选择已回滚：{e}"));
-    }
-    Ok(())
 }
 
 /// Starts the managed core for the profile's applied node. An already
 /// running, matching core is a no-op (no rotation, no gate disturbance) —
 /// the revision rotates only when a real restart is about to happen, so a
 /// stale record can never re-open a gate.
-pub fn start_managed(profile: &str, config_path: &str) -> Result<(), String> {
-    let _guard = store_lock(profile)?;
-    let mut config = creance_vm::config::load(config_path)?;
-    let existing = load(profile)?;
-    let core_running = crate::service::running(profile, &existing);
-    let mut relocated = existing.clone();
-    if !core_running && relocate_port_if_in_use(&mut relocated)? {
-        assign_endpoint(&mut config, &relocated.endpoint())?;
-        save(profile, &relocated)?;
-        creance_vm::config::write_private_config(config_path, &config)?;
-    }
-    let proxy_url = config.resolved_proxy_url()?;
-    let store = applied(profile, &proxy_url, &config.proxy_revision)?;
+pub fn start_with_revocation(
+    profile: &str,
+    config_path: &str,
+    before_rotate: impl FnOnce(u16) -> Result<(), String>,
+) -> Result<(), String> {
+    crate::service::validate_profile_config(profile, config_path)?;
+    let _guard = store_lock(profile, LockMode::Write)?;
+    let mut revision = transaction::Revision::open(profile, config_path)?;
+    let store = &mut revision.store;
+    let config = &revision.config;
+    store.check_applied(&config.resolved_proxy_url()?, &config.proxy_revision)?;
+    let core_running = crate::service::running(profile, store);
     // Fast path (Go proxyCommand): same physical binding and a running,
     // matching core means nothing to do.
     let config_yaml = creance_vm::paths::join(&dir(profile), "config.yaml");
@@ -572,12 +662,10 @@ pub fn start_managed(profile: &str, config_path: &str) -> Result<(), String> {
     if !physical.is_empty() && bound == physical && core_running {
         return Ok(());
     }
-    let mut store = store;
-    store.revision = token();
-    save(profile, &store)?;
-    config.proxy_revision = store.revision.clone();
-    creance_vm::config::write_private_config(config_path, &config)?;
-    crate::service::start(profile, &store)
+    let relocated = !core_running && relocate_port_if_in_use(store)?;
+    before_rotate(store.port)?;
+    let store = revision.commit(relocated, &transaction::System)?;
+    crate::service::start(profile, config_path, &store)
 }
 
 #[cfg(test)]
@@ -621,6 +709,91 @@ mod tests {
                 skipped: Vec::new(),
             }],
         }
+    }
+
+    #[test]
+    fn restore_keeps_route_preferences_but_requires_local_application() {
+        let root = std::env::temp_dir().join(format!("creance-restore-{}", token()));
+        let src = root.join("from");
+        let dst = root.join("to");
+        let (src, dst) = (src.to_str().unwrap(), dst.to_str().unwrap());
+        let mut original = store_with(
+            vec![node("via", "Transit", ""), node("out", "Exit", "")],
+            "out",
+            vec!["via".into(), "out".into()],
+        );
+        original.port = 42001;
+        original.sources[0].url = "https://example.invalid/sub".into();
+        save(src, &original).unwrap();
+        let path = Path::new(&dir(src)).join("sources.json");
+        let bytes = std::fs::read(&path).unwrap();
+        let decoded = decode_store(&bytes).unwrap();
+        assert_eq!(json!(decoded), json!(load(src).unwrap()));
+        let restored = decoded.for_restore().unwrap();
+        save(dst, &restored).unwrap();
+        let saved = load(dst).unwrap();
+        assert_eq!(json!(saved.sources), json!(original.sources));
+        assert_eq!(saved.selected, original.selected);
+        assert_eq!(saved.chain, original.chain);
+        assert_eq!(saved.route().unwrap(), ["via", "out"]);
+        assert_eq!(saved.port, DEFAULT_PORT);
+        assert_ne!(saved.auth, original.auth);
+        assert_ne!(saved.auth, decoded.for_restore().unwrap().auth);
+        assert!(saved.revision.is_empty());
+        assert!(applied(dst, &saved.endpoint(), &original.revision).is_err());
+        assert_eq!(std::fs::read(path).unwrap(), bytes);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn restore_accepts_no_selection_but_rejects_broken_routes() {
+        let root = std::env::temp_dir().join(format!("creance-routes-{}", token()));
+        let profile = root.to_str().unwrap();
+        let mut s = store_with(vec![node("out", "Exit", "missing")], "", vec![]);
+        let restore = |s: &Store| {
+            save(profile, s).unwrap();
+            load(profile).unwrap().for_restore()
+        };
+        assert!(restore(&s).is_ok());
+        s.chain = vec!["out".into()];
+        assert!(restore(&s).is_err(), "chain without selection");
+        s.selected = "out".into();
+        s.chain.insert(0, "missing".into());
+        assert!(restore(&s).is_err(), "missing explicit hop");
+        s.chain.clear();
+        assert!(restore(&s).is_err(), "missing implicit hop");
+        s.selected = "missing".into();
+        assert!(restore(&s).is_err(), "unknown selection");
+        let blank = store_with(vec![node("", "Empty ID", "")], "", vec![String::new()]);
+        assert!(restore(&blank).is_err(), "blank IDs cannot supply an exit");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn restore_decoding_matches_disk_validation_without_defaulting() {
+        let root = std::env::temp_dir().join(format!("creance-decode-{}", token()));
+        let profile = root.to_str().unwrap();
+        let fresh = load(profile).unwrap();
+        assert!(fresh.sources.is_empty());
+        assert_eq!(fresh.port, DEFAULT_PORT);
+        assert!(!root.exists());
+        let file = Path::new(&dir(profile)).join("sources.json");
+        for (field, value) in [
+            ("version", json!(2)),
+            ("port", json!(0)),
+            ("auth", json!("short")),
+        ] {
+            let mut bad = json!(fresh);
+            bad[field] = value;
+            let bytes = serde_json::to_vec(&bad).unwrap();
+            write_private(file.to_str().unwrap(), &bytes).unwrap();
+            assert_eq!(
+                decode_store(&bytes).unwrap_err(),
+                load(profile).unwrap_err()
+            );
+        }
+        assert!(decode_store(b"").is_err());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// A source with nothing but an id, a name and its nodes.
@@ -701,24 +874,24 @@ mod tests {
             ..Default::default()
         };
         let chain = "proxies:\n  - name: exit\n    type: ss\n    server: 1.2.3.4\n    port: 1\n    cipher: aes-128-gcm\n    password: x\n    dialer-proxy: transit\n  - name: transit\n    type: ss\n    server: 5.6.7.8\n    port: 1\n    cipher: aes-128-gcm\n    password: x\n";
-        s.import("src", "", chain.as_bytes(), "", 0, "").unwrap();
+        s.import_source("src", "", chain.as_bytes(), 0, "").unwrap();
         // Select the exit node (first in the chain, dials through transit).
         s.selected = s.sources[0].nodes[0].id.clone();
         let route = s.route().unwrap();
         assert_eq!(route.len(), 2, "{route:?}");
-        let (source_id, source_name) = (s.sources[0].id.clone(), s.sources[0].name.clone());
+        let expected = s.sources[0].clone();
 
         // A refresh whose payload loses the transit hop must be refused and
         // must leave the old source untouched.
         let losing = "proxies:\n  - name: exit\n    type: ss\n    server: 1.2.3.4\n    port: 1\n    cipher: aes-128-gcm\n    password: x\n";
         let err = s
-            .import(&source_name, "", losing.as_bytes(), &source_id, 0, "")
+            .refresh_source(&expected, losing.as_bytes())
             .expect_err("route hop dropped");
         assert!(err.contains("中转节点"), "{err}");
         assert_eq!(s.route().unwrap(), route, "route intact");
 
         // A refresh keeping every route hop succeeds.
-        s.import(&source_name, "", chain.as_bytes(), &source_id, 0, "")
+        s.refresh_source(&expected, chain.as_bytes())
             .expect("route preserved");
         assert_eq!(s.sources[0].nodes.len(), 2);
         assert_eq!(s.route().unwrap(), route);
@@ -768,6 +941,30 @@ mod tests {
     }
 
     #[test]
+    fn check_applied_uses_the_observed_store_even_when_disk_changes() {
+        let root = std::env::temp_dir().join(format!("creance-observed-store-{}", token()));
+        let profile = root.to_str().unwrap();
+        let mut saved = store_with(vec![node("out", "Exit", "")], "out", vec![]);
+        save(profile, &saved).unwrap();
+        let observed = load(profile).unwrap();
+        saved.revision = "rev-2".into();
+        save(profile, &saved).unwrap();
+        assert!(
+            observed
+                .check_applied(&observed.endpoint(), "rev-1")
+                .is_ok()
+        );
+        assert!(
+            observed
+                .check_applied(&observed.endpoint(), "rev-2")
+                .is_err()
+        );
+        assert!(applied(profile, &observed.endpoint(), "rev-1").is_err());
+        assert!(applied(profile, &observed.endpoint(), "rev-2").is_ok());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn applied_demands_consistency() {
         let tmp = std::env::temp_dir().join(format!("cage-applied-{}", std::process::id()));
         std::fs::create_dir_all(&tmp).unwrap();
@@ -811,7 +1008,7 @@ mod tests {
         let run = |name: &str, yaml: &str, profile: &str| -> Result<(), String> {
             with_store_lock(profile, || {
                 let mut s = load(profile)?;
-                s.import(name, "", yaml.as_bytes(), "", 0, "")?;
+                s.import_source(name, "", yaml.as_bytes(), 0, "")?;
                 save(profile, &s)
             })
         };
@@ -830,11 +1027,150 @@ mod tests {
         std::fs::remove_dir_all(&tmp).unwrap();
     }
 
-    /// select_and_apply (FINDING-014, part 2): a config that cannot be loaded
+    #[test]
+    fn interrupted_revision_blocks_reads_and_all_follow_up_writes() {
+        let tmp = std::env::temp_dir().join(token());
+        let profile = tmp.to_str().unwrap();
+        let cfg = tmp.join("custom.json");
+        let path = cfg.to_str().unwrap();
+        let store = store_with(vec![node("a", "Active", "")], "a", vec![]);
+        save(profile, &store).unwrap();
+        let config = creance_vm::config::default_config();
+        creance_vm::config::write_private_config(path, &config).unwrap();
+        let old = std::fs::read(&cfg).unwrap();
+        std::fs::create_dir(tmp.join("proxy/pending-revision")).unwrap();
+        assert!(load(profile).is_err());
+        assert!(creance_vm::config::load(path).is_err());
+        assert!(creance_vm::config::write_private_config(path, &config).is_err());
+        assert!(with_store_lock(profile, || Ok(())).is_err());
+        assert!(save(profile, &store).is_err());
+        assert!(select_with_revocation(profile, path, "a", || Ok(())).is_err());
+        assert_eq!(std::fs::read(cfg).unwrap(), old);
+        std::fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[test]
+    fn pending_identity_prevents_proxy_writes_before_taking_the_lock() {
+        let root = std::env::temp_dir().join(token());
+        std::fs::create_dir_all(root.join(creance_vm::config::IDENTITY_JOURNAL)).unwrap();
+        let profile = root.to_str().unwrap();
+        assert!(with_store_lock(profile, || Ok(())).is_err());
+        assert!(!root.join("proxy").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn selection_and_removal_reject_a_different_profiles_config() {
+        let tmp = std::env::temp_dir().join(token());
+        let profile = tmp.to_str().unwrap();
+        let config = creance_vm::paths::join(profile, "other/custom.json");
+        let mut store = store_with(vec![node("a", "Active", "")], "a", vec![]);
+        store
+            .sources
+            .push(source("spare", "Spare", vec![node("b", "Spare", "")]));
+        save(profile, &store).unwrap();
+        creance_vm::config::write_private_config(&config, &creance_vm::config::default_config())
+            .unwrap();
+        let before = std::fs::read(&config).unwrap();
+        let original = std::fs::read(tmp.join("proxy/sources.json")).unwrap();
+        assert!(select_with_revocation(profile, &config, "a", || Ok(())).is_err());
+        assert!(remove_with_revocation(profile, &config, "Spare", || Ok(())).is_err());
+        assert_eq!(std::fs::read(&config).unwrap(), before);
+        assert_eq!(
+            std::fs::read(tmp.join("proxy/sources.json")).unwrap(),
+            original
+        );
+        std::fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[test]
+    fn relocation_can_be_refused_before_either_file_changes() {
+        let tmp = std::env::temp_dir().join(token());
+        let profile = tmp.to_str().unwrap();
+        let config = creance_vm::paths::join(profile, "custom.json");
+        let occupied = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let mut store = store_with(vec![node("a", "Exit", "")], "a", vec![]);
+        store.port = occupied.local_addr().unwrap().port();
+        save(profile, &store).unwrap();
+        let mut cfg = creance_vm::config::default_config();
+        cfg.proxy_url = store.endpoint();
+        cfg.proxy_revision = store.revision.clone();
+        creance_vm::config::write_private_config(&config, &cfg).unwrap();
+        let before = std::fs::read(&config).unwrap();
+        let result = start_with_revocation(profile, &config, |port| {
+            assert_ne!(port, store.port);
+            Err("active daemon".to_owned())
+        });
+        assert_eq!(result.unwrap_err(), "active daemon");
+        assert_eq!(
+            std::fs::read(tmp.join("proxy/sources.json")).unwrap(),
+            encode_store(&store).unwrap()
+        );
+        assert_eq!(std::fs::read(&config).unwrap(), before);
+        std::fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[test]
+    fn invalid_selection_cannot_relocate_or_rewrite_the_config_on_start() {
+        let tmp = std::env::temp_dir().join(token());
+        let profile = tmp.to_str().unwrap();
+        let config = creance_vm::paths::join(profile, "custom.json");
+        let occupied = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let mut store = store_with(vec![], "", vec![]);
+        store.port = occupied.local_addr().unwrap().port();
+        save(profile, &store).unwrap();
+        creance_vm::config::write_private_config(&config, &creance_vm::config::default_config())
+            .unwrap();
+        let before = std::fs::read(&config).unwrap();
+        assert!(start_with_revocation(profile, &config, |_| panic!("invalid selection")).is_err());
+        assert_eq!(load(profile).unwrap().port, store.port);
+        assert_eq!(std::fs::read(&config).unwrap(), before);
+        std::fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[test]
+    fn selection_rejects_chain_conflict_before_changing_either_file() {
+        let tmp = std::env::temp_dir().join(format!("creance-select-{}", token()));
+        let profile = tmp.to_str().unwrap();
+        let config = creance_vm::paths::join(profile, "config.json");
+        let path = tmp.join("proxy/sources.json");
+        let original = store_with(
+            vec![
+                node("via", "Transit", ""),
+                node("out", "Exit", ""),
+                node("other", "Other", ""),
+            ],
+            "out",
+            vec!["via".into(), "out".into()],
+        );
+        save(profile, &original).unwrap();
+        creance_vm::config::write_private_config(&config, &creance_vm::config::default_config())
+            .unwrap();
+        let before_store = std::fs::read(&path).unwrap();
+        let before_config = std::fs::read(&config).unwrap();
+        let Err(err) = select_with_revocation(profile, &config, "Other", || Ok(())) else {
+            panic!("accepted an exit that conflicts with the saved chain");
+        };
+        assert!(err.contains("代理链"), "{err}");
+        assert_eq!(std::fs::read(&path).unwrap(), before_store);
+        assert_eq!(std::fs::read(&config).unwrap(), before_config);
+        select_with_revocation(profile, &config, "Exit", || Ok(())).unwrap();
+        let applied_config = creance_vm::config::load(&config).unwrap();
+        let current = applied(
+            profile,
+            &applied_config.proxy_url,
+            &applied_config.proxy_revision,
+        )
+        .unwrap();
+        assert_eq!(current.route().unwrap(), original.chain);
+        std::fs::remove_dir_all(tmp).unwrap();
+    }
+
+    /// select_with_revocation (FINDING-014, part 2): a config that cannot be loaded
     /// must leave the store untouched — no selected/revision written that
     /// applied() would then refuse.
     #[test]
-    fn select_and_apply_leaves_store_untouched_when_config_is_unreadable() {
+    fn select_with_revocation_leaves_store_untouched_when_config_is_unreadable() {
         let tmp = std::env::temp_dir().join(format!("cage-c1b-{}", std::process::id()));
         std::fs::create_dir_all(&tmp).unwrap();
         let profile = tmp.to_string_lossy().into_owned();
@@ -843,7 +1179,7 @@ mod tests {
         save(&profile, &s).unwrap();
         let config_path = creance_vm::paths::join(&profile, "missing.json");
         assert!(
-            select_and_apply(&profile, &config_path, "exit").is_err(),
+            select_with_revocation(&profile, &config_path, "exit", || Ok(())).is_err(),
             "unreadable config must fail the select"
         );
         let after = load(&profile).unwrap();
@@ -897,11 +1233,11 @@ mod tests {
         );
     }
 
-    /// remove_source_and_apply is a selection's equal: the revision turns up
+    /// remove_with_revocation is a selection's equal: the revision turns up
     /// in the config, and a config that cannot be read leaves the source in
     /// place with the revision it had.
     #[test]
-    fn remove_source_and_apply_rotates_the_revision_or_leaves_everything() {
+    fn remove_with_revocation_rotates_the_revision_or_leaves_everything() {
         let tmp = std::env::temp_dir().join(format!("cage-rm-{}", std::process::id()));
         std::fs::create_dir_all(&tmp).unwrap();
         let profile = tmp.to_string_lossy().into_owned();
@@ -911,7 +1247,7 @@ mod tests {
         save(&profile, &s).unwrap();
         let missing = creance_vm::paths::join(&profile, "missing.json");
         assert!(
-            remove_source_and_apply(&profile, &missing, "Spare").is_err(),
+            remove_with_revocation(&profile, &missing, "Spare", || Ok(())).is_err(),
             "an unreadable config must fail the removal"
         );
         let after = load(&profile).unwrap();
@@ -924,11 +1260,11 @@ mod tests {
         )
         .unwrap();
         assert!(
-            remove_source_and_apply(&profile, &config_path, "Test Source").is_err(),
+            remove_with_revocation(&profile, &config_path, "Test Source", || Ok(())).is_err(),
             "the exit's source stays, config or no config"
         );
         assert_eq!(
-            remove_source_and_apply(&profile, &config_path, "Spare").unwrap(),
+            remove_with_revocation(&profile, &config_path, "Spare", || Ok(())).unwrap(),
             1
         );
         let after = load(&profile).unwrap();

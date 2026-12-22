@@ -1,7 +1,7 @@
 import { createRoot } from 'react-dom/client';
-import { ConfigRepair, FirstRun } from './FirstRun';
+import { ConfigRepair, FirstRun, OperationReview } from './FirstRun';
 import type { StatusResponse } from '../api/types.gen';
-import { apiGet } from '../api/client';
+import { pendingOperation, readWithTimeout, recentHistory, reviewOperation } from '../api/operations';
 import '../ui/tokens.css';
 import './first-run.css';
 
@@ -13,7 +13,13 @@ async function boot() {
   // itself is not executing (not a first-run logic problem).
   root.render(<div style={{ padding: 40, color: '#f2f2f4', fontSize: 14 }}>creance booting…</div>);
   try {
-    const status = await apiGet<StatusResponse>('/api/status');
+    const pending = pendingOperation();
+    if (pending) {
+      const [summary, recent] = await Promise.all([reviewOperation(pending), recentHistory()]);
+      root.render(<OperationReview summary={summary} recent={recent} />);
+      return;
+    }
+    const status = await readWithTimeout<StatusResponse>('/api/status');
     if (status?.config_error) {
       root.render(<ConfigRepair error={status.config_error} />);
       return;
@@ -29,7 +35,7 @@ async function boot() {
       return;
     }
     if (!status.first_run) throw new Error('首启状态响应不完整');
-    root.render(<FirstRun view={status.first_run} />);
+    root.render(<FirstRun view={status.first_run} recent={await recentHistory()} />);
   } catch (e) {
     root.render(
       <main style={{ padding: 'var(--sp-8)' }}>

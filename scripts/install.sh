@@ -1,6 +1,6 @@
 #!/bin/sh
 # creance installer — build and install into ~/.local/bin (or $PREFIX).
-# Fetches the bundled mihomo core when missing. Idempotent.
+# Install an already downloaded core, leaving any installed core in place.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -21,8 +21,8 @@ if ! command -v cargo >/dev/null 2>&1; then
 fi
 
 echo "== building creance (release) =="
-cargo build --release
-install -m 0755 target/release/creance "$BIN_DIR/creance"
+cargo build --locked --release -p creance
+install -m 0755 "${CARGO_TARGET_DIR:-target}/release/creance" "$BIN_DIR/creance"
 
 # Bundled core: creance looks next to the binary and in ../proxy-core/
 # (core_path's second candidate), so the prefix layout must match it.
@@ -31,7 +31,8 @@ if [ ! -x "$CORE_DIR/mihomo" ] && [ -x target/proxy-core/mihomo ]; then
     mkdir -p "$CORE_DIR"
     install -m 0755 target/proxy-core/mihomo "$CORE_DIR/mihomo"
     echo "note: installed target/proxy-core/mihomo -> $CORE_DIR"
-    echo "      (if it is missing, run: scripts/fetch-proxy-core.sh first)"
+elif [ ! -x "$CORE_DIR/mihomo" ]; then
+    echo "note: no bundled core. For managed proxy support run sh scripts/fetch-proxy-core.sh and reinstall." >&2
 fi
 
 echo

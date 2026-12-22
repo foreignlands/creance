@@ -15,8 +15,6 @@ publish = false
 #      应拒（409 → close）。
 #   H3 grant 绑定时间源边界（可达侧）：created_at 未来/过期/为 0/缺字段。
 #      不可达侧（系统时钟 ≤ epoch 使 now=0）只能逻辑推演，另行记录。
-#   H4 record token 字段被同 uid 外部改写：客户端 403 死锁是否自愈
-#      （up 的 spawn_daemon 去重是否放行死锁守护）。
 [dependencies]
 creance = { path = "../../../crates/creance" }
 creance-gate = { path = "../../../crates/creance-gate" }

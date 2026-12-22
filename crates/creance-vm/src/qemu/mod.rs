@@ -19,6 +19,7 @@ use crate::paths;
 use crate::pidfile;
 use crate::vm::{self, SetupOptions, SshTarget};
 use serde::{Deserialize, Serialize};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 
 /// The QEMU backend runs x86_64 Linux guests on x86_64 hosts only (KVM is
@@ -172,6 +173,32 @@ pub fn load_instance(profile: &str, instance: &str) -> Result<Instance, String> 
     Ok(inst)
 }
 
+/// Fail early, including on a dangling link or an unreadable parent.
+/// Callers must still claim the name exclusively at publication time.
+fn require_unused_path(path: &Path) -> Result<(), String> {
+    match path.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Ok(_) => Err(format!("目标已存在，拒绝覆盖：{}", path.display())),
+        Err(e) => Err(format!("无法确认目标是否可用：{}（{e}）", path.display())),
+    }
+}
+
+/// Setup passes the path to a single-quoted guest mount script. Each
+/// boot also puts it in a comma-separated QEMU -fsdev option list.
+/// Reject ambiguous paths without rewriting the instance or workspace.
+pub fn checked_workspace(workspace: &str) -> Result<&str, String> {
+    if workspace.is_empty() || !crate::paths::is_abs(workspace) {
+        return Err("workspace must be an absolute host directory".to_owned());
+    }
+    if workspace.contains('\'') {
+        return Err("workspace 路径含单引号，guest 挂载脚本无法安全引用".to_owned());
+    }
+    if workspace.contains(',') {
+        return Err("QEMU 工作区路径含逗号，无法安全共享。请使用不含逗号的工作区。".to_owned());
+    }
+    Ok(workspace)
+}
+
 /// Creates the instance: base image (downloaded + verified once per
 /// profile), ssh keypair, NoCloud seed, qcow2 overlay, and the
 /// `instance.json` record. Nothing boots here.
@@ -180,35 +207,52 @@ pub fn setup_instance(
     instance: &str,
     options: &SetupOptions,
 ) -> Result<i32, String> {
+    setup_with_images(profile, instance, options, profile, false)
+}
+
+/// Build in a private staging profile. The backing file must keep its
+/// permanent absolute path when the instance directory is later moved.
+/// Never download a different base under an existing overlay.
+pub fn setup_with_images(
+    profile: &str,
+    instance: &str,
+    options: &SetupOptions,
+    image_profile: &str,
+    require_cached: bool,
+) -> Result<i32, String> {
     runner::require_tools()?;
     if ARCH == "unsupported" {
         return Err("QEMU 后端当前仅支持 x86_64 Linux 主机".to_owned());
     }
-    // Validate the arguments BEFORE the ~600 MB image download: the 9p
-    // share is handed to qemu by path (a missing dir makes the fsdev
-    // refuse to start), and the guest mount script quotes the path in
-    // single quotes — a quote in the path would break provisioning.
-    if options.workspace.is_empty() || !crate::paths::is_abs(&options.workspace) {
-        return Err("workspace must be an absolute host directory".to_owned());
-    }
-    if options.workspace.contains('\'') {
-        return Err(format!(
-            "workspace 路径含单引号，guest 挂载脚本无法安全引用：{}",
-            options.workspace
-        ));
-    }
+    checked_workspace(&options.workspace)?;
     let dir = instance_dir(profile, instance);
+    require_unused_path(Path::new(&dir))?;
     let state = vm::state_dir(profile);
     // Two-layer access control: every state parent is owner-only too —
     // the profile dir's 0700 already fences it, this is defense-in-depth.
     crate::private::ensure_private_dir(&state).map_err(|e| e.to_string())?;
     crate::private::ensure_private_dir(&vm::instances_root(profile)).map_err(|e| e.to_string())?;
     vm::write_setup_progress(profile, "downloading-image");
-    image::ensure_base_image(&state)?;
+    let images = vm::state_dir(image_profile);
+    let base = image::base_image_path(&images, ARCH);
+    if require_cached {
+        if !Path::new(&base)
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file() && m.len() > 0)
+        {
+            return Err("原基础镜像缺失或异常，拒绝下载替代镜像。".into());
+        }
+    } else {
+        image::ensure_base_image(&images)?;
+    }
     vm::write_setup_progress(profile, "creating-disk");
     std::fs::create_dir_all(&options.workspace).map_err(|e| e.to_string())?;
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    crate::private::ensure_private_dir(&dir).map_err(|e| e.to_string())?;
+    // A partial setup can already have a disk but no instance.json. Never
+    // reuse its directory, even if it appeared during the image download.
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&dir)
+        .map_err(|e| format!("无法新建实例目录 {dir}：{e}"))?;
     let key = runner::ensure_keypair(&dir)?;
 
     let port = runner::free_localhost_port()?;
@@ -217,7 +261,6 @@ pub fn setup_instance(
     let meta_data = provision::meta_data(&inst.instance_id, &options.guest.hostname);
     seed::build(std::path::Path::new(&dir), &user_data, &meta_data)?;
 
-    let base = image::base_image_path(&state, ARCH);
     let disk = image::overlay_path(&dir);
     image::create_overlay(&base, &disk, options.disk_gib)?;
 
@@ -280,6 +323,12 @@ pub fn up(profile: &str, instance: &str, intent: &crate::runtime::BootRuntimeInt
             return 1;
         }
     };
+    // Reject an ambiguous saved path before creating the up lock or
+    // relocating the SSH port. Status and stop still accept old records.
+    if let Err(e) = checked_workspace(&inst.workspace) {
+        eprintln!("{e}");
+        return 1;
+    }
     let dir = instance_dir(profile, instance);
     let pid_file = paths::join(&dir, "qemu.pid");
     let _lock = match instance_up_lock(&dir) {
@@ -385,7 +434,7 @@ pub fn up(profile: &str, instance: &str, intent: &crate::runtime::BootRuntimeInt
     match vm::guest_script(profile, instance, &check) {
         Ok(out) if out.contains("mount-ok") => 0,
         Ok(out) => {
-            eprintln!("guest 工作区未挂载（{out:?}）——请 creance stop 后 creance setup 重建环境");
+            eprintln!("guest 工作区未挂载（{out:?}），请保留原盘并核对工作区目录与挂载设置");
             if we_started {
                 let _ = runner::stop(&dir);
             }
@@ -656,6 +705,89 @@ pub fn instance_running(profile: &str, instance: &str) -> bool {
     qemu_alive(&vm::instances_root(profile), instance)
 }
 
+/// Missing and unreadable records are different. In particular, a broken
+/// link, pipe or directory in place of a pid file is never a clean stop.
+fn regular_record(path: &Path) -> Option<bool> {
+    match path.symlink_metadata() {
+        Ok(meta) if meta.is_file() => Some(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(false),
+        _ => None,
+    }
+}
+
+/// Forced shutdown can leave the QMP socket inode behind. On Linux a
+/// datagram probe cannot enter a stream listener's accept queue or send
+/// QMP commands. An unbound inode refuses it; all other errors (including
+/// a live stream's type mismatch) are inconclusive.
+fn qmp_inactive(path: &Path) -> bool {
+    use std::os::unix::{fs::FileTypeExt, net::UnixDatagram};
+    match path.symlink_metadata() {
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+        Ok(meta) if meta.file_type().is_socket() => UnixDatagram::unbound()
+            .and_then(|sock| sock.connect(path))
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::ConnectionRefused),
+        _ => false,
+    }
+}
+
+/// A read-only observation for status and operations requiring a proven
+/// stop. Do not use the legacy pid-only fallback, reap children, or clean
+/// up records here. The caller serializes any subsequent lifecycle change.
+pub(crate) fn observed_running(profile: &str, instance: &str) -> Option<bool> {
+    use rustix::fs::{FlockOperation, flock};
+    let dir = instance_dir(profile, instance);
+    let root = Path::new(&dir);
+    let disk = image::overlay_path(&dir);
+    if !root.symlink_metadata().ok()?.is_dir()
+        || !regular_record(Path::new(&instance_file(profile, instance)))?
+        || load_instance(profile, instance).ok()?.name != instance
+        || !regular_record(Path::new(&disk))?
+        || std::fs::File::open(disk).ok()?.metadata().ok()?.len() == 0
+    {
+        return None;
+    }
+
+    // up holds this lock before spawning and until the pid has been
+    // published. A fresh, never-started instance has no lock file.
+    let lock = root.join(".up.lock");
+    let guard = if regular_record(&lock)? {
+        let file = std::fs::File::open(&lock).ok()?;
+        flock(&file, FlockOperation::NonBlockingLockShared).ok()?;
+        Some(file)
+    } else {
+        None
+    };
+    let pid = root.join("qemu.pid");
+    let contract = regular_record(Path::new(&crate::runtime::boot_contract_path(&dir)))?;
+    if !regular_record(&pid)? {
+        // If the first up created the lock during this observation, we
+        // sampled without holding it and must retry on a later query.
+        return (!contract
+            && qmp_inactive(&root.join("qmp.sock"))
+            && (guard.is_some() || !regular_record(&lock)?))
+        .then_some(false);
+    }
+    let entry = pidfile::load(pid.to_str()?)?;
+    if entry.pid <= 0 || entry.started.is_empty() {
+        return None;
+    }
+    if contract {
+        let boot = crate::runtime::load_boot_contract(&dir)?;
+        if boot.backend != crate::runtime::BackendKind::QemuKvm.as_str()
+            || boot.pid != entry.pid
+            || boot.started != entry.started
+        {
+            return None;
+        }
+    }
+    // Zombies still have a start token. Read the state after the last
+    // ')' in comm without harvesting a child owned by another caller.
+    let stat = std::fs::read_to_string(format!("/proc/{}/stat", entry.pid)).ok()?;
+    let state = stat.rsplit_once(')')?.1.split_whitespace().next()?;
+    (!matches!(state, "Z" | "X" | "x") && pidfile::process_start_token(entry.pid) == entry.started)
+        .then_some(true)
+}
+
 fn qemu_alive(root: &str, instance: &str) -> bool {
     let pid_file = paths::join(root, &format!("{instance}/qemu.pid"));
     pidfile::alive(&pid_file)
@@ -670,6 +802,135 @@ pub fn declared_mounts(profile: &str, instance: &str) -> Result<Vec<String>, Str
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    // Isolate PATH in a child test process. No host tools, downloads or VM
+    // launches, even if a regression takes setup past its directory check.
+    pub(super) fn with_fake_tools(check: impl FnOnce(&Path)) {
+        use std::{env, fs};
+        if let Some(root) = env::var_os("CREANCE_QEMU_TEST_ROOT") {
+            assert_eq!(env::var_os("PATH").as_ref(), Some(&root));
+            assert_eq!(env::current_dir().unwrap(), Path::new(&root));
+            check(Path::new(&root));
+            fs::write("checked", []).unwrap();
+            return;
+        }
+        let root = env::temp_dir().join(format!("qemu-create-{}", crate::token()));
+        fs::create_dir(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        for tool in [runner::qemu_binary(), "ssh", "curl", "pgrep"] {
+            fs::write(root.join(tool), []).unwrap();
+        }
+        let stub = |name: &str, body: &str| {
+            let path = root.join(name);
+            fs::write(&path, format!("#!/bin/sh\nset -eu\n{body}\n")).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+        };
+        stub("ssh-keygen", ": > keygen-called; exit 1");
+        stub(
+            "qemu-img",
+            r#"
+            printf new > "$6"
+            case "$5" in
+                *failed*) exit 1 ;;
+                *racing*) printf concurrent > disk.qcow2 ;;
+            esac
+        "#,
+        );
+        let output = std::process::Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                std::thread::current().name().unwrap(),
+                "--nocapture",
+            ])
+            .env("CREANCE_QEMU_TEST_ROOT", &root)
+            .env("PATH", &root)
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        let passed = output.status.success() && root.join("checked").exists();
+        fs::remove_dir_all(&root).unwrap();
+        assert!(passed, "{}", String::from_utf8_lossy(&output.stderr));
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn workspace_share_rejects_commas_before_setup_creates_state() {
+        with_fake_tools(|root| {
+            let profile = root.to_str().unwrap();
+            let mut opts = options();
+            opts.workspace = paths::join(profile, "research,2026");
+            let err = setup_with_images(profile, "fresh", &opts, profile, true).unwrap_err();
+            assert!(err.contains("逗号"), "{err}");
+            assert!(!Path::new(&vm::state_dir(profile)).exists());
+            assert!(!Path::new(&opts.workspace).exists());
+        });
+    }
+
+    #[test]
+    fn workspace_share_rejects_ambiguous_boot_but_keeps_stop_available() {
+        with_fake_tools(|root| {
+            let profile = root.to_str().unwrap();
+            let name = "ws-old";
+            let dir = std::path::PathBuf::from(instance_dir(profile, name));
+            let mut opts = options();
+            opts.workspace = paths::join(profile, "research,2026");
+            let marker = instance_file(profile, name);
+            let record = serde_json::to_vec(&Instance::new(name, &opts, 0)).unwrap();
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(&marker, &record).unwrap();
+            std::fs::write(dir.join("disk.qcow2"), b"existing").unwrap();
+
+            assert_eq!(
+                up(
+                    profile,
+                    name,
+                    &crate::runtime::BootRuntimeIntent::production()
+                ),
+                1
+            );
+            assert!(!dir.join(".up.lock").exists());
+            assert_eq!(stop_vm(profile, name), 0);
+            assert!(vm::instance_stopped(profile, name));
+            assert_eq!(std::fs::read(&marker).unwrap(), record);
+            assert_eq!(std::fs::read(dir.join("disk.qcow2")).unwrap(), b"existing");
+        });
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn create_only_claims_a_new_private_instance_directory() {
+        with_fake_tools(|root| {
+            use std::fs;
+            let profile = root.to_str().unwrap();
+            let base = image::base_image_path(&vm::state_dir(profile), ARCH);
+            fs::create_dir_all(Path::new(&base).parent().unwrap()).unwrap();
+            fs::write(&base, b"cached").unwrap();
+            let mut opts = options();
+            opts.workspace = paths::join(profile, "workspace");
+            let existing = instance_dir(profile, "old");
+            fs::create_dir_all(&existing).unwrap();
+            fs::set_permissions(&existing, fs::Permissions::from_mode(0o750)).unwrap();
+            let disk = image::overlay_path(&existing);
+            fs::write(&disk, b"existing").unwrap();
+            assert!(setup_instance(profile, "old", &opts).is_err());
+            assert!(
+                !root.join("keygen-called").exists(),
+                "setup reused an existing instance"
+            );
+            assert_eq!(
+                fs::metadata(&existing).unwrap().permissions().mode() & 0o777,
+                0o750
+            );
+            assert_eq!(fs::read(&disk).unwrap(), b"existing");
+
+            // Fresh setup reaches the stand-in key generator, which stops it.
+            assert!(setup_instance(profile, "fresh", &opts).is_err());
+            assert!(root.join("keygen-called").exists());
+            let fresh = fs::metadata(instance_dir(profile, "fresh")).unwrap();
+            assert_eq!(fresh.permissions().mode() & 0o777, 0o700);
+        });
+    }
 
     fn options() -> SetupOptions {
         SetupOptions {
@@ -698,6 +959,136 @@ mod tests {
         // Every setup mints a fresh cloud-init instance-id.
         let other = Instance::new("ws-0123abcd", &options(), 40022);
         assert_ne!(inst.instance_id, other.instance_id);
+    }
+
+    fn observation_fixture() -> (String, &'static str, std::path::PathBuf) {
+        use std::fs;
+        let root = std::env::temp_dir().join(format!("vm-{}", &crate::token()[..12]));
+        let profile = root.to_str().unwrap();
+        let name = "ws-observe";
+        let dir = std::path::PathBuf::from(instance_dir(profile, name));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            instance_file(profile, name),
+            serde_json::to_vec(&Instance::new(name, &options(), 40022)).unwrap(),
+        )
+        .unwrap();
+        fs::write(dir.join("disk.qcow2"), b"guest").unwrap();
+        (profile.to_owned(), name, dir)
+    }
+
+    #[test]
+    fn observed_vm_status_requires_coherent_pid_and_stop_evidence() {
+        use std::fs;
+        let (profile, name, dir) = observation_fixture();
+        let status = || vm::instance_facts(&profile, name).map(|facts| facts.running);
+        assert_eq!(status(), Some(false));
+        assert!(vm::instance_stopped(&profile, name));
+        assert!(
+            !dir.join(".up.lock").exists(),
+            "reads must not create a lock"
+        );
+
+        let pid = dir.join("qemu.pid");
+        let own = std::process::id() as i32;
+        for contents in [
+            "invalid".to_owned(),
+            own.to_string(),
+            format!(r#"{{"pid":{own},"started":"wrong"}}"#),
+            r#"{"pid":2147483647,"started":"100"}"#.to_owned(),
+            r#"{"pid":0,"started":"100"}"#.to_owned(),
+        ] {
+            fs::write(&pid, &contents).unwrap();
+            assert_eq!(status(), None, "{contents}");
+            assert!(!vm::instance_stopped(&profile, name));
+            assert_eq!(fs::read_to_string(&pid).unwrap(), contents);
+        }
+        pidfile::write(pid.to_str().unwrap(), own).unwrap();
+        assert_eq!(status(), Some(true));
+        assert!(!vm::instance_stopped(&profile, name));
+        let mut boot = crate::runtime::BootContract {
+            version: 1,
+            backend: crate::runtime::BackendKind::QemuKvm.as_str().into(),
+            network_mode: "nat".into(),
+            control_transport: "ip".into(),
+            pid: own,
+            started: pidfile::process_start_token(own),
+            recorded_at: 1,
+        };
+        crate::runtime::write_boot_contract(dir.to_str().unwrap(), &boot).unwrap();
+        assert_eq!(status(), Some(true));
+        boot.started.push('0');
+        crate::runtime::write_boot_contract(dir.to_str().unwrap(), &boot).unwrap();
+        assert_eq!(status(), None);
+        fs::write(dir.join("boot-contract.json"), b"invalid").unwrap();
+        assert_eq!(status(), None);
+        assert!(vm::instance_running(&profile, name));
+        fs::remove_file(dir.join("boot-contract.json")).unwrap();
+        fs::remove_file(&pid).unwrap();
+        fs::create_dir(&pid).unwrap();
+        assert_eq!(status(), None);
+        fs::remove_dir(&pid).unwrap();
+        std::os::unix::fs::symlink("missing", &pid).unwrap();
+        assert_eq!(status(), None);
+        fs::remove_file(&pid).unwrap();
+
+        for evidence in ["qmp.sock", "boot-contract.json"] {
+            let path = dir.join(evidence);
+            fs::write(&path, b"orphaned").unwrap();
+            assert_eq!(status(), None, "{evidence}");
+            fs::remove_file(path).unwrap();
+        }
+        assert_eq!(status(), Some(false));
+        fs::remove_file(dir.join("disk.qcow2")).unwrap();
+        assert_eq!(status(), None);
+        fs::remove_dir_all(&profile).unwrap();
+        assert_eq!(status(), None);
+    }
+
+    #[test]
+    fn observed_vm_status_during_spawn_is_unknown_without_a_pid() {
+        let (profile, name, dir) = observation_fixture();
+        let lock = instance_up_lock(dir.to_str().unwrap()).unwrap();
+        assert_eq!(vm::instance_facts(&profile, name), None);
+        drop(lock);
+        assert!(vm::instance_stopped(&profile, name));
+        std::fs::remove_dir_all(profile).unwrap();
+    }
+
+    #[test]
+    fn observed_vm_status_allows_stopped_after_shutdown_leaves_an_unbound_socket() {
+        use std::os::unix::net::UnixListener;
+        // Run alone in a child. A sibling test spawning a process can
+        // transiently inherit the listener even with close-on-exec.
+        with_fake_tools(|_| {
+            let (profile, name, dir) = observation_fixture();
+            let path = dir.join("qmp.sock");
+            let listener = UnixListener::bind(&path).unwrap();
+            listener.set_nonblocking(true).unwrap();
+            assert_eq!(vm::instance_facts(&profile, name), None);
+            assert_eq!(
+                listener.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+            // Model the extra listener reference held between fork and exec
+            // by a different test spawning a child.
+            let inherited = listener.try_clone().unwrap();
+            drop(listener);
+
+            // Simulate a process already gone by the time stop checks it.
+            let pid = dir.join("qemu.pid");
+            let contract = dir.join("boot-contract.json");
+            std::fs::write(&pid, r#"{"pid":2147483647,"started":"100"}"#).unwrap();
+            std::fs::write(&contract, b"leftover").unwrap();
+            assert_eq!(vm::instance_facts(&profile, name), None);
+            runner::stop(dir.to_str().unwrap()).unwrap();
+            assert!(!pid.exists() && !contract.exists());
+            assert_eq!(vm::instance_facts(&profile, name), None);
+            drop(inherited);
+            assert!(vm::instance_stopped(&profile, name));
+            assert!(path.exists(), "status left the socket inode alone");
+            std::fs::remove_dir_all(profile).unwrap();
+        });
     }
 
     #[test]

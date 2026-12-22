@@ -1,6 +1,6 @@
 //! R9 探针：night-10 修复面纯回归（HEAD 35a02f8 / v0.5.4）。
 //! 运行：`cargo run --release`（仓库根，.toolchain 环境）。
-//! H1 形状在环 / H2 stamp 矩阵 / H3 事务库侧件 / H4 fail-open 输入 / H5 白名单。
+//! H1 形状在环 / H2 stamp 矩阵 / H4 fail-open 输入 / H5 白名单。
 
 use std::io::{Read, Write};
 use std::os::unix::net::UnixListener;
@@ -11,7 +11,6 @@ fn main() {
     println!("=== R9 regression: night-10 faces @ v0.5.4 ===");
     h1_rules_shape();
     h2_stamp_matrix();
-    h3_transactional_pieces();
     h4_failopen_inputs();
     h5_whitelist_injection();
     println!("=== done ===");
@@ -231,96 +230,6 @@ fn h2_stamp_matrix() {
         "h2.5 stamp=空文件                           预测=Escaped       实际={:?}  {}",
         fp_probe(&profile, &config_path),
         if matches!(fp_probe(&profile, &config_path), creance::escape::Outcome::Escaped(_)) { "PASS（空 stamp fail-closed，与缺失的 fail-open 不对称）" } else { "FAIL" }
-    );
-    let _ = std::fs::remove_dir_all(&profile);
-}
-
-// ---------------------------------------------------------------- H3
-
-fn gate_record_fixture(profile: &str, socket_path: &str) -> String {
-    // instance dir + cage-gate.json（0600，GateClient::open 的私文检查）。
-    let instance = creance_vm::vm::instance_name(
-        &profile,
-        &creance_vm::vm::environment_dir(&profile),
-    );
-    let dir = creance_vm::paths::join(&creance_vm::vm::lima_home(&profile), &instance);
-    std::fs::create_dir_all(&dir).unwrap();
-    let record = serde_json::json!({
-        "socket": socket_path,
-        "token": creance_vm::token(),
-        "run_id": creance_vm::token()[..32].to_owned(),
-    });
-    let path = creance_vm::paths::join(&dir, "cage-gate.json");
-    std::fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-    }
-    dir
-}
-
-fn h3_transactional_pieces() {
-    println!("\n-- H3 F-047 修复面：事务性库侧件（CLI 顺序=close 先行且致命，见 main.rs:598-601）--");
-
-    // h3.1 活 socket 但拒绝命令的假守护 → close_gates=Err（CLI `?` 中止 select）
-    let (profile, _) = fresh_cage_profile("h3a");
-    let sock = creance_vm::paths::join(&profile, "stubborn.sock");
-    let listener = UnixListener::bind(&sock).unwrap();
-    let h = std::thread::spawn(move || {
-        listener.set_nonblocking(true).unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        loop {
-            if std::time::Instant::now() > deadline {
-                return;
-            }
-            match listener.accept() {
-                Ok((s, _)) => drop(s), // 接受连接后立即断开：close 命令得不到应答
-                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(std::time::Duration::from_millis(20));
-                }
-                Err(_) => return,
-            }
-        }
-    });
-    std::thread::sleep(std::time::Duration::from_millis(100));
-    let _ = gate_record_fixture(&profile, &sock);
-    let r = creance_gate::gate::close_gates(&profile);
-    println!(
-        "h3.1 假守护拒绝 close 命令                  预测=Err（select 不落地） 实际={:?}  {}",
-        r.as_ref().map(|_| "Ok").map_err(|e| e.clone()).ok(),
-        if r.is_err() { "PASS" } else { "FAIL" }
-    );
-    drop(h);
-
-    // h3.2 死记录 → Ok + 就地清理（F-029 路径，不阻塞 select）
-    let (profile, _) = fresh_cage_profile("h3b");
-    let _ = gate_record_fixture(&profile, "/tmp/r9-nonexistent.sock");
-    let r = creance_gate::gate::close_gates(&profile);
-    let instance = creance_vm::vm::instance_name(
-        &profile,
-        &creance_vm::vm::environment_dir(&profile),
-    );
-    let record = creance_vm::paths::join(
-        &creance_vm::paths::join(&creance_vm::vm::lima_home(&profile), &instance),
-        "cage-gate.json",
-    );
-    println!(
-        "h3.2 死记录                                预测=Ok+记录已清       实例记录存在={}  {}",
-        Path::new(&record).exists(),
-        if r.is_ok() && !Path::new(&record).exists() { "PASS" } else { "FAIL" }
-    );
-
-    // h3.3 未知节点 → select_and_apply=Err 且 store 不动（校验先于落盘）
-    let (profile, config_path) = fresh_cage_profile("h3c");
-    let store_path = creance_vm::paths::join(&creance_proxy::dir(&profile), "sources.json");
-    let before = std::fs::read(&store_path).ok();
-    let r = creance_proxy::select_and_apply(&profile, &config_path, "no-such-node");
-    let after = std::fs::read(&store_path).ok();
-    println!(
-        "h3.3 未知节点 select                        预测=Err+store不动      实际={:?}  {}",
-        r.as_ref().map(|_| "Ok").map_err(|e| e.clone()).ok(),
-        if r.is_err() && before == after { "PASS（close 成功后 select 失败=gate 已关+节点未换，一致 fail-closed）" } else { "FAIL" }
     );
     let _ = std::fs::remove_dir_all(&profile);
 }

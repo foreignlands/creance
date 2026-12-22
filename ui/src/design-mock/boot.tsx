@@ -35,7 +35,7 @@ import {
   SegmentedControl, ShieldIndicator, StatusBarItem, StatusBarSep, Tab, CommandPalette,
 } from '../ui/react';
 import {
-  Terminal, Info, Bot, Folder, Globe, Shield, ChevronDown, ChevronRight, Search, ShieldCheck, Settings,
+  Terminal, Info, Bot, Folder, Globe, Shield, ChevronDown, ChevronRight, ShieldCheck, Settings,
 } from '../ui/icons';
 
 /* Agent login：页签内居中一列，不套卡片 */

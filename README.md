@@ -3,10 +3,10 @@
 **A contained workspace for AI agents.**
 *creance (falconry): the long line attached to a hawk's legs during training — free to fly, never lost.*
 
-Run untrusted agents (today: Claude Code; tomorrow: any) inside a VM whose
-every byte of network traffic leaves through exactly one proxy you control,
-whose host credentials never enter, and whose containment you can *prove*
-with an automated escape-probe suite. Rust, layer-decoupled, no black magic.
+Run coding agents in a VM with an explicit workspace and a managed network exit.
+The [Agent panel](docs/QUICKSTART.md#从工作台安装-agent) installs Claude Code,
+Codex CLI, Gemini CLI, OpenCode, Aider, Goose and Kiro CLI on demand in the guest.
+The [containment checks](docs/QUICKSTART.md#3-验收隔离) report which controls were verified.
 
 > Functional benchmark: [Claude Cage](https://github.com/Lee-xeo/Claude-Cage)
 > (Go). creance is an independent, cleaner-slate implementation of the same
@@ -46,61 +46,74 @@ with an automated escape-probe suite. Rust, layer-decoupled, no black magic.
 
 ## Quick start
 
-面向使用者的完整上手见 **[docs/QUICKSTART.md](docs/QUICKSTART.md)**（安装
-→ 配代理 → 起 VM → 验收隔离，5 条命令）。概览：
+先核对[平台依赖和首启步骤](docs/QUICKSTART.md)。在仓库根目录安装并自检后，再按向导配置订阅、选择出口和创建环境。
 
 ```sh
-sh scripts/install.sh         # 构建 + 安装 ~/.local/bin/creance
-creance init && creance proxy-import --name my --url https://… && creance proxy-select "US-Exit" && creance proxy-start && creance check
-creance setup && creance up && creance shell bash
-creance escape-test           # 验收隔离
+sh scripts/fetch-proxy-core.sh
+sh scripts/install.sh
+export PATH="$HOME/.local/bin:$PATH"
+creance doctor
+creance serve
 ```
 
 `CREANCE_CONFIG` selects a profile (legacy `CLAUDE_CAGE_CONFIG` honored;
 existing `~/.claude-cage` profiles keep working).
 
-## 诚实边界
+### 已有环境如何继续
 
-creance **不承诺通过最高等级平台风控**。B 类反检测（见
-[docs/B-CLASS-RESEARCH.md](docs/B-CLASS-RESEARCH.md)）是与平台风控的
-持续军备竞赛：我们工程化能闭环的层（出口 IP 信誉观测、浏览器指纹
-persona 一致性），但 IP 信誉本身取决于你的代理质量，行为指纹取决
-于 agent 的使用模式——这两层任何工具都无法替你解决。
+普通 `creance setup` 和工作台的“创建”只用于空环境。旧客户端仍可提交原有参数，服务端会重新核对目标。当实例、虚拟磁盘或完成记录已存在，或无法确认环境为空时，创建请求会被拒绝。HTTP 返回 `409`。同一工作台仍在创建时，只有内存和 CPU 参数一致的请求才会复用原运行编号。
+
+- 创建和启动失败时，向导或工作台会在原页面说明原因和下一步。只想核对结果时点“重新检查”，不会重复提交。
+- 刷新、超时或服务重启后，可在首启向导和工作台[核对上次操作](docs/QUICKSTART.md#核对上次操作)。最近 32 次操作的摘要独立于事件日志。无法确认结果时请先查看当前状态，避免重复提交。
+- 启停、代理核心操作、安全检查和身份切换按环境互斥。遇到占用时先等当前操作结束。托盘的“停止核心”只关闭代理和相关闸门，`creance stop` 会尝试关闭虚拟机。详见[停止与失败处理](docs/QUICKSTART.md#5-收工)。
+- 已建好且配置一致时，用 `creance up` 继续。向导会先让你确认代理，再进入启动步骤。
+- 如果提示核对环境，请等待正在进行的操作结束，检查 `CREANCE_CONFIG` 所指的配置、原环境目录和访问权限。改过时区或语言时，先恢复创建时的设置，再点“重新检查”。
+- 遇到中断、缺少指纹或只剩磁盘时，先保留原件。确认实例已停止后，分别备份整个 profile 目录（含虚拟机盘）和宿主工作区。身份包无法替代这两份备份。不要删除残留目录或手工补写 `fingerprint.txt`。重新检查只读取状态，不会自动修复。
+- 已停机的环境可以从工作台点“启动环境”。运行状态无法核实时只提供“重新检查”。首启完成页和工作台使用同一份就绪结论。缺少必需工具时会说明缺项，代理核心无法核实时显示“未知”。
+- `identity-reset` 和 `persona-use` 使用新磁盘。Linux 保留旧实例及原身份，新盘不会继承旧盘里的文件、软件或登录状态。已有 Lima 实例暂不支持原地切换。请先阅读[原地身份切换与故障恢复](docs/QUICKSTART.md#原地身份切换与故障恢复)。
+
+### 身份包能恢复什么
+
+使用 `creance bundle-export --dry-run` 预览当前环境，使用 `creance migrate-export --dry-run` 同时预览已保存的身份快照。需要迁移订阅和节点凭据时，在预览和实际导出时都加 `--include-sources`。用 `creance bundle-import --file <包路径> --dry-run` 检查实际内容。[导出和恢复示例](docs/QUICKSTART.md#身份备份与恢复)说明了独立目标目录的用法。
+
+| 资料 | 恢复行为 |
+|---|---|
+| 配置、来宾身份 | 保留已有设置、主机名和用户名。重发会话凭据，清除节点已应用的标记。手填的代理凭据和审批设置可能在配置中，钥匙串引用需要在新机器上重新配置 |
+| 节点库 | 显式选择后，携带来源、节点、已选出口和有效代理链。旧版根目录 `sources.json` 映射到 `proxy/sources.json`。本地认证值重新生成，端口回到默认值，需要重新应用节点并验证网络 |
+| 已保存的身份 | 仅 `migrate-export` 包含各快照内的配置和身份。节点库选择对所有快照生效 |
+| 磁盘和工作文件 | 包内不含基础镜像、覆盖盘、来宾软件和登录状态、宿主工作区或系统钥匙串内容。应在确认停机后另行备份磁盘及其依赖、工作区和目录映射 |
+
+新包沿用 CRB1 加密容器，使用 v2 清单。请先确认目标端支持 v2。旧版 v1 包可读，无法从中补回当时未装入的文件。新旧节点库文件同时存在但内容不同，选择携带节点库时会停止导出。
 
 ## 威胁模型
 
-[docs/THREAT-MODEL.md](docs/THREAT-MODEL.md) — creance 防谁、不防谁：
-A 类（guest 内恶意代码的反逃逸纵深，已闭环）与 B 类（平台反自动化
-检测，0.8 立项中）严格分离；任何安全功能立项前必须归属其一。
+[威胁模型](docs/THREAT-MODEL.md) 区分来宾隔离与平台风控。使用真实账号前请阅读下方的诚实边界和[研究记录](docs/B-CLASS-RESEARCH.md)。
 
 ## Command surface
 
 | 分组 | 命令 |
 |---|---|
 | 生命周期 | `init` `setup` `up` `stop` `shell` `list` `check` `doctor` `runtime-mode` |
-| 代理 | `proxy-import` `proxy-select` `proxy-remove` `proxy-start` `proxy-stop` `proxy-status` `proxy-refresh` |
+| 代理 | `proxy-import` `proxy-select` `proxy-remove` `proxy-start` `proxy-stop` `proxy-status` `proxy-refresh` `proxy-recover` |
 | 身份/迁移 | `identity-reset` `persona-save` `persona-use` `persona-list` `bundle-export` `bundle-import` `migrate-export` |
 | 使用面 | `claude` `oauth` `serve` `approve` |
 | 秘密 | `keychain-set` `keychain-delete` `keychain-migrate` |
-| 声明 | `apply` |
+| 声明和插件 | `apply` `plugin-list` `plugin-call` |
 | 验收/运维 | `escape-test` `gate-open` `gate-close` `version` |
 
 完整参数走 `creance <cmd> --help`。
 
-**声明式重建（apply）**：一个 JSON 声明文件完整描述一套 persona——
-`identity_seed`（可 keychain 引用）、`config`、`sources`——
-`creance apply --file persona.json` 在空白机器上从零重建到「setup
-即可用」：hostname/username 由种子确定性派生（同种子跨机同身份，
-session token 每次轮换）、config 全量落盘、订阅登记待 refresh。
-运行中实例拒绝。seed 是根秘密，只用于派生、绝不持久化。
+**声明式重建（apply）**。先用 `creance init` 初始化配置，再在未建盘的环境执行
+`creance apply --file persona.json`。声明包含版本 1、`identity_seed`（可引用钥匙串）和可选的
+`config`、`sources`。同一种子派生相同的主机名和用户名，每次轮换会话令牌。提供配置时替换所选配置文件，
+提供订阅时登记来源，后续用 `proxy-refresh` 更新。存在实例或创建记录不明时会拒绝。
+原身份及被替换的资料归档在本地。请保护声明、备份和来源凭据。种子仅用于派生。
 
-**秘密存储（keychain 引用）**：config.json 里任何敏感串可写成
-`keychain:<entry>` 引用，真值存 OS 钥匙串（macOS Keychain / Linux
-secret-service，经 zbus——headless 需 dbus 会话 + keyring 守护）。
-`echo <secret> | creance keychain-set <entry>` 写入（stdin，不进
-argv/ps）；`creance keychain-migrate` 一键把 proxy_url 凭证与
-approval bot token 挪进钥匙串并改写为引用（自动备份）。引用形字段
-不参与真值比较——apply 回写只更新钥匙串、字段不落明文。
+**钥匙串引用**。代理地址、审批令牌和身份种子支持 `keychain:<entry>`。
+`creance keychain-set <entry>` 从标准输入读取，使用系统钥匙串。
+`creance keychain-migrate` 可将已有配置中的代理凭据与审批令牌迁入钥匙串并备份旧配置。
+中断后可用原配置和私有备份执行 `creance keychain-migrate --resume`。遇到已有不同值时中止。代理变更中断时，保留原目录和钥匙串，使用原来的 `CREANCE_CONFIG` 运行 `creance proxy-recover`。参阅[代理变更与恢复](docs/QUICKSTART.md#代理变更与恢复)。
+`apply` 会按声明保存配置，明文写入配置字段仍会落盘。请在声明中使用引用，并单独保护旧备份。
 
 ## Desktop shell
 
@@ -117,7 +130,7 @@ webkit/tauri 依赖：`cd app && cargo build`。
 ## Escape-test: the acceptance harness
 
 `creance escape-test` reports per-probe: ✅ contained · ❌ escaped (exit 1) ·
-⏭️ not-enforced. Enforced live: the six host probes, and with a VM the
+⏭️ not-enforced. Enforced live: the nine host probes, and with a VM the
 guest probes — filesystem flag oracle, identity/privilege, credentials
 (env/hex tokens/ssh material), socket exposure (the sock-* family), the
 network probes (direct egress, external DNS, IPv6, external ICMP) and
@@ -133,11 +146,8 @@ config-valid / env-no-host-credentials / mounts-workspace-only / gate-record-pri
 
 ## Status
 
-v0.6.0 — Linux platform support (Ubuntu/KVM: native QEMU + cloud-init
-backend, in-process proxy supervision, `/proc`-armed PID-reuse guard);
-macOS unchanged. Live-verified on both: the full setup → up → shell →
-escape-test → stop chain, escape-test green on every enforced layer.
-Everything else on [ROADMAP.md](ROADMAP.md).
+The workspace manifests target 0.10.0. For setup, development checks,
+platform-specific acceptance and historical reports, see the [documentation index](docs/README.md).
 
 | Host | VM backend | Proxy supervision |
 |---|---|---|
@@ -149,13 +159,9 @@ Everything else on [ROADMAP.md](ROADMAP.md).
 隔离降低风险，不把风险归零。这一段写给打算在真实账号上使用 creance
 的人——三条设计地板、两类已知残余、以及我们明确不做的事。
 
-**封号风险的现实**：上游 Claude Cage 的 433 个 issue 显示封号是多因子
-判定（device_id 多设备、请求体 attestation、IP 信誉、遥测元数据），
-社区报告"千分之几仍被封"——隔离容器只能收窄指纹面，无法承诺免封。
-creance 的纯 SOCKS 架构天然免疫 `apiBaseUrlHost` 自曝（我们从不改写
-请求体、不碰 base URL），v0.6.3 起去除了所有常量品牌串（hostname、
-UA、组名——见 docs/BAN-DEFENSE-STUDY-2026-11-21.md）；但 device_id
-绑定是服务端行为，同一账号多环境并发使用仍由服务端裁量。
+**账号与隐私**。社区个案不足以证明服务端的判定依据或估算封号率。Creance 不承诺免封。
+面板启动 Claude Code 时默认减少可选报告。模型请求、工具调用和登录仍受服务商政策约束。
+查看[隐私选项、社区报告与已知限制](docs/QUICKSTART.md#claude-code-隐私边界)。
 
 **设计地板（同 uid 信任边界）**：host 侧的配置、pidfile、gate 记录对
 同一操作系统用户可见可写。防的是 guest 里的 agent 逃逸，不是防你

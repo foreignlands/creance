@@ -1,4 +1,8 @@
+import { Terminal } from '@xterm/xterm';
+import { FitAddon } from '@xterm/addon-fit';
 import { createWorkbenchRefresh } from '../workbench/refresh';
+import { dismissOperation, pendingOperation, provision, recentHistory, reviewOperation } from '../api/operations';
+import { readinessText } from '../api/status';
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c =>
@@ -33,13 +37,99 @@ const dot = (cls, label) => `<span class="dot ${cls}"></span>${esc(label)}`;
 const statusFields = ['instance', 'applied', 'core', 'route', 'nodes', 'tz', 'gate', 'runtime', 'exit'];
 const readinessRowLabels = {environment:'环境', network:'网络', security_check:'安全检查'};
 const readinessStateLabels = {ok:'已确认', unknown:'未知', attention:'需关注', down:'不可用'};
+const nextAction = document.createElement('button');
+nextAction.type = 'button';
+nextAction.hidden = true;
+const viewCurrent = document.createElement('button');
+viewCurrent.type = 'button';
+viewCurrent.textContent = '查看当前状态';
+viewCurrent.className = 'ghost';
+viewCurrent.hidden = true;
+const historyHint = document.createElement('details');
+historyHint.className = 'hint';
+$('readiness-rows').after(nextAction, viewCurrent, historyHint);
+let recommendation;
+let acting = false;
+let needsRecheck = !!pendingOperation();
+let historyTurn = 0, listTurn = 0;
+async function loadHistoryList() {
+  const turn = ++listTurn;
+  const { heading, entries, expired } = await recentHistory();
+  if (turn !== listTurn) return;
+  historyHint.innerHTML = `<summary>${esc(heading)}</summary>` +
+    entries.map(entry => `<p>${esc(entry)}</p>`).join('') +
+    `<button type="button" class="ghost">${expired ? '刷新页面' : '重新读取记录'}</button>`;
+  historyHint.onclick = event => {
+    if (event.target.tagName !== 'BUTTON') return;
+    if (expired) window.location.reload();
+    else void loadHistoryList();
+  };
+}
+async function readHistory() {
+  const turn = ++historyTurn;
+  const pending = pendingOperation();
+  void loadHistoryList();
+  if (!pending) return;
+  const message = await reviewOperation(pending);
+  if (turn === historyTurn) $('status-err').textContent = message;
+}
+viewCurrent.onclick = () => {
+  if (acting || viewCurrent.hidden) return;
+  ++historyTurn;
+  dismissOperation();
+  needsRecheck = false;
+  $('status-err').textContent = '';
+  renderRecommendation();
+  void refresh();
+};
+nextAction.onclick = async () => {
+  if (acting || !recommendation || nextAction.disabled) return;
+  if (recommendation.id === 'open_agents') {
+    $('agent-list').tabIndex = -1;
+    $('agent-list').focus();
+    return;
+  }
+  acting = true;
+  nextAction.disabled = true;
+  ++historyTurn;
+  $('status-err').textContent = '';
+  try {
+    if (needsRecheck && pendingOperation()) {
+      await readHistory();
+    } else if (recommendation.id === 'start_environment') {
+      const failure = await provision('up', { signal: new AbortController().signal });
+      void loadHistoryList();
+      if (failure) {
+        needsRecheck = true;
+        renderRecommendation();
+        $('status-err').textContent = failure;
+      }
+    } else {
+      needsRecheck = false;
+    }
+    await refresh();
+  } finally {
+    acting = false;
+    nextAction.disabled = false;
+  }
+};
+function renderRecommendation(action) {
+  // Background polling must not turn a manual recheck back into a write.
+  const next = needsRecheck ? { id: 'refresh_status', label: '重新检查' } : action;
+  recommendation = ['start_environment', 'refresh_status', 'open_agents'].includes(next?.id) ? next : null;
+  nextAction.hidden = !recommendation;
+  nextAction.textContent = recommendation?.label || '';
+  viewCurrent.hidden = !needsRecheck || !pendingOperation();
+}
 function renderReadiness(readiness) {
-  $('readiness-label').textContent = readiness?.label || '环境就绪状态未知';
-  $('readiness-reason').textContent = readiness?.reason || '';
+  const {title, desc, reminders, action} = readinessText(readiness);
+  $('readiness-label').textContent = title;
+  $('readiness-reason').textContent = desc;
+  renderRecommendation(action);
   const rows = Array.isArray(readiness?.rows) ? readiness.rows.filter(row => row && typeof row.evidence === 'string') : [];
   $('readiness-rows').innerHTML = rows.map(row =>
     `<div class="row"><span class="k">${esc(readinessRowLabels[row.id] || row.id)}</span><span class="v">${esc(readinessStateLabels[row.state] || '未知')} · ${esc(row.evidence)}</span></div>`
-  ).join('');
+  ).join('') + reminders.map(text => `<p class="hint">${esc(text)}</p>`).join('');
 }
 
 const refresh = createWorkbenchRefresh({
@@ -53,13 +143,15 @@ const refresh = createWorkbenchRefresh({
       return;
     }
     renderReadiness(s.readiness);
+    $('node-list').textContent = '正在读取节点列表…';
     $('live').classList.remove('off');
     $('live').textContent = 'serve 在线';
     $('st-instance').textContent = s.instance || '—';
-    $('st-applied').innerHTML = s.applied ? dot('ok','已选择') : dot('warn','未选择');
-    $('st-core').innerHTML = s.core_running ? dot('ok','运行中') : dot('none','已停止');
-    $('st-route').textContent = (s.route || []).join(' → ') || '—';
-    $('st-nodes').textContent = s.nodes;
+    const storeUnknown = s.store_state === 'unknown';
+    $('st-applied').innerHTML = storeUnknown ? dot('none','未知') : s.applied ? dot('ok','已应用') : dot('warn','未确认应用');
+    $('st-core').innerHTML = s.core_state === 'running' ? dot('ok','运行中') : dot('none','未知');
+    $('st-route').textContent = storeUnknown ? '未知' : (s.route || []).join(' → ') || '—';
+    $('st-nodes').textContent = storeUnknown ? '未知' : s.nodes;
     $('st-tz').textContent = `${s.timezone || ''} · ${s.locale || ''}`;
     const gateState = s.gate?.state || 'unknown';
     const lease = typeof s.gate?.lease_remaining_s === 'number' && s.gate.lease_remaining_s > 0
@@ -72,7 +164,7 @@ const refresh = createWorkbenchRefresh({
       && typeof s.gate?.max_open_s === 'number'
       ? ` · 授权 ${Math.ceil(Math.max(0, s.gate.max_open_s - s.gate.open_for_s) / 60)} 分钟`
       : '';
-    $('st-gate').textContent = `${gateState}${lease}${cap}${wire}`;
+    $('st-gate').textContent = s.gate?.epoch == null ? '未知' : `${gateState}${lease}${cap}${wire}`;
     const ownershipLabels = {
       'backend-managed': '后端托管网络',
       'host-held-endpoint': '宿主持有端点',
@@ -83,7 +175,8 @@ const refresh = createWorkbenchRefresh({
       const booted = typeof s.runtime.boot_network_mode === 'string';
       const ownership = s.runtime.boot_network_ownership || s.runtime.network_ownership;
       const control = s.runtime.boot_control_transport ? ` · 控制 ${s.runtime.boot_control_transport}` : '';
-      const suffix = booted ? '' : (s.vm_running ? ' · 未记录启动契约' : ' · 默认能力');
+      const suffix = s.vm_state === 'unknown' ? ' · 运行状态未知'
+        : booted ? '' : (s.vm_running ? ' · 未记录启动契约' : ' · 默认能力');
       $('st-runtime').textContent = `${s.runtime.backend} · ${ownershipLabels[ownership] || ownership}${control}${suffix}`;
     } else {
       $('st-runtime').textContent = '—';
@@ -97,7 +190,7 @@ const refresh = createWorkbenchRefresh({
       $('node-list').innerHTML = '<div class="empty">暂无法读取节点列表</div>';
       return;
     }
-    if (wizardShouldShow(s, nodes) && $('wizard').style.display !== 'flex' && !sessionStorage.getItem('wiz-done')) openWizard();
+    if (wizardShouldShow(s, nodes) && $('wizard').style.display !== 'flex') openWizard();
     $('node-list').innerHTML = nodes.length ? nodes.map(n =>
       `<div class="node ${n.id === s.selected ? 'sel' : ''}" data-id="${esc(n.id)}">
         <span class="n">${esc(n.name)}</span>
@@ -107,7 +200,7 @@ const refresh = createWorkbenchRefresh({
   },
 });
 function busy(btn, on) {
-  document.querySelectorAll('button').forEach(b => b.disabled = on);
+  document.querySelectorAll('button').forEach(b => b.disabled = on || (b === nextAction && acting));
   if (btn) btn.classList.toggle('busy', on);
 }
 async function selectNode(id, name) {
@@ -117,8 +210,8 @@ async function selectNode(id, name) {
     log(`已选择并验证节点「${name || id}」：出口 ${r.ip || '未知'} · ${r.country || '未知'}${r.bound ? ` · 绑定 ${r.bound}` : ''}`);
     try {
       const st = await j('/api/status');
-      if (!st.core_running) {
-        log('→ 核心未在运行；请点击「启动核心」后再做出口检查');
+      if (st.core_state !== 'running') {
+        log('→ 暂时无法确认核心状态，请重新检查');
       } else {
         log('→ 核心运行中，新出口已生效；可用「出口检查」验证连通');
       }
@@ -184,16 +277,30 @@ async function scanLocal(btn) {
     if (!r.found.length) {
       list.innerHTML = '<div class="hint">未发现本机 Clash 系配置 — 如果你用的订阅在其他客户端里，可以直接粘贴分享链接到上方。</div>';
     } else {
-      list.innerHTML = r.found.map((f, i) =>
-        `<div class="scan-item"><span class="p" title="${esc(f.path)}">${esc(f.path)}</span>
-         <input id="scan-name-${i}" placeholder="来源名称" value="迁移配置">
-         <button class="ghost" onclick="importLocal(this, '${esc(f.path)}', ${i})">导入</button></div>`).join('');
+      list.textContent = '';
+      for (const {path} of r.found) {
+        const row = document.createElement('div');
+        row.className = 'scan-item';
+        const file = document.createElement('span');
+        file.className = 'p';
+        file.textContent = file.title = path;
+        const name = document.createElement('input');
+        name.placeholder = '来源名称';
+        name.value = '迁移配置';
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'ghost';
+        button.textContent = '导入';
+        button.onclick = () => importLocal(button, path, name.value.trim() || '迁移配置');
+        row.append(file, name, button);
+        list.append(row);
+      }
     }
   } catch (e) { $('scan-err').textContent = e.message; }
   busy(btn, false);
 }
-async function importLocal(btn, path, i) {
-  const name = $('scan-name-' + i).value.trim() || '迁移配置';
+async function importLocal(btn, path, name) {
+  $('scan-err').textContent = '';
   busy(btn, true);
   try {
     const r = await j('/api/proxy/import-local', {path, name});
@@ -253,6 +360,7 @@ $('node-list').addEventListener('click', e => {
 });
 const KIND_COLOR = {cli:'#34c759', desktop:'#af52de', web:'#0071e3'};
 let agentsCache = [];
+const pendingAgents = new Set();
 async function refreshAgents() {
   try {
     agentsCache = await j('/api/agents');
@@ -266,23 +374,27 @@ $('agent-list').addEventListener('click', async e => {
   const row = e.target.closest('.side-item');
   if (!row || !row.dataset.id) return;
   const a = agentsCache.find(x => x.id === row.dataset.id);
-  if (!a) return;
+  if (!a || pendingAgents.has(a.id)) return;
+  pendingAgents.add(a.id);
   row.classList.add('busy');
   try {
     // 懒安装逻辑：先检测；未装→安装；已装→启动
     const d = await j('/api/agents/detect', {id: a.id});
+    if (typeof d.installed !== 'boolean') throw Error('无法确认安装状态，请重新检查');
     if (!d.installed) {
+      $('ast-' + a.id).textContent = '';
+      $('ast-' + a.id).classList.remove('inst');
       if (!a.installable) {
         const infra = a.kind !== 'cli';
         log(a.name + (infra
           ? ' 的桌面通道不可用——若环境是旧版 provision 请重建（creance up 全新实例）。' + a.note
           : ' 需要手工安装——' + a.note), true);
-        row.classList.remove('busy');
         return;
       }
       log('正在安装 ' + a.name + '（guest 内执行，可能需要几分钟）…');
       $('ast-' + a.id).textContent = '安装中';
-      await j('/api/agents/install', {id: a.id});
+      const result = await j('/api/agents/install', {id: a.id});
+      if (result.ok !== true) throw Error('尚未确认安装结果，请重新检查');
       log(a.name + ' 安装完成——再次点击启动');
       $('ast-' + a.id).textContent = '已装';
       $('ast-' + a.id).classList.add('inst');
@@ -298,53 +410,70 @@ $('agent-list').addEventListener('click', async e => {
   } catch (e2) {
     log(a.name + ': ' + e2.message, true);
     $('ast-' + a.id).textContent = '';
+    $('ast-' + a.id).classList.remove('inst');
+  } finally {
+    pendingAgents.delete(a.id);
+    row.classList.remove('busy');
   }
-  row.classList.remove('busy');
 });
-let termObj = null, termWs = null, fitObj = null;
+let activeTerminal = null;
 function openTerm(a) {
   closeTerm();
   $('term-card').style.display = '';
   $('term-title').textContent = a.name + ' · guest 内终端';
-  termObj = new Terminal({cursorBlink:true, fontSize:13, theme:{background:'#000000'}});
-  fitObj = new FitAddon.FitAddon();
-  termObj.loadAddon(fitObj);
-  termObj.open($('term-box'));
+  const terminal = new Terminal({cursorBlink:true, fontSize:13, theme:{background:'#000000'}});
+  const fit = new FitAddon();
+  terminal.loadAddon(fit);
+  terminal.open($('term-box'));
+  fit.fit();
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  const dims = fit.proposeDimensions() || {cols:80, rows:24};
+  const socket = new WebSocket(`${proto}://${location.host}/api/term?agent=${encodeURIComponent(a.id)}&cols=${dims.cols}&rows=${dims.rows}&token=${encodeURIComponent(creanceToken())}`);
+  activeTerminal = { terminal, socket, fit };
+  const current = () => activeTerminal?.socket === socket;
   // WebGL renderer: flood output no longer repaints through the default renderer
   // path. It is lazy-loaded so the workbench shell does not pay the parse
   // cost before the first terminal. Failure is non-fatal—the terminal stays
   // on xterm's default renderer.
-  const termForWebgl = termObj;
   import('@xterm/addon-webgl').then(({ WebglAddon }) => {
-    if (termObj === termForWebgl) {
-      try { termForWebgl.loadAddon(new WebglAddon()); }
-      catch (_) { log('WebGL 渲染不可用，终端使用标准渲染器'); }
+    if (current()) terminal.loadAddon(new WebglAddon());
+  }).catch(() => { if (current()) log('WebGL 渲染不可用，终端使用标准渲染器'); });
+  socket.binaryType = 'arraybuffer';
+  function resize({cols, rows}) {
+    if (current() && socket.readyState === 1) {
+      socket.send(JSON.stringify({creance:'resize', cols, rows}));
     }
-  }).catch(() => log('WebGL 渲染器加载失败，终端使用标准渲染器'));
-  fitObj.fit();
-  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-  const dims = fitObj.proposeDimensions() || {cols:80, rows:24};
-  termWs = new WebSocket(`${proto}://${location.host}/api/term?agent=${encodeURIComponent(a.id)}&cols=${dims.cols}&rows=${dims.rows}&token=${encodeURIComponent(creanceToken())}`);
-  termWs.binaryType = 'arraybuffer';
-  termWs.onopen = () => log(a.name + ' 终端已连接（guest 内）');
-  termWs.onmessage = e => {
+  }
+  terminal.onResize(resize);
+  socket.onopen = () => {
+    if (!current()) return;
+    // The window may have changed size during the handshake.
+    if (terminal.cols !== dims.cols || terminal.rows !== dims.rows) resize(terminal);
+    log(a.name + ' 终端已连接（guest 内）');
+  };
+  socket.onmessage = e => {
+    if (!current()) return;
     if (e.data instanceof ArrayBuffer) {
       const bytes = new Uint8Array(e.data);
       // ACK only after xterm consumed the bytes; serve uses this credit as
       // real backpressure and stops reading guest stdout when we fall behind.
-      termObj.write(bytes, () => {
-        if (termWs?.readyState === 1) {
-          termWs.send(JSON.stringify({creance:'output-ack', bytes: bytes.byteLength}));
+      terminal.write(bytes, () => {
+        if (current() && socket.readyState === 1) {
+          socket.send(JSON.stringify({creance:'output-ack', bytes: bytes.byteLength}));
         }
       });
     } else {
-      termObj.write(e.data);
+      terminal.write(e.data);
     }
   };
-  termWs.onclose = () => { log(a.name + ' 终端已断开'); termObj?.write('\r\n[连接已关闭]\r\n'); };
-  termWs.onerror = () => log(a.name + ' 终端连接失败——环境在运行吗？（creance up）', true);
+  socket.onclose = () => {
+    if (!current()) return;
+    log(a.name + ' 终端已断开');
+    terminal.write('\r\n[连接已关闭]\r\n');
+  };
+  socket.onerror = () => { if (current()) log(a.name + ' 终端连接失败——环境在运行吗？（creance up）', true); };
   const inputEncoder = new TextEncoder();
-  termObj.onData(d => { if (termWs?.readyState === 1) termWs.send(inputEncoder.encode(d)); });
+  terminal.onData(d => { if (current() && socket.readyState === 1) socket.send(inputEncoder.encode(d)); });
   $('term-card').scrollIntoView({behavior:'smooth'});
 }
 async function openDesk(a) {
@@ -373,16 +502,21 @@ async function closeDesk() {
   try { await j('/api/desktop/close', {}); log('桌面通道已关闭'); } catch (_) {}
 }
 function closeTerm() {
-  if (termWs) { try { termWs.close(); } catch (_) {} termWs = null; }
-  if (termObj) { termObj.dispose(); termObj = null; }
+  const previous = activeTerminal;
+  activeTerminal = null;
+  if (previous) {
+    try { previous.socket.close(); } catch (_) {}
+    previous.terminal.dispose();
+  }
   $('term-card').style.display = 'none';
 }
-window.addEventListener('resize', () => { if (fitObj && termObj) fitObj.fit(); });
+window.addEventListener('resize', () => activeTerminal?.fit.fit());
 /* 首期向导：无状态驱动——store 无节点=首配，已应用节点=完成永不再现。
    三屏：①导入订阅（主机下载勾选随行）②选择节点 ③启动核心+出口检查 */
 let wizStep = 0;
 function wizardShouldShow(status, nodes) {
-  return nodes.length === 0 && !status.applied && !sessionStorage.getItem('wiz-dismissed');
+  return !status.onboarding_complete && status.store_state === 'empty'
+    && nodes.length === 0 && !status.applied && !sessionStorage.getItem('wiz-dismissed');
 }
 function openWizard() {
   wizStep = 1;
@@ -461,6 +595,7 @@ async function wizNext() {
   }
   btn.disabled = false;
 }
+void readHistory();
 refreshAgents();
 refresh(); setInterval(refresh, 5000);
 

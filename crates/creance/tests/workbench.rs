@@ -1,6 +1,5 @@
 //! Workbench service tests: loopback-only routing, CSRF guard, and API
-//! responses against a real server. One serial test: parallel instances
-//! would race for ephemeral ports.
+//! responses against a real server. The same bound listener is used for the entire test.
 
 use creance_net::testsupport::{MixedProxy, StaticServer};
 
@@ -13,14 +12,11 @@ use std::time::Duration;
 const SUB_YAML: &str = "proxies:\n  - name: US-Exit\n    type: ss\n    server: 192.0.2.10\n    port: 8388\n    cipher: aes-128-gcm\n    password: x\n";
 
 fn start_server(profile: &str, config_path: &str) -> u16 {
-    // serve() binds an explicit port; pick a free one first and hand it over.
-    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = probe.local_addr().unwrap().port();
-    drop(probe);
-    let (profile, config_path) = (profile.to_owned(), config_path.to_owned());
-    std::thread::spawn(move || {
-        let _ = creance::serve::serve(&profile, &config_path, port);
-    });
+    let environment = creance::lifecycle::Environment::from_config(config_path);
+    assert_eq!(environment.profile(), profile);
+    let server = creance::serve::Workbench::bind(environment, 0).unwrap();
+    let port = server.port();
+    std::thread::spawn(move || server.run().unwrap());
     // Wait until it answers an HTTP request, not merely accepts TCP: the
     // bind may still be settling when a bare connect succeeds.
     for _ in 0..100 {
@@ -177,4 +173,20 @@ fn workbench_end_to_end() {
     let (status, body) = raw(port, "GET /api/status HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
     assert!(status.contains("200"));
     assert!(body.contains("\"applied\":true"), "{body}");
+}
+
+#[test]
+fn the_desktop_keeps_the_selected_port_reserved_until_the_accept_loop_runs() {
+    let env = creance::lifecycle::Environment::from_config(
+        std::env::temp_dir()
+            .join(creance_vm::token())
+            .join("config.json")
+            .to_str()
+            .unwrap(),
+    );
+    let server = creance::serve::Workbench::bind(env, 0).unwrap();
+    let port = server.port();
+    assert_ne!(port, 0);
+    assert!(std::net::TcpListener::bind(("127.0.0.1", port)).is_err());
+    drop(server);
 }

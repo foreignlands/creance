@@ -34,7 +34,7 @@ import {
   EnvListItem, EmptyState, Banner, TaskRow, Toast, Dialog, LogViewer,
 } from '../ui/react';
 import {
-  Terminal, AppWindow, Globe, Bot, Search, Plus, Copy, Settings, Boxes, Folder, UserRound,
+  Terminal, AppWindow, Globe, Bot, Plus, Copy, Settings, Boxes, Folder, UserRound,
 } from '../ui/icons';
 import type { ReactNode } from 'react';
 

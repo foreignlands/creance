@@ -14,7 +14,10 @@ const fresh = {
 const view = () => ({ status: vi.fn(), nodes: vi.fn() });
 const unavailable = () => new Response(null, { status: 503 });
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
 
 describe('read-only workbench refresh', () => {
   it('keeps fresh Rust readiness when only the node list returns 503', async () => {
@@ -55,6 +58,37 @@ describe('read-only workbench refresh', () => {
     await before;
     expect(v.status.mock.calls).toEqual([[fresh], [null]]);
     expect(v.nodes).not.toHaveBeenCalled();
+  });
+
+  it('discards late success even while a newer status request is pending', async () => {
+    const v = view();
+    let finishOld!: (response: Response) => void;
+    let finishNew!: (response: Response) => void;
+    vi.stubGlobal('fetch', vi.fn()
+      .mockReturnValueOnce(new Promise<Response>(resolve => { finishOld = resolve; }))
+      .mockReturnValueOnce(new Promise<Response>(resolve => { finishNew = resolve; })));
+    const refresh = createWorkbenchRefresh(v);
+    const old = refresh();
+    const current = refresh();
+    finishOld(Response.json(fresh));
+    await old;
+    expect(v.status).not.toHaveBeenCalled();
+    finishNew(unavailable());
+    await current;
+    expect(v.status.mock.calls).toEqual([[null]]);
+    expect(v.nodes).not.toHaveBeenCalled();
+  });
+
+  it.each(['status', 'nodes'])('expires stalled %s before the next poll', async (stalled) => {
+    vi.useFakeTimers();
+    const v = view();
+    vi.stubGlobal('fetch', vi.fn((path, options) => path === '/api/' + stalled
+      ? new Promise((_, reject) => options?.signal?.addEventListener('abort', () => reject(Error('aborted'))))
+      : Promise.resolve(Response.json(fresh))));
+    void createWorkbenchRefresh(v)();
+    await vi.advanceTimersByTimeAsync(4900);
+    expect(v.status.mock.calls).toEqual([[stalled === 'status' ? null : fresh]]);
+    expect(v.nodes.mock.calls).toEqual(stalled === 'status' ? [] : [[fresh, null]]);
   });
 
   it('does not interpret malformed status or a malformed list as valid empty data', async () => {

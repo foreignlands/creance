@@ -141,6 +141,7 @@ fn build_args_inner(
     if super::ARCH == "unsupported" {
         return Err("QEMU 后端当前仅支持 x86_64 Linux 主机".to_owned());
     }
+    let workspace = super::checked_workspace(&inst.workspace)?;
     let machine = "q35,accel=kvm";
     // Anti-fingerprint (qemu/hwid.rs): the CPUID hypervisor bit and KVM
     // signature leaf are hidden, and DMI/NIC get a seeded OEM identity.
@@ -193,8 +194,8 @@ fn build_args_inner(
     if provisioned && !Path::new(&paths::join(dir, "provision-gen")).is_file() {
         eprintln!(
             "注意：此环境由 vsock 数据面之前的 provisioning 创建，guest 内缺少 wire/gatewire \
-             单元——出口可能不通。若 escape-test 报 proxy-path ESCAPE，请重建环境（备份项目后 \
-             删除实例目录重新 up）。"
+             单元，出口可能不通。若 escape-test 报 proxy-path ESCAPE，请先保留原盘，\
+             停机后另行备份磁盘与工作区，再在独立环境中验证。"
         );
     }
     let mut args: Vec<String> = vec![
@@ -210,10 +211,7 @@ fn build_args_inner(
         "-drive".into(),
         format!("file={disk},if=none,id=boot,format=qcow2,discard=on"),
         "-fsdev".into(),
-        format!(
-            "local,id=host0,path={},security_model=mapped-xattr",
-            inst.workspace
-        ),
+        format!("local,id=host0,path={workspace},security_model=mapped-xattr"),
         "-device".into(),
         "virtio-9p-pci,fsdev=host0,mount_tag=creance".into(),
         // Headless: serial console to a log, no monitor, QMP for control.
@@ -542,6 +540,53 @@ mod tests {
         state
     }
 
+    // Check whole argv pairs. A substring check could also pass for
+    // a different directory sharing a prefix or a second host share.
+    fn assert_workspace_share(args: &[String], workspace: &str) {
+        let mut exports = Vec::new();
+        let mut mounts = Vec::new();
+        let (pairs, rest) = args.as_chunks::<2>();
+        assert!(rest.is_empty());
+        for pair in pairs {
+            let value = pair[1].as_str();
+            match pair[0].trim_start_matches('-') {
+                "fsdev" => exports.push(value),
+                "device" if value.starts_with("virtio-9p") || value.contains(",fsdev=") => {
+                    mounts.push(value);
+                }
+                "virtfs" | "virtfs_synth" | "smb" => panic!("unexpected share {pair:?}"),
+                "device" if value.starts_with("vhost-user-fs") => panic!("unexpected virtiofs"),
+                "netdev" | "net" | "nic" => assert!(!value.contains(",smb=")),
+                _ => {}
+            }
+        }
+        assert_eq!(
+            exports,
+            [format!(
+                "local,id=host0,path={workspace},security_model=mapped-xattr"
+            )]
+        );
+        assert_eq!(mounts, ["virtio-9p-pci,fsdev=host0,mount_tag=creance"]);
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn workspace_share_rejects_commas_in_a_saved_record() {
+        let dir = dir_with_files();
+        let state = state_with_base();
+        let mut instance = inst();
+        instance.workspace = "/projects/research,2026".into();
+        let result = build_args(
+            &instance,
+            &dir,
+            &state,
+            &crate::runtime::BootRuntimeIntent::production(),
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&state).unwrap();
+        assert!(result.is_err_and(|err| err.contains("逗号")));
+    }
+
     #[test]
     fn args_lock_the_topology_contract() {
         let dir = dir_with_files();
@@ -549,8 +594,10 @@ mod tests {
         let base = super::super::image::base_image_path(&state, "amd64");
         std::fs::create_dir_all(Path::new(&base).parent().unwrap()).unwrap();
         std::fs::write(&base, b"x").unwrap();
+        let mut instance = inst();
+        instance.workspace = "/projects/研究 workspace".into();
         let args = build_args(
-            &inst(),
+            &instance,
             &dir,
             &state,
             &crate::runtime::BootRuntimeIntent::production(),
@@ -566,10 +613,7 @@ mod tests {
         assert_eq!(joined.matches("hostfwd=").count(), 1);
         assert_eq!(joined.matches("-netdev").count(), 1);
         assert!(joined.contains("hostfwd=tcp:127.0.0.1:40022-:22"));
-        // The only share is the workspace, tagged creance, mapped-xattr.
-        assert!(joined.contains("mount_tag=creance"));
-        assert!(joined.contains("security_model=mapped-xattr"));
-        assert!(joined.contains("path=/home/me/ws"));
+        assert_workspace_share(&args, &instance.workspace);
         // Boot from the instance overlay of the verified base.
         assert!(joined.contains("file="));
         // Headless, serial logged, QMP present.
@@ -709,8 +753,9 @@ mod tests {
             crate::runtime::RuntimeNetworkMode::None,
             crate::control::ControlTransport::Vsock,
         )
-        .unwrap()
-        .join(" ");
+        .unwrap();
+        assert_workspace_share(&args, &inst().workspace);
+        let args = args.join(" ");
         assert!(!args.contains("-netdev"), "{args}");
         assert!(!args.contains("virtio-net"), "{args}");
         assert!(!args.contains("hostfwd="), "{args}");
@@ -795,8 +840,9 @@ mod tests {
             &state,
             &crate::runtime::BootRuntimeIntent::production(),
         )
-        .unwrap()
-        .join(" ");
+        .unwrap();
+        assert_workspace_share(&args, &inst().workspace);
+        let args = args.join(" ");
         assert!(args.contains("user,id=net0,restrict=on,hostfwd="), "{args}");
         std::fs::remove_dir_all(&dir).unwrap();
         std::fs::remove_dir_all(&state).unwrap();

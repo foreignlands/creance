@@ -28,8 +28,7 @@
 .c-button--ghost:hover { background: var(--bg-hover); border-color: transparent; color: var(--text); }
 .c-button--danger { background-color: var(--danger-fill); border-color: transparent; color: var(--on-accent); }
 .c-button--danger:hover { background-color: color-mix(in oklab, var(--danger-fill), var(--on-accent) 10%); }
-.c-button:disabled, .c-button--disabled {
+.c-button:disabled {
   opacity: .45; cursor: default; pointer-events: none; box-shadow: none;
 }
 .c-button--busy { pointer-events: none; }
-.c-button--busy .c-spinner { display: inline-block; }

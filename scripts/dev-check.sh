@@ -3,6 +3,7 @@
 # This checks the workspace and CLI, not macOS or Linux VM acceptance.
 set -eu
 cd "$(dirname "$0")/.."
+sh scripts/check-retired.sh
 
 if [ ! -d ui/node_modules ]; then
     echo 'Run (cd ui && npm ci) before the development gate.' >&2

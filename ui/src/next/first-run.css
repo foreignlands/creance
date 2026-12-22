@@ -2,7 +2,7 @@
    right column floats as a panel. Tokens come from tokens.css only. */
 .fr { display: flex; height: 100vh; background: var(--bg-window); color: var(--text); }
 
-.fr__left { width: 360px; flex: none; display: flex; flex-direction: column; padding: var(--sp-8) var(--sp-6) var(--sp-6); }
+.fr__left { width: 360px; flex: none; display: flex; flex-direction: column; overflow-y: auto; padding: var(--sp-8) var(--sp-6) var(--sp-6); }
 .fr__brand { display: flex; align-items: center; gap: var(--sp-2); font-size: var(--text-lg); line-height: var(--text-lg-lh); font-weight: 600; letter-spacing: -.01em; }
 .fr__mark {
   width: 28px; height: 28px; border-radius: var(--radius-sm); flex: none;
@@ -41,13 +41,13 @@
 .fr__assureicon { color: var(--ok); display: flex; padding-top: 2px; flex: none; }
 .fr__assuretitle { display: block; font-size: var(--text-sm); line-height: var(--text-sm-lh); font-weight: 500; }
 .fr__assuretext { display: block; font-size: var(--text-xs); line-height: var(--text-xs-lh); color: var(--text-2); margin-top: 2px; }
-.fr__help {
-  align-self: flex-start; display: inline-flex; align-items: center; gap: var(--sp-1);
-  height: var(--h-control-sm); padding: 0 var(--sp-2); margin-left: calc(-1 * var(--sp-2));
-  border: none; border-radius: var(--radius-sm); background: transparent;
-  font: inherit; font-size: var(--text-sm); color: var(--text-2); cursor: pointer;
+.fr__help { font-size: var(--text-sm); color: var(--text-2); }
+.fr__help summary {
+  width: fit-content; line-height: var(--h-control-sm); padding: 0 var(--sp-2); margin-left: calc(-1 * var(--sp-2));
+  border-radius: var(--radius-sm); cursor: pointer;
 }
-.fr__help:hover { background: var(--bg-hover); color: var(--text); }
+.fr__help summary:hover { background: var(--bg-hover); color: var(--text); }
+.fr__help p { margin-top: var(--sp-2); }
 
 .fr__right {
   flex: 1; min-width: 0; display: flex; flex-direction: column;
@@ -105,7 +105,6 @@
 .fr__feed { display: flex; flex-direction: column; gap: 6px; border: 1px solid var(--border); border-radius: var(--radius-panel); padding: var(--sp-3); min-height: 48px; background: var(--term-bg); }
 .fr__feedrow { display: flex; align-items: center; gap: var(--sp-2); font-family: var(--font-mono); font-size: var(--text-xs); line-height: var(--text-xs-lh); color: var(--term-dim); }
 .fr__feedaction { flex: 1; color: var(--term-fg); }
-.fr__feedok { color: var(--term-dim); }
 
 .fr__panel {
   display: flex; flex-direction: column; gap: var(--sp-3);

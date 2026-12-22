@@ -6,8 +6,11 @@
 //! every action goes through the same cage-core paths the CLI uses, so the
 //! no-direct-fallback and applied-revision contracts hold.
 
+mod operations;
+
 use crate::api;
 use crate::cmds;
+use crate::lifecycle::{Category, Environment, Failure, Operation, Prepared, Stage};
 use creance_proxy::{self};
 use creance_vm::config::{self, Config};
 use creance_vm::vm;
@@ -38,30 +41,24 @@ const GUEST_EXEC_OUTPUT_CAP: usize = 64 << 10;
 // needs no node toolchain.
 use crate::ui_assets;
 
-fn onboarding_complete(ctx: &ServeCtx) -> bool {
-    config::load(&ctx.config_path).is_ok() && environment_ready(&ctx.profile)
-}
-
 fn root_asset(ctx: &ServeCtx) -> &'static str {
-    if onboarding_complete(ctx) {
+    let cfg = config::load(&ctx.config_path).ok();
+    let instance = cmds::instance_of(&ctx.profile);
+    let state = cmds::creation_state(&ctx.profile, &instance, cfg.as_ref());
+    if environment_ready(&ctx.profile, state) && !setup_in_flight(ctx) {
         "index.html"
     } else {
         "next.html"
     }
 }
 
-fn environment_ready(profile: &str) -> bool {
-    // Only the explicit marker ends onboarding. It is written at the end of a
-    // successful up pipeline; older environments run one short idempotent up
-    // once to mint it. cage-running.json is deliberately not a fallback: it is
-    // recorded before the egress proof and gate sync, so it can outlive a
-    // pipeline that failed later. The instance marker must still exist too —
-    // a rebuilt/deleted disk invalidates the old readiness fact.
-    let state = vm::state_dir(profile);
-    let marker = creance_vm::paths::join(&state, "environment-ready");
-    let instance = vm::instance_name(profile, &vm::environment_dir(profile));
-    std::path::Path::new(&marker).exists()
-        && std::path::Path::new(&vm::instance_marker(profile, &instance)).exists()
+fn environment_ready(profile: &str, state: cmds::CreationState) -> bool {
+    // A completed up still needs the same provisioned instance. A stale
+    // ready marker must not mask a missing disk or inconsistent fingerprint.
+    state == cmds::CreationState::Created
+        && std::path::Path::new(&vm::state_dir(profile))
+            .join("environment-ready")
+            .is_file()
 }
 
 fn embedded_asset(path: &str) -> Option<(&'static str, &'static [u8])> {
@@ -71,80 +68,94 @@ fn embedded_asset(path: &str) -> Option<(&'static str, &'static [u8])> {
         .map(|(_, mime, bytes)| (*mime, *bytes))
 }
 
-/// Serves the workbench on `127.0.0.1:port` until the process is stopped.
-pub fn serve(profile: &str, config_path: &str, port: u16) -> Result<(), String> {
-    let listener = TcpListener::bind(("127.0.0.1", port)).map_err(|e| e.to_string())?;
-    let port = listener.local_addr().map(|a| a.port()).unwrap_or(port);
-    eprintln!("creance workbench on http://127.0.0.1:{port} (profile {profile})");
-    // 每次启动重新生成：令牌不跨进程生命期，泄露面随进程死亡。
-    let token = creance_vm::token();
-    // F-134/F-140: the token for a running serve is per-port. Consumers
-    // (CLI/scripts/tests) read <profile>/serve-token-<port>; there is no
-    // shared mutable serve-token. Stale per-port files are removed when
-    // their port no longer answers.
-    persist_token(profile, port, &token);
-    eprintln!(
-        "creance mutation token: {}",
-        creance_vm::paths::join(profile, &format!("serve-token-{port}"))
-    );
-    let live = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    // One event ring for the whole serve (each connection used to get its
-    // own, so /api/events only ever saw its own "serve" event).
-    let events = std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new()));
-    let up_state = std::sync::Arc::new(std::sync::Mutex::new(UpState::default()));
-    let setup_state = std::sync::Arc::new(std::sync::Mutex::new(UpState::default()));
-    let check_state = std::sync::Arc::new(std::sync::Mutex::new(UpState::default()));
-    let stop_state = std::sync::Arc::new(std::sync::Mutex::new(UpState::default()));
-    let lifecycle_lock = std::sync::Arc::new(std::sync::Mutex::new(()));
-    push_event(&events, "serve", 0, serde_json::Value::Null, None);
-    for stream in listener.incoming().flatten() {
-        // A local process must not be able to thread-flood the workbench.
-        if live.load(std::sync::atomic::Ordering::Relaxed) >= MAX_CONNECTIONS {
-            let mut stream = stream;
-            let _ = stream.write_all(b"HTTP/1.1 503 Busy\r\nContent-Length: 0\r\n\r\n");
-            continue;
-        }
-        live.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let live = live.clone();
-        let ctx = ServeCtx {
-            profile: profile.to_owned(),
-            config_path: config_path.to_owned(),
-            events: events.clone(),
-            up_state: up_state.clone(),
-            setup_state: setup_state.clone(),
-            check_state: check_state.clone(),
-            stop_state: stop_state.clone(),
-            lifecycle_lock: lifecycle_lock.clone(),
-            token: token.clone(),
-        };
-        std::thread::spawn(move || {
-            handle(stream, ctx);
-            live.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
-        });
+/// Reserve the loopback socket before publishing its port to a webview.
+/// Only this constructor can supply a listener to the accept loop.
+pub struct Workbench {
+    environment: Environment,
+    listener: TcpListener,
+    port: u16,
+}
+
+impl Workbench {
+    pub fn bind(environment: Environment, port: u16) -> Result<Self, String> {
+        let listener = TcpListener::bind(("127.0.0.1", port)).map_err(|e| e.to_string())?;
+        let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+        Ok(Self {
+            environment,
+            listener,
+            port,
+        })
     }
-    Ok(())
+
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    pub fn run(self) -> Result<(), String> {
+        let Self {
+            environment,
+            listener,
+            port,
+        } = self;
+        let profile = environment.profile();
+        let config_path = environment.config_path();
+        eprintln!("creance workbench on http://127.0.0.1:{port} (profile {profile})");
+        // 每次启动重新生成：令牌不跨进程生命期，泄露面随进程死亡。
+        let token = creance_vm::token();
+        // F-134/F-140: the token for a running serve is per-port. Consumers
+        // (CLI/scripts/tests) read <profile>/serve-token-<port>; there is no
+        // shared mutable serve-token. Stale per-port files are removed when
+        // their port no longer answers.
+        persist_token(profile, port, &token);
+        eprintln!(
+            "creance mutation token: {}",
+            creance_vm::paths::join(profile, &format!("serve-token-{port}"))
+        );
+        let live = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        // One event ring for the whole serve (each connection used to get its
+        // own, so /api/events only ever saw its own "serve" event).
+        let events = std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new()));
+        let up_state = std::sync::Arc::new(std::sync::Mutex::new(JobState::default()));
+        let setup_state = std::sync::Arc::new(std::sync::Mutex::new(JobState::default()));
+        let check_state = std::sync::Arc::new(std::sync::Mutex::new(JobState::default()));
+        let stop_state = std::sync::Arc::new(std::sync::Mutex::new(JobState::default()));
+        let lifecycle_lock = std::sync::Arc::new(std::sync::Mutex::new(()));
+        push_event(&events, "serve", true, serde_json::Value::Null, None, None);
+        for stream in listener.incoming().flatten() {
+            // A local process must not be able to thread-flood the workbench.
+            if live.load(std::sync::atomic::Ordering::Relaxed) >= MAX_CONNECTIONS {
+                let mut stream = stream;
+                let _ = stream.write_all(b"HTTP/1.1 503 Busy\r\nContent-Length: 0\r\n\r\n");
+                continue;
+            }
+            live.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let live = live.clone();
+            let ctx = ServeCtx {
+                profile: profile.to_owned(),
+                config_path: config_path.to_owned(),
+                events: events.clone(),
+                up_state: up_state.clone(),
+                setup_state: setup_state.clone(),
+                check_state: check_state.clone(),
+                stop_state: stop_state.clone(),
+                lifecycle_lock: lifecycle_lock.clone(),
+                token: token.clone(),
+            };
+            std::thread::spawn(move || {
+                handle(stream, ctx);
+                live.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+            });
+        }
+        Ok(())
+    }
 }
 
 #[derive(Default)]
-struct UpState {
+struct JobState {
     in_flight: bool,
-    counter: u64,
+    record: Option<operations::Running>,
     active_run_id: Option<u64>,
-}
-
-fn compose_run_id(counter: u64) -> u64 {
-    // Low 32 bits are the per-process counter; high 20 bits are a boot nonce.
-    // The result stays below 2^52, so JavaScript numbers represent it exactly,
-    // while a serve restart cannot reuse the same run id for a stale page.
-    static NONCE: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    let nonce = *NONCE.get_or_init(|| {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.subsec_nanos() as u64)
-            .unwrap_or(0);
-        (now ^ std::process::id() as u64) & 0xFFFFF
-    });
-    (nonce << 32) | counter
+    setup_params: Option<(u32, u32)>,
 }
 
 #[derive(Clone)]
@@ -155,17 +166,17 @@ struct ServeCtx {
     events: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<api::Event>>>,
     /// First boot can take minutes; concurrent /api/up callers must attach to
     /// the same boot instead of racing two backend setup/start paths.
-    up_state: std::sync::Arc<std::sync::Mutex<UpState>>,
-    setup_state: std::sync::Arc<std::sync::Mutex<UpState>>,
+    up_state: std::sync::Arc<std::sync::Mutex<JobState>>,
+    setup_state: std::sync::Arc<std::sync::Mutex<JobState>>,
     /// A security check takes up to its guest budget; concurrent
     /// /api/security-check callers attach to the same check.
-    check_state: std::sync::Arc<std::sync::Mutex<UpState>>,
+    check_state: std::sync::Arc<std::sync::Mutex<JobState>>,
     /// A stop runs inside its request, for as long as the backend takes to
     /// stop; while it does, nothing else of the lifecycle begins. A check
     /// that began under a stop (the twelfth audit's gap) could not reach the
     /// guest, and what it wrote over the real report was a transport
     /// escape. A second stop attaches.
-    stop_state: std::sync::Arc<std::sync::Mutex<UpState>>,
+    stop_state: std::sync::Arc<std::sync::Mutex<JobState>>,
     /// Held by `lifecycle_begin` from the asking to the marking (F-178): job
     /// states alone still allow each side to pass its "other job" check
     /// before either marks itself in-flight.
@@ -653,18 +664,16 @@ fn query_param(query: &str, name: &str) -> Option<String> {
     })
 }
 
-/// The gate of the two WebSocket channels (F-135: one gate, not a copy per
-/// channel). A browser `WebSocket()` cannot set custom headers, so the token
-/// travels in the query. Host and Origin are held to the POST gate's rule: a
-/// rebinding page carries the attacker's name in both.
-/// Whether a request must bring the token. Every mutation does, and so does
-/// the one read that is more than status: a security check's report names
-/// paths, environment variables and the first bytes of a stray secret
-/// (F-181). Every other GET is status, there for any local process that asks.
+/// Mutation, detailed security reports and private operation history use
+/// the same loopback Host, Origin and token gate.
 fn token_required(method: &str, path: &str) -> bool {
-    method == "POST" || (method == "GET" && path.split('?').next() == Some("/api/security-check"))
+    let path = path.split('?').next().unwrap_or(path);
+    method == "POST"
+        || (method == "GET" && (path == "/api/security-check" || operations::matches(path)))
 }
 
+/// The WebSocket channels use a query token because a browser WebSocket
+/// cannot set custom headers. Host and Origin follow the POST gate.
 fn ws_gate(ctx: &ServeCtx, host: &str, origin: &str, query: &str) -> bool {
     query_param(query, "token").is_some_and(|t| token_matches(&t, &ctx.token))
         && host_is_loopback(host)
@@ -783,13 +792,17 @@ fn route(
                     }),
                 )
             } else {
-                cli_json(cmds::cmd_init)
+                outcome(execute(ctx, Operation::Init))
             };
             ctx.push_event("init", status, &value);
             (status, "application/json", value.to_string().into_bytes())
         }
         ("POST", "/api/config-reset") => {
-            match reset_broken_config(&ctx.profile, &ctx.config_path) {
+            let target = match ctx.writer("config-reset") {
+                Ok(target) => target,
+                Err(e) => return api_bytes(409, &failure_json(e)),
+            };
+            match reset_broken_config(&target.profile, &target.config_path) {
                 Ok(response) => {
                     let value = api::json(&response);
                     ctx.push_event("config-reset", 200, &value);
@@ -803,90 +816,20 @@ fn route(
             }
         }
         ("POST", "/api/setup") => typed_action::<api::SetupRequest>(body, |v| {
-            lifecycle_begin(ctx, Lifecycle::Setup, || {
-                let (run_id, already_running) = begin_job(&ctx.setup_state);
-                if already_running {
-                    return (202, api::json(&accepted(run_id, true)));
-                }
-                let memory = v.memory;
-                let cpus = v.cpus;
-                let events = ctx.events.clone();
-                let setup_state = ctx.setup_state.clone();
-                let spawned = std::thread::Builder::new()
-                    .name(format!("creance-setup-{run_id}"))
-                    .spawn(move || {
-                        let outcome =
-                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                cmds::cmd_setup(memory, cpus)
-                            }));
-                        let (status, value) = match outcome {
-                            Ok(code) => (code, serde_json::Value::Null),
-                            Err(_) => (
-                                1,
-                                api::error_json("创建线程异常退出；详情见 workbench 日志"),
-                            ),
-                        };
-                        finish_job_run(&events, &setup_state, "setup", run_id, status, value);
-                    });
-                if let Err(e) = spawned {
-                    let mut state = ctx.setup_state.lock().unwrap_or_else(|e| e.into_inner());
-                    if state.active_run_id == Some(run_id) {
-                        state.in_flight = false;
-                        state.active_run_id = None;
-                    }
-                    return (409, api::error_json(format!("无法创建环境创建线程：{e}")));
-                }
-                (202, api::json(&accepted(run_id, false)))
-            })
-            .unwrap_or_else(|said| (409, api::error_json(said)))
+            async_arm(
+                ctx,
+                Operation::Setup {
+                    memory: v.memory,
+                    cpus: v.cpus,
+                },
+            )
         }),
         ("POST", "/api/up") => {
-            lifecycle_begin(ctx, Lifecycle::Up, || {
-                // VM start blocks for minutes; accept and report through events.
-                // A reload/double-click attaches to the same run_id instead of
-                // reading whatever historical up event happens to be in the ring.
-                let (run_id, already_running) = begin_job(&ctx.up_state);
-                if already_running {
-                    return api_bytes(202, &accepted(run_id, true));
-                }
-                let events = ctx.events.clone();
-                let up_state = ctx.up_state.clone();
-                let spawned = std::thread::Builder::new()
-                    .name(format!("creance-up-{run_id}"))
-                    .spawn(move || {
-                        let outcome =
-                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(cmds::cmd_up));
-                        let (status, value) = match outcome {
-                            Ok(code) => (code, serde_json::Value::Null),
-                            Err(_) => (
-                                1,
-                                api::error_json("启动线程异常退出；详情见 workbench 日志"),
-                            ),
-                        };
-                        finish_up_run(&events, &up_state, run_id, status, value);
-                    });
-                if let Err(e) = spawned {
-                    let mut state = ctx.up_state.lock().unwrap_or_else(|e| e.into_inner());
-                    if state.active_run_id == Some(run_id) {
-                        state.in_flight = false;
-                        state.active_run_id = None;
-                    }
-                    return api_bytes(
-                        409,
-                        &api::ErrorResponse {
-                            error: format!("无法创建启动线程：{e}"),
-                        },
-                    );
-                }
-                api_bytes(202, &accepted(run_id, false))
-            })
-            .unwrap_or_else(lifecycle_refused)
+            let (code, value) = async_arm(ctx, Operation::Up);
+            api_bytes(code, &value)
         }
-        ("POST", "/api/stop") => {
-            // The stop runs in this request, behind the answers of `stop_arm`;
-            // this is the only place its real work is written.
-            stop_arm(ctx, || cli_json(|| cmds::cmd_stop(false)))
-        }
+        ("POST", "/api/stop") => stop_arm(ctx, Prepared::run),
+        ("GET", p) if operations::matches(p) => operations::query(ctx, p),
         ("GET", "/api/setup-progress") => api_bytes(
             200,
             &api::SetupProgressResponse {
@@ -905,7 +848,15 @@ fn route(
             },
         ),
         ("GET", "/api/status") => api_bytes(200, &status_json(ctx)),
-        ("GET", "/api/nodes") => api_bytes(200, &nodes_json(ctx)),
+        ("GET", "/api/nodes") => match creance_proxy::load(&ctx.profile) {
+            Ok(store) => api_bytes(200, &nodes_json(&store)),
+            Err(_) => api_bytes(
+                503,
+                &api::ErrorResponse {
+                    error: "暂时无法读取节点库，请检查文件后重试。".into(),
+                },
+            ),
+        },
         ("POST", "/api/proxy/import") => typed_action::<api::ImportRequest>(body, |v| {
             let name = v.name.as_str();
             let url = v.url.as_str();
@@ -927,7 +878,7 @@ fn route(
             };
             let saved = creance_proxy::with_store_lock(&ctx.profile, || {
                 let mut store = creance_proxy::load(&ctx.profile)?;
-                store.import(name, url, &data, "", 0, "workbench")?;
+                store.import_source(name, url, &data, 0, "workbench")?;
                 let count = store.count();
                 creance_proxy::save(&ctx.profile, &store)?;
                 Ok(count)
@@ -993,6 +944,9 @@ fn route(
                 return (404, api::error_json("unknown agent"));
             };
             match guest_exec(ctx, &agent.detect_script(), GUEST_EXEC_BUDGET) {
+                Ok(out) if !matches!(out.status.code(), Some(0 | 1)) => {
+                    (409, api::error_json("无法确认安装状态，请检查环境后重试"))
+                }
                 Ok(out) => (
                     200,
                     api::json(&api::AgentDetectResponse {
@@ -1012,16 +966,30 @@ fn route(
                     api::error_json(format!("{} 需要手工安装——{}", agent.name, agent.note)),
                 );
             }
-            match guest_exec(
-                ctx,
-                &format!("set -eo pipefail; {}", agent.install),
-                AGENT_INSTALL_BUDGET,
-            ) {
+            let Some(binding) = install_binding(ctx) else {
+                return (
+                    409,
+                    api::error_json("网络尚未确认可用，请检查环境和出口后再安装"),
+                );
+            };
+            let script = agent.install_script();
+            match guest_exec(ctx, &script, AGENT_INSTALL_BUDGET) {
                 Ok(out) if out.status.success() => {
-                    // The toolchain record says which agents are installed:
-                    // ask the guest again rather than leave it stale (S1).
-                    if let Ok(instance) = running_instance(&ctx.profile) {
-                        let _ = crate::toolchain::refresh(&ctx.profile, &instance);
+                    // Do not lock the environment for a 15-minute download.
+                    // Serialize only the audit with profile replacement.
+                    let Ok(target) = Environment::bound(&ctx.profile, &ctx.config_path)
+                        .and_then(|env| env.writer("agent-check"))
+                    else {
+                        return (409, api::error_json("环境正在变更，请重新检查安装结果"));
+                    };
+                    if install_binding(ctx).as_ref() != Some(&binding) {
+                        return (409, api::error_json("环境或网络已变化，请重新检查安装状态"));
+                    }
+                    let instance = target.instance.clone();
+                    let confirmed = crate::toolchain::refresh(&ctx.profile, &instance)
+                        .is_ok_and(|missing| !missing.agents.iter().any(|cmd| cmd == agent.launch));
+                    if !confirmed || install_binding(ctx).as_ref() != Some(&binding) {
+                        return (409, api::error_json("无法确认安装后的环境状态，请重新检查"));
                     }
                     (200, api::json(&api::OkResponse { ok: true }))
                 }
@@ -1047,7 +1015,7 @@ fn route(
             }
             let saved = creance_proxy::with_store_lock(&ctx.profile, || {
                 let mut store = creance_proxy::load(&ctx.profile)?;
-                store.import(name, "", content.as_bytes(), "", 0, "workbench-paste")?;
+                store.import_source(name, "", content.as_bytes(), 0, "workbench-paste")?;
                 let count = store.count();
                 creance_proxy::save(&ctx.profile, &store)?;
                 Ok(count)
@@ -1081,7 +1049,7 @@ fn route(
             };
             let saved = creance_proxy::with_store_lock(&ctx.profile, || {
                 let mut store = creance_proxy::load(&ctx.profile)?;
-                store.import(name, "", &data, "", 0, "workbench-local")?;
+                store.import_source(name, "", &data, 0, "workbench-local")?;
                 let count = store.count();
                 creance_proxy::save(&ctx.profile, &store)?;
                 Ok(count)
@@ -1103,12 +1071,16 @@ fn route(
                 found: scan_local_configs(),
             },
         ),
-        ("POST", "/api/proxy/select") => {
-            typed_action::<api::SelectRequest>(body, |v| match select_node(ctx, &v.node) {
+        ("POST", "/api/proxy/select") => typed_action::<api::SelectRequest>(body, |v| {
+            let target = match ctx.writer("proxy-select") {
+                Ok(target) => target,
+                Err(e) => return (409, failure_json(e)),
+            };
+            match cmds::select_proxy(&target, &v.node) {
                 Ok(()) => (200, api::json(&api::OkResponse { ok: true })),
                 Err(e) => (409, api::error_json(e)),
-            })
-        }
+            }
+        }),
         ("POST", "/api/proxy/remove") => typed_action::<api::RemoveSourceRequest>(body, |v| {
             let name = v.name.trim();
             if name.is_empty() {
@@ -1164,74 +1136,25 @@ fn route(
             api_bytes(200, &reply)
         }
         ("POST", "/api/security-check") => {
-            lifecycle_begin(ctx, Lifecycle::Check, || {
-                // The check takes up to its guest budget; accept and report
-                // through events, the way /api/up does. A reload attaches to the
-                // same run.
-                let (run_id, already_running) = begin_job(&ctx.check_state);
-                if already_running {
-                    return api_bytes(202, &accepted(run_id, true));
-                }
-                let events = ctx.events.clone();
-                let check_state = ctx.check_state.clone();
-                let profile = ctx.profile.clone();
-                let config_path = ctx.config_path.clone();
-                let instance = cmds::instance_of(&profile);
-                let spawned = std::thread::Builder::new()
-                    .name(format!("creance-security-check-{run_id}"))
-                    .spawn(move || {
-                        let outcome =
-                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                cmds::run_security_check(&profile, &config_path, &instance)
-                            }));
-                        // The report is read back from the profile, not passed
-                        // around: what was persisted is what is answered.
-                        let (status, value) = match outcome {
-                            Ok(code) => (
-                                code,
-                                crate::escape::load_report(&profile)
-                                    .map(|report| api::json(&report))
-                                    .unwrap_or(serde_json::Value::Null),
-                            ),
-                            Err(_) => (
-                                1,
-                                api::error_json("安全检查线程异常退出；详情见 workbench 日志"),
-                            ),
-                        };
-                        finish_job_run(
-                            &events,
-                            &check_state,
-                            "security-check",
-                            run_id,
-                            status,
-                            value,
-                        );
-                    });
-                if let Err(e) = spawned {
-                    let mut state = ctx.check_state.lock().unwrap_or_else(|e| e.into_inner());
-                    if state.active_run_id == Some(run_id) {
-                        state.in_flight = false;
-                        state.active_run_id = None;
-                    }
-                    return api_bytes(
-                        409,
-                        &api::ErrorResponse {
-                            error: format!("无法创建安全检查线程：{e}"),
-                        },
-                    );
-                }
-                api_bytes(202, &accepted(run_id, false))
-            })
-            .unwrap_or_else(lifecycle_refused)
+            let (code, value) = async_arm(ctx, Operation::SecurityCheck);
+            api_bytes(code, &value)
         }
         ("POST", "/api/network-verify") => typed_action::<api::NetworkVerifyRequest>(body, |v| {
+            if v.node.is_empty() {
+                return (409, api::error_json("node required"));
+            }
+            let target = match ctx.writer("network-verify") {
+                Ok(target) => target,
+                Err(e) => return (409, failure_json(e)),
+            };
             let result: Result<api::ExitBindResponse, String> = (|| {
-                select_node(ctx, &v.node).map_err(|e| format!("选择节点失败：{e}"))?;
-                start_core(ctx).map_err(|e| format!("启动代理核心失败：{e}"))?;
-                let bound = bind_exit(ctx).map_err(|e| format!("联网验证失败：{e}"))?;
+                cmds::select_proxy(&target, &v.node).map_err(|e| format!("选择节点失败：{e}"))?;
+                cmds::start_core(&target).map_err(|e| e.summary())?;
+                let bound = bind_exit(&target).map_err(|e| format!("联网验证失败：{e}"))?;
                 if let Ok(inst) = running_instance(&ctx.profile) {
-                    let opened = crate::gateopen::gate_open_flow(&ctx.profile, &inst)
-                        .map_err(|e| format!("开闸验证失败：{e}"))?;
+                    let opened =
+                        crate::gateopen::gate_open_flow(&ctx.profile, &ctx.config_path, &inst)
+                            .map_err(|e| format!("开闸验证失败：{e}"))?;
                     // F-144：节点可用、闸已开，不等于环境能出网。
                     if opened.wire.state != creance_gate::gate::WireState::Ready {
                         return Err(format!(
@@ -1261,17 +1184,18 @@ fn route(
             // 出口国别——这是安全决策不是可自动化的步骤。确认后写入
             // bind_missing（只补空白，已绑字段不动），返回实测落点供 UI
             // 复述。绑定本身不开闸：用户随后点检查走完整证据流。
-            let r = bind_exit(ctx);
+            let target = match ctx.writer("exit-bind") {
+                Ok(target) => target,
+                Err(e) => return (409, failure_json(e)),
+            };
+            let r = bind_exit(&target);
             match r {
                 Ok(v) => (200, api::json(&v)),
                 Err(e) => (409, api::error_json(e)),
             }
         }),
-        ("POST", "/api/proxy/start") => cmd_action(ctx, || start_core(ctx)),
-        ("POST", "/api/proxy/stop") => cmd_action(ctx, || {
-            let _ = creance_gate::gate::close_gates(&ctx.profile);
-            creance_proxy::service::stop(&ctx.profile)
-        }),
+        ("POST", "/api/proxy/start") => core_action(ctx, Operation::ProxyStart),
+        ("POST", "/api/proxy/stop") => core_action(ctx, Operation::ProxyStop),
         ("POST", "/api/check") => {
             let response = check_core(ctx);
             let status = if response.ok { 200 } else { 409 };
@@ -1283,26 +1207,6 @@ fn route(
             api::error_json("not found").to_string().into_bytes(),
         ),
     }
-}
-
-fn select_node(ctx: &ServeCtx, node: &str) -> Result<(), String> {
-    if node.is_empty() {
-        return Err("node required".to_owned());
-    }
-    // F-043/F-047: revoke first, fatally — the CLI's transactional order
-    // (close fails → the selection never lands).
-    creance_gate::gate::close_gates(&ctx.profile)?;
-    creance_proxy::select_and_apply(&ctx.profile, &ctx.config_path, node).map(|_| ())
-}
-
-fn start_core(ctx: &ServeCtx) -> Result<(), String> {
-    // F-036: gates learn about the (possibly changed) exit BEFORE the core
-    // restarts — same ordering as the CLI's proxy-start, no open-gate-with-
-    // swapped-exit window, and no silently skipped sync either.
-    if let Ok(client) = creance_gate::gate::GateClient::open(&gate_instance_dir(&ctx.profile)) {
-        let _ = client.sync_proxy_revision();
-    }
-    creance_proxy::start_managed(&ctx.profile, &ctx.config_path)
 }
 
 fn unix_now() -> u64 {
@@ -1350,18 +1254,32 @@ fn verified_bound_policy(
     Ok(bound)
 }
 
-fn bind_exit(ctx: &ServeCtx) -> Result<api::ExitBindResponse, String> {
-    let mut cfg = config::load(&ctx.config_path)?;
-    let (location, corroborated) =
-        crate::evidence::observe_full(&cfg).map_err(|e| format!("出口观测失败：{e}"))?;
-    persist_exit_evidence(&ctx.profile, &location, corroborated)
-        .map_err(|e| format!("出口证据记录失败：{e}"))?;
-    cfg.exit_policy = verified_bound_policy(&cfg.exit_policy, &location)?;
-    config::write_private_config(&ctx.config_path, &cfg)?;
-    Ok(api::ExitBindResponse {
-        ip: location.ip,
-        country: location.country_code,
-        bound: cfg.exit_policy.country_code.clone(),
+fn bind_exit(target: &crate::lifecycle::Target) -> Result<api::ExitBindResponse, String> {
+    bind_exit_with(target, crate::evidence::observe_full)
+}
+
+fn bind_exit_with(
+    target: &crate::lifecycle::Target,
+    observe: impl FnOnce(&Config) -> Result<(creance_vm::exit_policy::Location, bool), String>,
+) -> Result<api::ExitBindResponse, String> {
+    let cfg = config::load(&target.config_path)?;
+    let (location, corroborated) = observe(&cfg).map_err(|e| format!("出口观测失败：{e}"))?;
+    // Node selection has its own lock. A new revision during observation
+    // must not acquire stale evidence or lose its configuration.
+    creance_proxy::with_store_lock(&target.profile, || {
+        let mut current = config::load(&target.config_path)?;
+        if current != cfg {
+            return Err("观测期间配置已变化，请重新检查。".into());
+        }
+        persist_exit_evidence(&target.profile, &location, corroborated)
+            .map_err(|e| format!("出口证据记录失败：{e}"))?;
+        current.exit_policy = verified_bound_policy(&cfg.exit_policy, &location)?;
+        config::write_private_config(&target.config_path, &current)?;
+        Ok(api::ExitBindResponse {
+            ip: location.ip,
+            country: location.country_code,
+            bound: current.exit_policy.country_code,
+        })
     })
 }
 
@@ -1446,10 +1364,11 @@ fn check_core(ctx: &ServeCtx) -> api::CheckResponse {
     // run, checking also performs the real gate-open evidence flow.
     match running_instance(&ctx.profile) {
         Ok(inst) => {
-            let opened = match crate::gateopen::gate_open_flow(&ctx.profile, &inst) {
-                Ok(opened) => opened,
-                Err(e) => return check_failure(stages, "gate-open", e),
-            };
+            let opened =
+                match crate::gateopen::gate_open_flow(&ctx.profile, &ctx.config_path, &inst) {
+                    Ok(opened) => opened,
+                    Err(e) => return check_failure(stages, "gate-open", e),
+                };
             stages.push(check_stage(
                 "gate-open",
                 api::CheckStageState::Passed,
@@ -1486,18 +1405,12 @@ fn check_core(ctx: &ServeCtx) -> api::CheckResponse {
     }
 }
 
-fn cli_json(action: impl FnOnce() -> i32) -> (u16, serde_json::Value) {
-    match action() {
-        0 => (200, api::json(&api::OkResponse { ok: true })),
-        _ => (409, api::error_json("操作失败；详情见 workbench 日志")),
-    }
-}
-
 fn push_event(
     events: &std::sync::Mutex<std::collections::VecDeque<api::Event>>,
     action: &str,
-    status: i32,
-    value: serde_json::Value,
+    ok: bool,
+    error: serde_json::Value,
+    failure: Option<crate::lifecycle::OperationFailure>,
     run_id: Option<u64>,
 ) {
     if let Ok(mut events) = events.lock() {
@@ -1507,11 +1420,9 @@ fn push_event(
                 .map(|d| d.as_secs())
                 .unwrap_or(0),
             action: action.to_owned(),
-            ok: status == 0,
-            error: value
-                .get("error")
-                .cloned()
-                .unwrap_or(serde_json::Value::Null),
+            ok,
+            error,
+            failure,
             run_id,
         });
         while events.len() > 64 {
@@ -1520,16 +1431,18 @@ fn push_event(
     }
 }
 
-fn begin_job(state: &std::sync::Mutex<UpState>) -> (u64, bool) {
-    let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
-    if state.in_flight {
-        (state.active_run_id.unwrap_or(0), true)
-    } else {
-        state.counter = state.counter.saturating_add(1);
-        let run_id = compose_run_id(state.counter);
-        state.active_run_id = Some(run_id);
-        state.in_flight = true;
-        (run_id, false)
+impl JobState {
+    fn start(
+        &mut self,
+        run_id: u64,
+        setup_params: Option<(u32, u32)>,
+        record: Option<operations::Running>,
+    ) -> u64 {
+        self.record = record;
+        self.active_run_id = Some(run_id);
+        self.in_flight = true;
+        self.setup_params = setup_params;
+        run_id
     }
 }
 
@@ -1540,46 +1453,61 @@ fn accepted(run_id: u64, already_running: bool) -> api::AcceptedResponse {
     api::AcceptedResponse {
         accepted: true,
         already_running: already_running.then_some(true),
-        run_id: Some(run_id),
+        run_id,
     }
 }
 
 fn finish_job_run(
     events: &std::sync::Mutex<std::collections::VecDeque<api::Event>>,
-    job_state: &std::sync::Mutex<UpState>,
+    job_state: &std::sync::Mutex<JobState>,
     action: &str,
     run_id: u64,
-    status: i32,
-    value: serde_json::Value,
-) {
-    // Event publication and clearing in_flight are one state transition:
-    // otherwise a request squeezing between them can attach to the finished
-    // run_id and immediately consume its terminal event as if it were new.
+    failure: Option<&Failure>,
+) -> Result<(), Failure> {
+    // Only a confirmed publication may yield a success response or event.
+    // Keep the slot locked across release and publication so no caller
+    // can attach to an already finished run.
     let mut state = job_state.lock().unwrap_or_else(|e| e.into_inner());
-    push_event(events, action, status, value, Some(run_id));
-    if state.active_run_id == Some(run_id) {
-        state.in_flight = false;
-        state.active_run_id = None;
+    if !state.in_flight || state.active_run_id != Some(run_id) {
+        return Err(Failure::new(
+            Stage::Finalize,
+            Category::Internal,
+            "操作编号不匹配。",
+        ));
     }
-}
-
-fn finish_up_run(
-    events: &std::sync::Mutex<std::collections::VecDeque<api::Event>>,
-    up_state: &std::sync::Mutex<UpState>,
-    run_id: u64,
-    status: i32,
-    value: serde_json::Value,
-) {
-    finish_job_run(events, up_state, "up", run_id, status, value);
+    let published = state
+        .record
+        .as_ref()
+        .map_or(Ok(()), |record| record.finish(failure))
+        .map_err(|_| Failure::new(Stage::Record, Category::Recovery, "操作终态未能保存。"));
+    let failure = published.as_ref().err().or(failure);
+    *state = JobState::default();
+    push_event(
+        events,
+        action,
+        failure.is_none(),
+        json!(failure.map(Failure::summary)),
+        failure.map(Failure::public),
+        Some(run_id),
+    );
+    published
 }
 
 impl ServeCtx {
+    fn writer(&self, label: &str) -> Result<crate::lifecycle::Target, Failure> {
+        Environment::bound(&self.profile, &self.config_path)?.writer(label)
+    }
+
     fn push_event(&self, action: &str, status: u16, value: &serde_json::Value) {
         push_event(
             &self.events,
             action,
-            if status == 200 { 0 } else { 1 },
-            value.clone(),
+            status == 200,
+            value
+                .get("error")
+                .cloned()
+                .unwrap_or(serde_json::Value::Null),
+            None,
             None,
         );
     }
@@ -1704,50 +1632,160 @@ fn lifecycle_begin<T>(
     }
 }
 
-fn lifecycle_refused(said: &'static str) -> (u16, &'static str, Vec<u8>) {
-    api_bytes(409, &api::ErrorResponse { error: said.into() })
+fn failure_json(failure: Failure) -> serde_json::Value {
+    api::json(&api::OperationError {
+        run_id: None,
+        error: failure.summary(),
+        failure: failure.public(),
+    })
 }
 
-/// A stop that has begun — its run is marked in flight — runs `stop` here,
-/// in its request, and ends the run with its event whatever came of it: a
-/// stop that panics is answered as a failure, and nothing stays marked.
+fn busy(said: &'static str) -> serde_json::Value {
+    let failure = Failure::new(Stage::Lock, Category::Busy, said);
+    api::json(&api::OperationError {
+        run_id: None,
+        error: said.into(),
+        failure: failure.public(),
+    })
+}
+
+fn lifecycle_refused(said: &'static str) -> (u16, &'static str, Vec<u8>) {
+    api_bytes(409, &busy(said))
+}
+
+/// Called under lifecycle_begin. Attach to the exact same request before
+/// looking for the OS lock held by its worker. Refusals never start a run.
+fn admit(
+    ctx: &ServeCtx,
+    state: &std::sync::Mutex<JobState>,
+    operation: Operation,
+) -> Result<(u64, Option<Prepared>), Failure> {
+    let params = match operation {
+        Operation::Setup { memory, cpus } => Some((memory, cpus)),
+        _ => None,
+    };
+    let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
+    if state.in_flight {
+        if state.setup_params != params {
+            return Err(Failure::new(
+                Stage::Validate,
+                Category::Conflict,
+                "正在创建的环境使用了不同的资源参数。",
+            ));
+        }
+        let id = state
+            .active_run_id
+            .filter(|id| *id != 0)
+            .ok_or_else(|| Failure::new(Stage::Validate, Category::Internal, "任务编号缺失。"))?;
+        return Ok((id, None));
+    }
+    let prepared = Environment::bound(&ctx.profile, &ctx.config_path)?.prepare(operation)?;
+    let (id, record) = operations::Running::begin(ctx, &prepared)?;
+    state.start(id, params, record);
+    Ok((id, Some(prepared)))
+}
+
+fn outcome(result: Result<(), Failure>) -> (u16, serde_json::Value) {
+    match result {
+        Ok(()) => (200, api::json(&api::OkResponse { ok: true })),
+        Err(failure) => (409, failure_json(failure)),
+    }
+}
+
+/// Launch and publish acceptance while admissions are serialized. A failed
+/// spawn drops the permit, releases the slot and never returns an orphan id.
+fn async_arm(ctx: &ServeCtx, operation: Operation) -> (u16, serde_json::Value) {
+    let (kind, state, action) = match operation {
+        Operation::Setup { .. } => (Lifecycle::Setup, &ctx.setup_state, "setup"),
+        Operation::Up => (Lifecycle::Up, &ctx.up_state, "up"),
+        Operation::SecurityCheck => (Lifecycle::Check, &ctx.check_state, "security-check"),
+        _ => unreachable!("only background jobs have an async route"),
+    };
+    let begun = lifecycle_begin(ctx, kind, || {
+        let (run_id, prepared) = admit(ctx, state, operation)?;
+        let Some(prepared) = prepared else {
+            return Ok(accepted(run_id, true));
+        };
+        let events = ctx.events.clone();
+        let worker_state = state.clone();
+        let spawned = std::thread::Builder::new()
+            .name(format!("creance-{action}-{run_id}"))
+            .spawn(move || {
+                // Detailed check reports remain behind their own authenticated GET.
+                let result = prepared.run();
+                let _ = finish_job_run(
+                    &events,
+                    &worker_state,
+                    action,
+                    run_id,
+                    result.as_ref().err(),
+                );
+            });
+        if let Err(e) = spawned {
+            let failure = Failure::new(Stage::Validate, Category::Internal, e.to_string());
+            finish_job_run(&ctx.events, state, action, run_id, Some(&failure))?;
+            return Err(failure);
+        }
+        Ok(accepted(run_id, false))
+    });
+    match begun {
+        Err(said) => (409, busy(said)),
+        Ok(Err(failure)) => (409, failure_json(failure)),
+        Ok(Ok(answer)) => (202, api::json(&answer)),
+    }
+}
+
+/// Stop keeps its synchronous response. Drop the admission mutex before
+/// waiting for the backend, so a second caller can attach to this run.
+fn stop_arm(
+    ctx: &ServeCtx,
+    stop: impl FnOnce(Prepared) -> Result<(), Failure>,
+) -> (u16, &'static str, Vec<u8>) {
+    let begun = lifecycle_begin(ctx, Lifecycle::Stop, || {
+        admit(ctx, &ctx.stop_state, Operation::Stop { keep_proxy: false })
+    });
+    match begun {
+        Err(said) => lifecycle_refused(said),
+        Ok(Err(failure)) => api_bytes(409, &failure_json(failure)),
+        Ok(Ok((run_id, None))) => api_bytes(202, &accepted(run_id, true)),
+        Ok(Ok((run_id, Some(prepared)))) => run_stop(ctx, run_id, || stop(prepared)),
+    }
+}
+
 fn run_stop(
     ctx: &ServeCtx,
     run_id: u64,
-    stop: impl FnOnce() -> (u16, serde_json::Value),
+    stop: impl FnOnce() -> Result<(), Failure>,
 ) -> (u16, &'static str, Vec<u8>) {
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(stop));
-    let (status, value) =
-        outcome.unwrap_or_else(|_| (409, api::error_json("停止异常退出；详情见 workbench 日志")));
-    // The event and the end of its being in flight are one transition, as
-    // for the runs on their own threads.
-    finish_job_run(
+    let result =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(stop)).unwrap_or_else(|_| {
+            Err(Failure::new(
+                Stage::Stop,
+                Category::Internal,
+                "停止异常退出。",
+            ))
+        });
+    let (status, failure) = match finish_job_run(
         &ctx.events,
         &ctx.stop_state,
         "stop",
         run_id,
-        i32::from(status != 200),
-        value.clone(),
-    );
-    (status, "application/json", value.to_string().into_bytes())
-}
-
-/// `/api/stop`'s answers, with the real stop as a parameter so that each
-/// can be asked for with a stand-in (F-184). A stop that has to wait is
-/// refused with what for, and nothing is begun. A stop already in flight is
-/// attached to: answered at once, naming its run, and the stand-in is not
-/// run — the stop in flight is the stop. A stop that begins runs what it
-/// is given, here in its request, and ends with its own outcome.
-fn stop_arm(
-    ctx: &ServeCtx,
-    stop: impl FnOnce() -> (u16, serde_json::Value),
-) -> (u16, &'static str, Vec<u8>) {
-    let begun = lifecycle_begin(ctx, Lifecycle::Stop, || begin_job(&ctx.stop_state));
-    match begun {
-        Err(said) => lifecycle_refused(said),
-        Ok((run_id, true)) => api_bytes(202, &accepted(run_id, true)),
-        Ok((run_id, false)) => run_stop(ctx, run_id, stop),
-    }
+        result.as_ref().err(),
+    ) {
+        Err(unconfirmed) => (503, unconfirmed),
+        Ok(()) => match result {
+            Ok(()) => return api_bytes(200, &api::StopResponse { ok: true, run_id }),
+            Err(failure) => (409, failure),
+        },
+    };
+    api_bytes(
+        status,
+        &api::OperationError {
+            run_id: Some(run_id),
+            error: failure.summary(),
+            failure: failure.public(),
+        },
+    )
 }
 
 fn typed_action<T: serde::de::DeserializeOwned>(
@@ -1756,13 +1794,15 @@ fn typed_action<T: serde::de::DeserializeOwned>(
 ) -> (u16, &'static str, Vec<u8>) {
     let value: T = match serde_json::from_slice(body) {
         Ok(v) => v,
-        Err(e) => {
-            return (
+        // A serde error may quote a private field value from the request.
+        Err(_) => {
+            return api_bytes(
                 400,
-                "application/json",
-                api::error_json(format!("invalid body: {e}"))
-                    .to_string()
-                    .into_bytes(),
+                &failure_json(Failure::new(
+                    Stage::Validate,
+                    Category::InvalidRequest,
+                    "invalid body",
+                )),
             );
         }
     };
@@ -1770,32 +1810,62 @@ fn typed_action<T: serde::de::DeserializeOwned>(
     (status, "application/json", reply.to_string().into_bytes())
 }
 
-fn cmd_action(
-    _ctx: &ServeCtx,
-    action: impl FnOnce() -> Result<(), String>,
-) -> (u16, &'static str, Vec<u8>) {
-    match action() {
-        Ok(()) => api_bytes(200, &api::OkResponse { ok: true }),
-        Err(e) => api_bytes(409, &api::ErrorResponse { error: e }),
-    }
+fn execute(ctx: &ServeCtx, operation: Operation) -> Result<(), Failure> {
+    Environment::bound(&ctx.profile, &ctx.config_path)?.execute(operation)
+}
+
+fn core_action(ctx: &ServeCtx, operation: Operation) -> (u16, &'static str, Vec<u8>) {
+    let (status, value) = outcome(execute(ctx, operation));
+    api_bytes(status, &value)
 }
 
 fn reset_broken_config(
     profile: &str,
     config_path: &str,
 ) -> Result<api::ConfigResetResponse, String> {
-    if config::load(config_path).is_ok() {
-        return Err("配置可正常读取，无需修复".to_owned());
-    }
-    if !std::path::Path::new(config_path).exists() {
-        return Err("配置不存在；这不是损坏修复，请重新初始化".to_owned());
-    }
     let backup = format!(
         "{config_path}.corrupt-{}-{}",
         unix_now(),
-        std::process::id()
+        creance_vm::token()
     );
-    std::fs::rename(config_path, &backup).map_err(|e| format!("无法备份损坏配置：{e}"))?;
+    reset_broken_config_to(profile, config_path, backup)
+}
+
+fn reset_broken_config_to(
+    profile: &str,
+    config_path: &str,
+    backup: String,
+) -> Result<api::ConfigResetResponse, String> {
+    let path = std::path::Path::new(config_path);
+    match path.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err("配置不存在；这不是损坏修复，请重新初始化".to_owned());
+        }
+        Err(e) => return Err(format!("无法检查原配置，已停止修复：{e}")),
+        Ok(meta) if !meta.is_file() => {
+            return Err("配置路径不是普通文件，已保留原件，请手工检查。".to_owned());
+        }
+        Ok(_) => {}
+    }
+    // Validate and back up the same bytes, without turning a read failure
+    // or a truncated oversized configuration into a reason to reset it.
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|file| {
+            file.take(config::MAX_CONFIG_SIZE + 1)
+                .read_to_end(&mut bytes)
+        })
+        .map_err(|e| format!("无法读取原配置，已停止修复：{e}"))?;
+    if bytes.len() as u64 > config::MAX_CONFIG_SIZE {
+        return Err(
+            "配置文件过大，无法自动备份和修复。原文件已保留，请手工备份并检查。".to_owned(),
+        );
+    }
+    if config::decode(&bytes).is_ok() {
+        return Err("配置可正常读取，无需修复".to_owned());
+    }
+    creance_vm::private::write_new_file(std::path::Path::new(&backup), &bytes)
+        .map_err(|e| format!("无法备份损坏配置，原文件已保留：{e}"))?;
     // Evidence is tied to the config/proxy revision that produced it. A
     // reset must not resurrect a stale green-looking exit observation in
     // the repaired profile.
@@ -1858,6 +1928,7 @@ fn runtime_status(instance_dir: Option<&str>) -> api::RuntimeStatusResponse {
 /// fact about the cause, next to the installer's words.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NetworkNow {
+    Unknown,
     /// The gate is closed: the guest has no way out at all.
     GateClosed,
     /// Open, and the wire does not say ready: the guest's path is down or
@@ -1867,23 +1938,41 @@ enum NetworkNow {
     WireUp,
 }
 
+fn observed_gate(
+    ctx: &ServeCtx,
+    instance_dir: &str,
+) -> Result<Option<creance_gate::gate::GateStatus>, String> {
+    cmds::require_settled(&ctx.profile)?;
+    creance_gate::gate::active_daemon(&ctx.profile, &ctx.config_path, instance_dir)?
+        .map(|daemon| daemon.status())
+        .transpose()
+}
+
+// A preflight observation only. The gate enforces egress throughout.
+fn install_binding(ctx: &ServeCtx) -> Option<(String, u64)> {
+    let status = observed_gate(ctx, &gate_instance_dir(&ctx.profile)).ok()??;
+    install_window(status)
+}
+
+fn install_window(status: creance_gate::gate::GateStatus) -> Option<(String, u64)> {
+    use creance_gate::gate::{GateState, WireState};
+    (status.state == GateState::Open
+        && status.wire.state == WireState::Ready
+        && !status.run_id.is_empty()
+        && status.lease_remaining_s > 0)
+        .then_some((status.run_id, status.epoch))
+}
+
 fn network_now(ctx: &ServeCtx) -> NetworkNow {
     use creance_gate::gate::{GateState, WireState};
-    let instance = vm::instance_name(&ctx.profile, &vm::environment_dir(&ctx.profile));
-    let instance_dir =
-        creance_vm::paths::join(&creance_vm::vm::instances_root(&ctx.profile), &instance);
-    // No daemon, no record, no answer: the gate is closed. Closing the
-    // gate takes the daemon with it (seen on a real machine, 2026-12-15:
-    // the first wording here reported "unknown" for a closed gate).
-    let Some(status) = creance_gate::gate::GateClient::open(&instance_dir)
-        .ok()
-        .and_then(|client| client.status().ok())
-    else {
-        return NetworkNow::GateClosed;
+    let status = match observed_gate(ctx, &gate_instance_dir(&ctx.profile)) {
+        Ok(Some(status)) => status,
+        Ok(None) => return NetworkNow::GateClosed,
+        Err(_) => return NetworkNow::Unknown,
     };
     match (status.state, status.wire.state) {
         (GateState::Closed, _) | (_, WireState::Off) => NetworkNow::GateClosed,
-        (_, WireState::Ready) => NetworkNow::WireUp,
+        (GateState::Open, WireState::Ready) => NetworkNow::WireUp,
         _ => NetworkNow::WireDown,
     }
 }
@@ -1909,7 +1998,33 @@ fn last_words(stderr: &[u8], stdout: &[u8]) -> String {
                 .split(['\n', '\r'])
                 .map(str::trim)
                 .filter(|l| !l.is_empty() && !only_a_progress_bar(l))
-                .map(|l| l.chars().take(160).collect::<String>()),
+                .map(|line| {
+                    // Drop whole lines before truncation, including URL query
+                    // strings, userinfo and common credential headers.
+                    let lower = line.to_ascii_lowercase();
+                    if line.chars().any(char::is_control)
+                        || [
+                            "://",
+                            "authorization",
+                            "bearer ",
+                            "cookie",
+                            "token",
+                            "password",
+                            "secret",
+                            "api_key",
+                            "api-key",
+                            "apikey",
+                            "private key",
+                            "sk-",
+                        ]
+                        .iter()
+                        .any(|word| lower.contains(word))
+                    {
+                        "[已隐藏可能含凭据的安装输出]".to_owned()
+                    } else {
+                        line.chars().take(160).collect()
+                    }
+                }),
         );
     };
     let mut all = Vec::new();
@@ -1973,6 +2088,7 @@ fn hint(words: &str, network: NetworkNow) -> &'static str {
     ];
     if NETWORK.iter().any(|m| words.contains(m)) {
         return match network {
+            Unknown => " → 目前无法核实闸门状态，请先核对所选环境再重试",
             GateClosed => " → 闸是关着的，客体没有网络：先连接网络（开闸），再装",
             WireDown => " → 客体的通路此刻是断的：等它恢复，或者收闸再开一次，再装",
             WireUp => " → 安装器报的是网络错误，但此刻通路是通的：多半是暂时的，可以再试一次",
@@ -1985,33 +2101,42 @@ fn hint(words: &str, network: NetworkNow) -> &'static str {
 }
 
 fn status_json(ctx: &ServeCtx) -> api::StatusResponse {
+    status_with_vm(ctx, vm::instance_facts)
+}
+
+fn status_with_vm(
+    ctx: &ServeCtx,
+    observe: impl FnOnce(&str, &str) -> Option<vm::InstanceFacts>,
+) -> api::StatusResponse {
     let cfg: Result<Config, String> = config::load(&ctx.config_path);
-    let config_error = cfg
-        .as_ref()
-        .err()
-        .cloned()
-        .filter(|_| std::path::Path::new(&ctx.config_path).exists());
-    let store = creance_proxy::load(&ctx.profile).unwrap_or_default();
-    let instance = vm::instance_name(&ctx.profile, &vm::environment_dir(&ctx.profile));
-    // One question to the backend serves both: whether it runs and what
-    // it says it runs with.
-    let vm_facts = vm::instance_facts(&ctx.profile, &instance);
-    let vm_running = vm_facts.as_ref().is_some_and(|facts| facts.running);
-    let vm_state = if vm_running {
-        api::VmState::Running
-    } else if std::path::Path::new(&creance_vm::vm::instance_marker(&ctx.profile, &instance))
-        .exists()
-    {
-        api::VmState::Stopped
-    } else {
-        api::VmState::Missing
+    let config_error = cfg.as_ref().err().cloned().filter(|_| {
+        cmds::require_settled(&ctx.profile).is_ok()
+            && std::path::Path::new(&ctx.config_path).exists()
+    });
+    let store = creance_proxy::load(&ctx.profile).ok();
+    let store_state = match &store {
+        None => api::StoreState::Unknown,
+        Some(s) if s.sources.is_empty() => api::StoreState::Empty,
+        Some(_) => api::StoreState::Loaded,
     };
-    let instance_dir =
-        creance_vm::paths::join(&creance_vm::vm::instances_root(&ctx.profile), &instance);
-    let gate = (|| {
-        let client = creance_gate::gate::GateClient::open(&instance_dir).ok()?;
-        let status = client.status().ok()?;
-        Some(api::GateStatusResponse {
+    let instance = vm::instance_name(&ctx.profile, &vm::environment_dir(&ctx.profile));
+    let creation = cmds::creation_state(&ctx.profile, &instance, cfg.as_ref().ok());
+    // One question to the backend serves both: whether it runs and what
+    // it says it runs with. A marker alone says neither.
+    let setup_completed = creation == cmds::CreationState::Created;
+    let vm_facts = setup_completed
+        .then(|| observe(&ctx.profile, &instance))
+        .flatten();
+    let vm_state = match (creation, vm_facts.as_ref()) {
+        (cmds::CreationState::Empty, _) => api::VmState::Missing,
+        (cmds::CreationState::Created, Some(facts)) if facts.running => api::VmState::Running,
+        (cmds::CreationState::Created, Some(_)) => api::VmState::Stopped,
+        _ => api::VmState::Unknown,
+    };
+    let vm_running = vm_state == api::VmState::Running;
+    let instance_dir = creance_vm::paths::join(&vm::instances_root(&ctx.profile), &instance);
+    let gate = match observed_gate(ctx, &instance_dir) {
+        Ok(Some(status)) => api::GateStatusResponse {
             state: status.state.into(),
             reason: status.reason,
             epoch: Some(status.epoch),
@@ -2021,45 +2146,72 @@ fn status_json(ctx: &ServeCtx) -> api::StatusResponse {
             max_open_s: Some(status.max_open_s),
             counts: Some(status.counts),
             wire: status.wire.into(),
-        })
-    })()
-    .unwrap_or_else(|| api::GateStatusResponse {
-        state: api::ApiGateState::Closed,
-        reason: "gate daemon not running".into(),
-        epoch: None,
-        opened_at: 0,
-        lease_remaining_s: 0,
-        open_for_s: None,
-        max_open_s: None,
-        counts: None,
-        wire: api::WireHealthResponse {
-            state: api::ApiWireState::Off,
-            detail: "gate daemon not running".into(),
         },
-    });
-    let setup_completed = std::path::Path::new(&creance_vm::paths::join(
-        &vm::state_dir(&ctx.profile),
-        "fingerprint.txt",
-    ))
-    .exists();
-    let ready = environment_ready(&ctx.profile);
+        missing => {
+            let (state, wire, reason) = if missing.is_err() {
+                (
+                    api::ApiGateState::Unknown,
+                    api::ApiWireState::Unknown,
+                    "无法核实当前配置的闸门与通路状态",
+                )
+            } else {
+                (
+                    api::ApiGateState::Closed,
+                    api::ApiWireState::Off,
+                    "gate daemon not running",
+                )
+            };
+            api::GateStatusResponse {
+                state,
+                reason: reason.into(),
+                epoch: None,
+                opened_at: 0,
+                lease_remaining_s: 0,
+                open_for_s: None,
+                max_open_s: None,
+                counts: None,
+                wire: api::WireHealthResponse {
+                    state: wire,
+                    detail: reason.into(),
+                },
+            }
+        }
+    };
+    let creating = setup_in_flight(ctx);
+    let starting = up_in_flight(ctx);
+    let ready = environment_ready(&ctx.profile, creation) && !creating;
+    let first_run = if creating {
+        api::FirstRunView::CREATING
+    } else if creation == cmds::CreationState::Recovery
+        || (!ready && !starting && vm_state == api::VmState::Unknown)
+        || (!setup_completed && !crate::lifecycle::idle(&ctx.profile))
+    {
+        api::FirstRunView::RECOVERY
+    } else {
+        api::FirstRunView::for_profile(
+            store.as_ref().is_some_and(|s| !s.selected.is_empty()),
+            setup_completed,
+        )
+    };
     let exit_drift = exit_drift_of(gate.counts.as_ref());
     let mut value = api::StatusResponse {
         instance,
         configured: cfg.is_ok(),
         setup_completed,
         environment_ready: ready,
-        onboarding_complete: onboarding_complete(ctx),
-        first_run: api::FirstRunView::for_profile(
-            !store.selected.is_empty(),
-            setup_completed && vm_state != api::VmState::Missing,
-        ),
-        up_in_flight: up_in_flight(ctx),
-        setup_in_flight: setup_in_flight(ctx),
+        onboarding_complete: ready,
+        first_run,
+        up_in_flight: starting,
+        setup_in_flight: creating,
         config_error,
-        sources: store.sources.len(),
-        nodes: store.count(),
-        selected: store.selected,
+        store_state,
+        sources: store.as_ref().map_or(0, |s| s.sources.len()),
+        nodes: store.as_ref().map_or(0, |s| s.count()),
+        selected: store
+            .as_ref()
+            .map(|s| s.selected.clone())
+            .unwrap_or_default(),
+        core_state: api::CoreState::Unknown,
         core_running: false,
         applied: false,
         vm_running,
@@ -2088,15 +2240,22 @@ fn status_json(ctx: &ServeCtx) -> api::StatusResponse {
         exit_drift,
     };
     if let Ok(cfg) = cfg {
-        let applied = cfg
-            .resolved_proxy_url()
-            .and_then(|u| creance_proxy::applied(&ctx.profile, &u, &cfg.proxy_revision));
-        value.applied = applied.is_ok();
-        if setup_completed {
-            let stamp = creance_vm::paths::join(&vm::state_dir(&ctx.profile), "fingerprint.txt");
-            if let Ok(text) = std::fs::read_to_string(stamp) {
-                value.config_drift = Some(text.trim() != cfg.guest_fingerprint());
+        if let Some(store) = &store
+            && let Ok(endpoint) = cfg.resolved_proxy_url()
+            && store.check_applied(&endpoint, &cfg.proxy_revision).is_ok()
+        {
+            value.applied = true;
+            value.route = store.route().ok();
+            if creance_proxy::service::check_running(&ctx.profile, store).is_ok() {
+                value.core_state = api::CoreState::Running;
+                value.core_running = true;
             }
+        }
+        let stamp = std::path::Path::new(&vm::state_dir(&ctx.profile)).join("fingerprint.txt");
+        if stamp.symlink_metadata().is_ok_and(|m| m.is_file())
+            && let Ok(text) = std::fs::read_to_string(stamp)
+        {
+            value.config_drift = Some(text.trim() != cfg.guest_fingerprint());
         }
         value.timezone = Some(cfg.timezone);
         value.locale = Some(cfg.locale);
@@ -2107,10 +2266,6 @@ fn status_json(ctx: &ServeCtx) -> api::StatusResponse {
             ip: policy.ip,
             country_code: policy.country_code,
         });
-        if let Ok(applied) = applied {
-            value.route = Some(applied.route().unwrap_or_default());
-            value.core_running = creance_proxy::service::running(&ctx.profile, &applied);
-        }
     }
     // Last: the verdict reads what the status says, including the toolchain
     // record, which it is the only reader of (F-147).
@@ -2119,7 +2274,20 @@ fn status_json(ctx: &ServeCtx) -> api::StatusResponse {
         crate::toolchain::recorded(&ctx.profile),
         std::time::SystemTime::now(),
     );
-    value.readiness = crate::readiness::judge(&facts);
+    value.readiness = if first_run == api::FirstRunView::RECOVERY {
+        api::ReadinessResponse {
+            action: Some(api::ReadinessAction {
+                id: api::ReadinessActionId::RefreshStatus,
+                label: "重新检查".into(),
+            }),
+            ..api::ReadinessResponse::unknown(
+                "环境需要核对",
+                "保留已有数据，核对环境目录、磁盘和配置后再继续。",
+            )
+        }
+    } else {
+        crate::readiness::judge(&facts)
+    };
     value
 }
 
@@ -2147,8 +2315,7 @@ fn exit_drift_of(counts: Option<&std::collections::BTreeMap<String, u64>>) -> Op
     counts.map(|counts| counts.get("exit_ip_drift").copied().unwrap_or(0) > 0)
 }
 
-fn nodes_json(ctx: &ServeCtx) -> Vec<api::NodeInfo> {
-    let store = creance_proxy::load(&ctx.profile).unwrap_or_default();
+fn nodes_json(store: &creance_proxy::Store) -> Vec<api::NodeInfo> {
     store
         .sources
         .iter()
@@ -2190,6 +2357,9 @@ fn reason(status: u16) -> &'static str {
 fn security_headers(content_type: &str, strict_scripts: bool) -> String {
     let mut out =
         String::from("X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n");
+    if content_type.starts_with("application/json") {
+        out.push_str("Cache-Control: no-store\r\n");
+    }
     if content_type.starts_with("text/html") {
         let script_src = if strict_scripts {
             "script-src 'self'"
@@ -2379,7 +2549,7 @@ mod tests {
             budgeted, 3,
             "launch, detect and install each reach the guest once"
         );
-        assert!(prod.contains("AGENT_INSTALL_BUDGET,"));
+        assert!(prod.contains("guest_exec(ctx, &script, AGENT_INSTALL_BUDGET)"));
         assert!(prod.contains("let _ = child.kill();"));
     }
 
@@ -2407,22 +2577,289 @@ mod tests {
         assert_eq!(prod.matches("\"bash\"").count(), 0, "a bare bash is back");
     }
 
+    // Seed an active job for tests which do not start a real worker.
+    fn begin_job(state: &std::sync::Mutex<JobState>) -> (u64, bool) {
+        let mut state = state.lock().unwrap();
+        if let Some(run) = state.active_run_id {
+            (run, true)
+        } else {
+            (state.start(operations::fresh_id(), None, None), false)
+        }
+    }
+
+    fn operation_get(ctx: &ServeCtx, path: &str, expected: u16) -> serde_json::Value {
+        let (status, _, body) = route(ctx, "GET", path, &[], None);
+        assert_eq!(status, expected, "{path}");
+        serde_json::from_slice(&body).unwrap()
+    }
+
+    #[test]
+    fn a15_history_is_private_read_only_and_bound_to_the_exact_worker() {
+        let (profile, ctx) = two_sources("a15-query");
+        let history = format!("{profile}/state/operations.json");
+        for path in ["/api/operations", "/api/operations/stop/1?x=1"] {
+            assert!(token_required("GET", path));
+        }
+        assert!(security_headers("application/json", false).contains("no-store"));
+        assert_eq!(
+            operation_get(&ctx, "/api/operations", 200),
+            json!({"operations":[]})
+        );
+        assert!(!std::path::Path::new(&history).exists());
+        let mut other = test_ctx();
+        other.profile = profile.clone();
+        other.config_path = ctx.config_path.clone();
+        let (id, permit) =
+            admit(&ctx, &ctx.stop_state, Operation::Stop { keep_proxy: false }).unwrap();
+        assert!((1..(1u64 << 53)).contains(&id));
+        let path = format!("/api/operations/stop/{id}");
+        let original = std::fs::read(&history).unwrap();
+        drop(permit);
+        assert!(
+            !crate::lifecycle::idle(&profile),
+            "release only after publishing the result"
+        );
+        let running = operation_get(&ctx, &path, 200);
+        assert_eq!(running["state"], "running");
+        assert_eq!(running["retryable"], false);
+        assert!(running.get("finished_at").is_none());
+        let interrupted = operation_get(&other, &path, 200);
+        assert_eq!(interrupted["state"], "unknown");
+        assert_eq!(interrupted["retryable"], false);
+        assert_eq!(std::fs::read(&history).unwrap(), original);
+        finish_job_run(&ctx.events, &ctx.stop_state, "stop", id, None).unwrap();
+        assert!(crate::lifecycle::idle(&profile));
+        let done = operation_get(&other, &path, 200);
+        assert_eq!(done["state"], "succeeded");
+        assert_eq!(done["started_at"], running["started_at"]);
+        assert!(done["finished_at"].as_u64().unwrap() >= done["started_at"].as_u64().unwrap());
+        operation_get(&ctx, &format!("/api/operations/up/{id}"), 404);
+        for invalid in [
+            "stop/0",
+            "stop/-1",
+            "stop/9007199254740992",
+            "stop/1/foo",
+            "x/1",
+        ] {
+            operation_get(&ctx, &format!("/api/operations/{invalid}"), 404);
+        }
+        other.config_path = format!("{profile}/other.json");
+        operation_get(&other, &path, 404);
+        assert_eq!(
+            operation_get(&other, "/api/operations", 200)["operations"],
+            json!([])
+        );
+        let (_, _, body) = stop_arm(&other, |_| Ok(()));
+        assert_ne!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap()["run_id"]
+                .as_u64()
+                .unwrap(),
+            id
+        );
+        assert_eq!(operation_get(&ctx, &path, 200), done);
+        std::fs::remove_dir_all(profile).unwrap();
+    }
+
+    #[test]
+    fn a15_stop_receipts_use_bounded_redacted_history_in_admission_order() {
+        use std::os::unix::fs::PermissionsExt;
+        let (profile, ctx) = two_sources("a15-bounded");
+        let mut ids = Vec::new();
+        for i in 0..33 {
+            let (code, _, body) = stop_arm(&ctx, |_| {
+                if i == 32 {
+                    Err(Failure::new(
+                        Stage::GateCleanup,
+                        Category::Cleanup,
+                        "private-token",
+                    ))
+                } else {
+                    Ok(())
+                }
+            });
+            assert_eq!(code, if i == 32 { 409 } else { 200 });
+            let response: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            ids.push(response["run_id"].as_u64().unwrap());
+        }
+        let path = format!("{profile}/state/operations.json");
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let disk = std::fs::read_to_string(path).unwrap();
+        let list = operation_get(&ctx, "/api/operations", 200);
+        for data in [&disk, &list.to_string()] {
+            assert!(!data.contains("private-token") && !data.contains(&profile));
+        }
+        let recent = list["operations"].as_array().unwrap();
+        assert_eq!(recent.len(), 32);
+        assert_eq!(recent[31]["run_id"], ids[1]);
+        assert_eq!(recent[0]["run_id"], ids[32]);
+        assert_eq!(recent[0]["state"], "failed");
+        assert_eq!(recent[0]["failure"]["stage"], "gate_cleanup");
+        assert_eq!(recent[0]["retryable"], true);
+        operation_get(&ctx, &format!("/api/operations/stop/{}", ids[0]), 404);
+        std::fs::remove_dir_all(profile).unwrap();
+    }
+
+    #[test]
+    fn a15_broken_history_never_overwrites_data_or_reports_a_success() {
+        use std::os::unix::fs::symlink;
+        let (profile, ctx) = two_sources("a15-broken");
+        let path = format!("{profile}/state/operations.json");
+        let (code, _, body) = stop_arm(&ctx, |_| {
+            std::fs::write(&path, "private-token").unwrap();
+            Ok(())
+        });
+        assert_eq!(code, 503);
+        let unconfirmed: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(unconfirmed["failure"]["category"], "recovery");
+        assert!(unconfirmed["run_id"].as_u64().is_some());
+        assert!(!String::from_utf8_lossy(&body).contains("private-token"));
+        assert!(!ctx.events.lock().unwrap().back().unwrap().ok);
+        assert!(crate::lifecycle::idle(&profile));
+        assert!(!stop_in_flight(&ctx));
+        let reject = || {
+            assert!(
+                !operation_get(&ctx, "/api/operations", 503)
+                    .to_string()
+                    .contains("private-token")
+            );
+            let ran = std::cell::Cell::new(false);
+            let (code, _, _) = stop_arm(&ctx, |_| {
+                ran.set(true);
+                Ok(())
+            });
+            assert!(!ran.get());
+            assert_eq!(code, 409);
+            assert!(crate::lifecycle::idle(&profile));
+        };
+        reject();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "private-token");
+        std::fs::remove_file(&path).unwrap();
+        symlink(&ctx.config_path, &path).unwrap();
+        reject();
+        assert!(std::fs::symlink_metadata(&path).unwrap().is_symlink());
+        std::fs::remove_dir_all(profile).unwrap();
+    }
+
+    #[test]
+    fn a15_history_survives_path_spelling_and_is_hidden_during_a_switch() {
+        let (profile, mut ctx) = two_sources("a15-pending");
+        let (_, _, body) = stop_arm(&ctx, |_| Ok(()));
+        let receipt: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let path = format!("/api/operations/stop/{}", receipt["run_id"]);
+        let history = format!("{profile}/state/operations.json");
+        let before = std::fs::read(&history).unwrap();
+        ctx.config_path = format!("{profile}/./config.json");
+        assert_eq!(operation_get(&ctx, &path, 200)["state"], "succeeded");
+        std::fs::create_dir(format!("{profile}/state/identity-switch")).unwrap();
+        operation_get(&ctx, &path, 503);
+        operation_get(&ctx, "/api/operations", 503);
+        assert_eq!(stop_arm(&ctx, |_| Ok(())).0, 200);
+        assert_eq!(std::fs::read(&history).unwrap(), before);
+        std::fs::remove_dir_all(profile).unwrap();
+    }
+
+    #[test]
+    fn a15_setup_observes_only_new_nonterminal_phases_and_deduplicates() {
+        let (profile, ctx) = two_sources("a15-phases");
+        vm::write_setup_progress(&profile, "finalizing");
+        let operation = Operation::Setup { memory: 8, cpus: 4 };
+        let (id, prepared) = admit(&ctx, &ctx.setup_state, operation.clone()).unwrap();
+        assert_eq!(admit(&ctx, &ctx.setup_state, operation).unwrap().0, id);
+        assert_eq!(
+            operation_get(&ctx, "/api/operations", 200)["operations"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        let path = format!("/api/operations/setup/{id}");
+        let read = || operation_get(&ctx, &path, 200);
+        assert_eq!(read()["phase"], "running");
+        for phase in [
+            "creating",
+            "downloading-image",
+            "creating-disk",
+            "finalizing",
+        ] {
+            vm::write_setup_progress(&profile, phase);
+            assert_eq!(read()["phase"], phase);
+        }
+        for phase in ["done", "private-path"] {
+            vm::write_setup_progress(&profile, phase);
+            assert_eq!(read()["phase"], "running");
+            assert_eq!(read()["state"], "running");
+        }
+        drop(prepared);
+        finish_job_run(&ctx.events, &ctx.setup_state, "setup", id, None).unwrap();
+        assert_eq!(read()["state"], "succeeded");
+        std::fs::remove_dir_all(profile).unwrap();
+    }
+
+    #[test]
+    fn a15_corrupt_and_unsupported_receipts_do_not_become_results() {
+        let (profile, ctx) = two_sources("a15-schema");
+        let history = format!("{profile}/state/operations.json");
+        assert_eq!(stop_arm(&ctx, |_| Ok(())).0, 200);
+        let original: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&history).unwrap()).unwrap();
+        let entry = original["entries"][0].clone();
+        let path = format!("/api/operations/stop/{}", entry["run_id"]);
+        let mut invalid = entry.clone();
+        invalid["outcome"]["succeeded"]["finished_at"] = json!(0);
+        for data in [
+            json!({"version":2,"entries":[entry]}),
+            json!({"version":1,"entries":[entry,entry]}),
+            json!({"version":1,"entries":[invalid]}),
+            json!({"version":1,"entries":[entry],"foreign":"private-token"}),
+            json!("x".repeat(32769)),
+        ] {
+            let bytes = serde_json::to_vec(&data).unwrap();
+            std::fs::write(&history, &bytes).unwrap();
+            operation_get(&ctx, &path, 503);
+            let (code, _, body) = stop_arm(&ctx, |_| Ok(()));
+            assert_eq!(code, 409);
+            let error: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert!(error.get("run_id").is_none());
+            assert!(
+                error["failure"]["next_step"]
+                    .as_str()
+                    .unwrap()
+                    .contains("creance stop")
+            );
+            assert_eq!(std::fs::read(&history).unwrap(), bytes);
+        }
+        std::fs::remove_dir_all(profile).unwrap();
+    }
+
     #[test]
     fn job_state_deduplicates_and_terminal_event_releases_exact_run() {
-        let events = std::sync::Mutex::new(std::collections::VecDeque::new());
-        let state = std::sync::Mutex::new(UpState::default());
-        let (first, already) = begin_job(&state);
-        assert!(!already);
-        let (second, already) = begin_job(&state);
-        assert!(already);
+        let (profile, ctx) = two_sources("dedup-setup");
+        let setup = || {
+            admit(
+                &ctx,
+                &ctx.setup_state,
+                Operation::Setup { memory: 8, cpus: 4 },
+            )
+            .unwrap()
+        };
+        let (first, prepared) = setup();
+        assert!(prepared.is_some());
+        let (second, attached) = setup();
+        assert!(attached.is_none());
         assert_eq!(first, second);
-        finish_job_run(&events, &state, "setup", first, 0, serde_json::Value::Null);
-        assert!(!state.lock().unwrap().in_flight);
-        let events = events.lock().unwrap();
+        assert!(!crate::lifecycle::idle(&profile));
+        drop(prepared);
+        finish_job_run(&ctx.events, &ctx.setup_state, "setup", first, None).unwrap();
+        assert!(!setup_in_flight(&ctx));
+        let events = ctx.events.lock().unwrap();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].action, "setup");
         assert_eq!(events[0].run_id, Some(first));
         assert!(events[0].ok);
+        std::fs::remove_dir_all(profile).unwrap();
     }
 
     /// A context of its own, on a profile nothing else uses: a test that
@@ -2438,16 +2875,17 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let mut ctx = test_ctx();
         ctx.profile = root.to_string_lossy().into_owned();
+        ctx.config_path = format!("{}/config.json", ctx.profile);
         (ctx.profile.clone(), ctx)
     }
 
     fn test_ctx() -> ServeCtx {
         ServeCtx {
             events: std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
-            up_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
-            setup_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
-            check_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
-            stop_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
+            up_state: std::sync::Arc::new(std::sync::Mutex::new(JobState::default())),
+            setup_state: std::sync::Arc::new(std::sync::Mutex::new(JobState::default())),
+            check_state: std::sync::Arc::new(std::sync::Mutex::new(JobState::default())),
+            stop_state: std::sync::Arc::new(std::sync::Mutex::new(JobState::default())),
             lifecycle_lock: std::sync::Arc::new(std::sync::Mutex::new(())),
             // A relative profile would resolve against the crate dir —
             // route handlers that touch the profile (gate close on
@@ -2473,7 +2911,11 @@ mod tests {
     }
 
     fn roundtrip(request: &str) -> String {
-        let port = serve_once(test_ctx());
+        roundtrip_with(test_ctx(), request)
+    }
+
+    fn roundtrip_with(ctx: ServeCtx, request: &str) -> String {
+        let port = serve_once(ctx);
         let mut c = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
         c.write_all(request.as_bytes()).unwrap();
         let _ = c.shutdown(std::net::Shutdown::Write);
@@ -2611,6 +3053,340 @@ mod tests {
         assert!(oversize.starts_with("HTTP/1.1 400"), "{oversize}");
     }
 
+    fn created_instance(ctx: &ServeCtx) {
+        creance_vm::guestprofile::Profile::load_or_create(&ctx.profile).unwrap();
+        let workspace = vm::environment_dir(&ctx.profile);
+        let instance = vm::instance_name(&ctx.profile, &workspace);
+        let marker = vm::instance_marker(&ctx.profile, &instance);
+        let dir = std::path::Path::new(&marker).parent().unwrap();
+        std::fs::create_dir_all(dir).unwrap();
+        #[cfg(target_os = "linux")]
+        {
+            std::fs::write(dir.join("disk.qcow2"), b"guest").unwrap();
+            std::fs::write(
+                &marker,
+                json!({
+                    "version": 1, "name": instance, "instance_id": "test", "ssh_local_port": 1,
+                    "memory_gib": 8, "cpus": 4, "disk_gib": 24, "arch": "amd64",
+                    "workspace": workspace, "created": "test"
+                })
+                .to_string(),
+            )
+            .unwrap();
+        }
+        #[cfg(target_os = "macos")]
+        std::fs::write(&marker, b"vmType: vz\n").unwrap();
+        std::fs::write(
+            creance_vm::paths::join(&vm::state_dir(&ctx.profile), "fingerprint.txt"),
+            config::load(&ctx.config_path).unwrap().guest_fingerprint(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn status_observations_distinguish_an_empty_store_from_failed_reads() {
+        let (profile, ctx) = two_sources("store-read");
+        let store = std::path::Path::new(&profile).join("proxy/sources.json");
+        let nodes = || {
+            let (code, _, body) = route(&ctx, "GET", "/api/nodes", b"", None);
+            (
+                code,
+                serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+            )
+        };
+        let loaded = api::json(&status_json(&ctx));
+        assert_eq!(loaded["nodes"], 3);
+        assert_eq!(loaded["store_state"], "loaded");
+        std::fs::remove_file(&store).unwrap();
+        assert_eq!(api::json(&status_json(&ctx))["store_state"], "empty");
+        assert_eq!(nodes(), (200, json!([])));
+        std::fs::write(&store, b"bad-store-secret").unwrap();
+        let unreadable = api::json(&status_json(&ctx));
+        assert_eq!(unreadable["store_state"], "unknown");
+        assert_eq!(unreadable["configured"], true);
+        assert_eq!(unreadable["vm_state"], "missing");
+        assert!(!unreadable.to_string().contains("bad-store-secret"));
+        let (code, error) = nodes();
+        assert_eq!(code, 503);
+        assert!(error["error"].is_string());
+        assert!(!error.to_string().contains("bad-store-secret"));
+        assert!(!error.to_string().contains(&profile));
+        std::fs::remove_dir_all(profile).unwrap();
+    }
+
+    #[test]
+    fn status_observations_do_not_treat_failed_core_validation_as_stopped() {
+        let (profile, ctx) = two_sources("core-check");
+        let store = creance_proxy::load(&profile).unwrap();
+        let mut cfg = config::default_config();
+        cfg.proxy_url = store.endpoint();
+        cfg.proxy_revision = store.revision;
+        std::fs::write(&ctx.config_path, serde_json::to_vec(&cfg).unwrap()).unwrap();
+        // Without a generated config the check fails before opening a socket.
+        let status = api::json(&status_json(&ctx));
+        assert_eq!(status["applied"], true);
+        assert_eq!(status["core_running"], false);
+        assert_eq!(status["core_state"], "unknown");
+        std::fs::remove_dir_all(profile).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn status_observations_keep_other_facts_on_the_wire_and_refuse_unknown_start() {
+        let (profile, ctx) = two_sources("observations-wire");
+        created_instance(&ctx);
+        let state = std::path::Path::new(&profile).join("state");
+        std::fs::write(state.join("environment-ready"), b"ok\n").unwrap();
+        let request = |path: &str, code: u16| {
+            let raw = roundtrip_with(
+                ctx.clone(),
+                &format!(
+                    "{path} HTTP/1.1\r\nHost: 127.0.0.1\r\nx-creance-token: test-mutation-token\r\nContent-Length: 0\r\n\r\n"
+                ),
+            );
+            assert!(raw.starts_with(&format!("HTTP/1.1 {code} ")), "{raw}");
+            serde_json::from_str::<serde_json::Value>(raw.split_once("\r\n\r\n").unwrap().1)
+                .unwrap()
+        };
+        let stopped = request("GET /api/status", 200);
+        assert_eq!(stopped["readiness"]["action"]["id"], "start_environment");
+        std::fs::write(
+            std::path::Path::new(&profile).join("proxy/sources.json"),
+            b"{",
+        )
+        .unwrap();
+        let unreadable = request("GET /api/status", 200);
+        assert_eq!(unreadable["store_state"], "unknown");
+        assert_eq!(unreadable["vm_state"], "stopped");
+        assert_eq!(unreadable["onboarding_complete"], true);
+        assert!(request("GET /api/nodes", 503)["error"].is_string());
+        std::fs::create_dir(state.join("identity-switch")).unwrap();
+        let recovery = request("GET /api/status", 200);
+        assert_eq!(recovery["readiness"]["action"]["id"], "refresh_status");
+        assert!(request("POST /api/up", 409)["error"].is_string());
+        assert!(ctx.up_state.lock().unwrap().active_run_id.is_none());
+        assert!(!state.join("operations.json").exists());
+        std::fs::remove_dir_all(profile).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn status_observations_offer_start_only_on_a_confirmed_stop() {
+        let (profile, ctx) = two_sources("vm-observation");
+        created_instance(&ctx);
+        let state = vm::state_dir(&profile);
+        std::fs::write(
+            creance_vm::paths::join(&state, "environment-ready"),
+            b"ok\n",
+        )
+        .unwrap();
+        let guest = std::path::Path::new(&profile).join(creance_vm::guestprofile::FILENAME);
+        let hold = guest.with_extension("hold");
+        std::fs::rename(&guest, &hold).unwrap();
+        let missing = api::json(&status_json(&ctx));
+        assert_eq!(missing["readiness"]["action"]["id"], "refresh_status");
+        assert_eq!(posted(&ctx, "/api/up", "{}").0, 409);
+        assert!(!guest.exists());
+        std::fs::rename(&hold, &guest).unwrap();
+        let stopped = api::json(&status_json(&ctx));
+        assert_eq!(stopped["onboarding_complete"], true);
+        assert_eq!(stopped["vm_state"], "stopped");
+        assert_eq!(stopped["readiness"]["action"]["id"], "start_environment");
+        {
+            let mut job = ctx.up_state.lock().unwrap();
+            job.in_flight = true;
+            job.active_run_id = Some(7);
+        }
+        let starting = api::json(&status_json(&ctx));
+        assert_eq!(starting["readiness"]["label"], "正在启动");
+        assert!(starting["readiness"].get("action").is_none());
+        *ctx.up_state.lock().unwrap() = JobState::default();
+        let marker = vm::instance_marker(&profile, &cmds::instance_of(&profile));
+        let dir = std::path::Path::new(&marker).parent().unwrap();
+        std::fs::write(dir.join("qemu.pid"), b"invalid").unwrap();
+        let unknown = api::json(&status_json(&ctx));
+        assert_eq!(unknown["vm_state"], "unknown");
+        assert_eq!(unknown["readiness"]["shield"], "unknown");
+        assert_eq!(unknown["readiness"]["action"]["id"], "refresh_status");
+        assert!(!unknown["readiness"].to_string().contains("已停止"));
+        assert!(
+            !unknown["readiness"]
+                .to_string()
+                .contains("start_environment")
+        );
+        assert_eq!(posted(&ctx, "/api/up", "{}").0, 409);
+        std::fs::remove_file(dir.join("disk.qcow2")).unwrap();
+        let recovery = api::json(&status_json(&ctx));
+        assert_eq!(recovery["vm_state"], "unknown");
+        assert_eq!(recovery["first_run"]["resume_step"], "recovery");
+        assert!(
+            !recovery["readiness"]
+                .to_string()
+                .contains("start_environment")
+        );
+        assert_eq!(posted(&ctx, "/api/up", "{}").0, 409);
+        assert!(!up_in_flight(&ctx));
+        assert!(ctx.events.lock().unwrap().is_empty());
+        // A second request attaches before rechecking a transient disk state.
+        let (run_id, _) = begin_job(&ctx.up_state);
+        assert_eq!(
+            posted(&ctx, "/api/up", "{}"),
+            (
+                202,
+                json!({"accepted":true,"already_running":true,"run_id":run_id})
+            )
+        );
+        assert_eq!(ctx.up_state.lock().unwrap().active_run_id, Some(run_id));
+        assert!(ctx.events.lock().unwrap().is_empty());
+        std::fs::remove_dir_all(profile).unwrap();
+    }
+
+    #[test]
+    fn a14_rejects_inconsistent_profiles_and_private_request_text_before_work() {
+        let (a, mut ctx) = own_ctx("a14-inconsistent");
+        let (b, other) = own_ctx("a14-other");
+        ctx.config_path = other.config_path;
+        let (code, response) = posted(&ctx, "/api/setup", r#"{"memory":4,"cpus":2}"#);
+        assert_eq!(code, 409);
+        assert_eq!(response["failure"]["category"], "configuration");
+        let (code, response) = posted(&ctx, "/api/setup", r#"{"memory":"private-token","cpus":4}"#);
+        assert_eq!(code, 400);
+        assert!(!response.to_string().contains("private-token"));
+        assert_eq!(response["failure"]["stage"], "validate");
+        assert!(ctx.events.lock().unwrap().is_empty());
+        for root in [a, b] {
+            assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+            std::fs::remove_dir(root).unwrap();
+        }
+    }
+
+    #[test]
+    fn a14_profile_lock_precedes_all_http_work_even_with_a_different_default() {
+        // Isolate the process default as well as the context, even on regression.
+        let (profile, mut ctx) = two_sources("a14-bound");
+        if std::env::var_os("A14_ISOLATED_CHILD").is_none() {
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "serve::tests::a14_profile_lock_precedes_all_http_work_even_with_a_different_default"])
+                .env("HOME", &profile)
+                .env("CREANCE_CONFIG", format!("{profile}/decoy.json"))
+                .env("PATH", format!("{profile}/no-tools"))
+                .env("A14_ISOLATED_CHILD", "1")
+                .output().unwrap();
+            std::fs::remove_dir_all(profile).unwrap();
+            assert!(
+                child.status.success(),
+                "{}",
+                String::from_utf8_lossy(&child.stdout)
+            );
+            return;
+        }
+        let custom = format!("{profile}/custom.json");
+        std::fs::rename(&ctx.config_path, &custom).unwrap();
+        ctx.config_path = custom;
+        let guard = crate::lifecycle::acquire(&profile, "identity").unwrap();
+        let setup = posted(&ctx, "/api/setup", r#"{"memory":8,"cpus":4}"#);
+        created_instance(&ctx);
+        let stop = posted(&ctx, "/api/stop", "{}");
+        let up = posted(&ctx, "/api/up", "{}");
+        assert_eq!([setup.0, up.0, stop.0], [409; 3]);
+        for (_, response) in [setup, up, stop] {
+            assert_eq!(response["failure"]["category"], "busy");
+            assert_eq!(response["failure"]["stage"], "lock");
+            assert!(!response.to_string().contains(&profile));
+        }
+        assert!(ctx.events.lock().unwrap().is_empty());
+        assert!(
+            !std::path::Path::new(&cmds::profile())
+                .join("state/lifecycle.lock")
+                .exists()
+        );
+        drop(guard);
+        std::fs::remove_dir_all(profile).unwrap();
+    }
+
+    #[test]
+    fn a14_only_the_active_run_can_publish_a_terminal_event_once() {
+        let ctx = test_ctx();
+        let (first, _) = begin_job(&ctx.up_state);
+        let finish = |id| finish_job_run(&ctx.events, &ctx.up_state, "up", id, None);
+        finish(first).unwrap();
+        assert!(finish(first).is_err());
+        let (second, _) = begin_job(&ctx.up_state);
+        assert!(finish(first).is_err());
+        assert_eq!(ctx.up_state.lock().unwrap().active_run_id, Some(second));
+        finish(second).unwrap();
+        assert_eq!(ctx.events.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a14_stop_panic_is_a_single_redacted_failure_and_releases_admission() {
+        let ctx = test_ctx();
+        let (run_id, _) = begin_job(&ctx.stop_state);
+        let (code, _, body) = run_stop(&ctx, run_id, || panic!("token=private"));
+        assert_eq!(code, 409);
+        let response: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(response["failure"]["category"], "internal");
+        assert_eq!(response["failure"]["stage"], "stop");
+        assert!(!response.to_string().contains("private"));
+        let events = ctx.events.lock().unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(api::json(&events[0])["failure"], response["failure"]);
+        assert!(!ctx.stop_state.lock().unwrap().in_flight);
+    }
+
+    #[test]
+    fn setup_attaches_while_creating_and_only_resumes_a_complete_instance() {
+        let (profile, ctx) = two_sources("setup-attach");
+        let held = crate::lifecycle::acquire(&profile, "setup").unwrap();
+        {
+            let mut state = ctx.setup_state.lock().unwrap();
+            state.in_flight = true;
+            state.active_run_id = Some(7);
+            state.setup_params = Some((8, 4));
+        }
+        let (code, response) = posted(&ctx, "/api/setup", r#"{"memory":16,"cpus":8}"#);
+        assert_eq!(code, 409, "a different setup cannot attach to this one");
+        assert_eq!(response["failure"]["category"], "conflict");
+        assert!(ctx.events.lock().unwrap().is_empty());
+        let post = || {
+            posted(
+                &ctx,
+                "/api/setup",
+                r#"{"memory":8,"cpus":4,"rebuild":true}"#,
+            )
+        };
+        assert_eq!(
+            post(),
+            (
+                202,
+                json!({"accepted":true,"already_running":true,"run_id":7})
+            )
+        );
+        assert_eq!(
+            api::json(&status_json(&ctx))["first_run"]["resume_step"],
+            "creating"
+        );
+        created_instance(&ctx);
+        *ctx.setup_state.lock().unwrap() = JobState::default();
+        drop(held);
+        let unknown = api::json(&status_with_vm(&ctx, |_, _| None));
+        assert_eq!(unknown["first_run"]["resume_step"], "recovery");
+        assert_eq!(unknown["first_run"]["after_proxy_step"], "recovery");
+        assert_eq!(unknown["readiness"]["action"]["id"], "refresh_status");
+        let view = api::json(&status_with_vm(&ctx, |_, _| {
+            Some(vm::InstanceFacts {
+                running: false,
+                ..Default::default()
+            })
+        }));
+        assert_eq!(view["first_run"]["resume_step"], "proxy");
+        assert_eq!(view["first_run"]["after_proxy_step"], "up");
+        assert_eq!(post().0, 409);
+        assert!(!setup_in_flight(&ctx));
+        assert!(ctx.events.lock().unwrap().is_empty());
+        std::fs::remove_dir_all(profile).unwrap();
+    }
+
     #[test]
     fn first_run_routing_is_ready_based_and_init_is_idempotent() {
         let profile = std::env::temp_dir().join(format!(
@@ -2629,10 +3405,10 @@ mod tests {
             profile: profile.to_string_lossy().into_owned(),
             config_path: config_path.clone(),
             events: std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
-            up_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
-            setup_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
-            check_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
-            stop_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
+            up_state: std::sync::Arc::new(std::sync::Mutex::new(JobState::default())),
+            setup_state: std::sync::Arc::new(std::sync::Mutex::new(JobState::default())),
+            check_state: std::sync::Arc::new(std::sync::Mutex::new(JobState::default())),
+            stop_state: std::sync::Arc::new(std::sync::Mutex::new(JobState::default())),
             lifecycle_lock: std::sync::Arc::new(std::sync::Mutex::new(())),
             token: "test-mutation-token".into(),
         };
@@ -2655,10 +3431,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(root_asset(&ctx), "next.html");
-        let instance = vm::instance_name(&ctx.profile, &vm::environment_dir(&ctx.profile));
-        let marker = vm::instance_marker(&ctx.profile, &instance);
-        std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
-        std::fs::write(&marker, b"ok\n").unwrap();
+        created_instance(&ctx);
         assert_eq!(root_asset(&ctx), "index.html");
         let (_, _, body) = route(&ctx, "GET", "/api/status", b"", None);
         let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
@@ -2683,10 +3456,10 @@ mod tests {
             profile: profile.clone(),
             config_path,
             events: std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
-            up_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
-            setup_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
-            check_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
-            stop_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
+            up_state: std::sync::Arc::new(std::sync::Mutex::new(JobState::default())),
+            setup_state: std::sync::Arc::new(std::sync::Mutex::new(JobState::default())),
+            check_state: std::sync::Arc::new(std::sync::Mutex::new(JobState::default())),
+            stop_state: std::sync::Arc::new(std::sync::Mutex::new(JobState::default())),
             lifecycle_lock: std::sync::Arc::new(std::sync::Mutex::new(())),
             token: "test-mutation-token".into(),
         };
@@ -2830,10 +3603,10 @@ mod tests {
             profile: profile.clone(),
             config_path,
             events: std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
-            up_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
-            setup_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
-            check_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
-            stop_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
+            up_state: std::sync::Arc::new(std::sync::Mutex::new(JobState::default())),
+            setup_state: std::sync::Arc::new(std::sync::Mutex::new(JobState::default())),
+            check_state: std::sync::Arc::new(std::sync::Mutex::new(JobState::default())),
+            stop_state: std::sync::Arc::new(std::sync::Mutex::new(JobState::default())),
             lifecycle_lock: std::sync::Arc::new(std::sync::Mutex::new(())),
             token: "test-mutation-token".into(),
         };
@@ -2864,11 +3637,15 @@ mod tests {
             b"missing creance-egress\n",
         )
         .unwrap();
-        let instance = vm::instance_name(&ctx.profile, &vm::environment_dir(&ctx.profile));
-        let marker = vm::instance_marker(&ctx.profile, &instance);
-        std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
-        std::fs::write(&marker, b"ok\n").unwrap();
-        let v = status(&ctx);
+        created_instance(&ctx);
+        // A fixture on disk cannot make Lima report a stopped machine.
+        // Exercise both backend answers on every platform.
+        let v = api::json(&status_with_vm(&ctx, |_, _| {
+            Some(vm::InstanceFacts {
+                running: false,
+                ..Default::default()
+            })
+        }));
         assert_eq!(
             v["environment_ready"], true,
             "the marker still says onboarding ended"
@@ -2877,6 +3654,25 @@ mod tests {
         assert_eq!(v["readiness"]["label"], "环境已停止");
         assert_eq!(v["readiness"]["action"]["id"], "start_environment");
         assert_eq!(v["readiness"]["rows"][0]["id"], "environment");
+        let unknown = api::json(&status_with_vm(&ctx, |_, _| None));
+        assert_eq!(unknown["onboarding_complete"], true);
+        assert_eq!(unknown["vm_state"], "unknown");
+        assert_eq!(unknown["readiness"]["action"]["id"], "refresh_status");
+        let incomplete = api::json(&status_with_vm(&ctx, |_, _| {
+            Some(vm::InstanceFacts {
+                running: true,
+                ..Default::default()
+            })
+        }));
+        assert_eq!(incomplete["vm_state"], "running");
+        assert_eq!(incomplete["readiness"]["label"], "环境不完整");
+        assert_eq!(incomplete["readiness"]["shield"], "down");
+        assert!(
+            incomplete["readiness"]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("缺少出口核心")
+        );
         std::fs::remove_dir_all(&profile).unwrap();
     }
 
@@ -2928,10 +3724,10 @@ mod tests {
             profile: profile.clone(),
             config_path,
             events: std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
-            up_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
-            setup_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
-            check_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
-            stop_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
+            up_state: std::sync::Arc::new(std::sync::Mutex::new(JobState::default())),
+            setup_state: std::sync::Arc::new(std::sync::Mutex::new(JobState::default())),
+            check_state: std::sync::Arc::new(std::sync::Mutex::new(JobState::default())),
+            stop_state: std::sync::Arc::new(std::sync::Mutex::new(JobState::default())),
             lifecycle_lock: std::sync::Arc::new(std::sync::Mutex::new(())),
             token: "test-mutation-token".into(),
         };
@@ -2944,6 +3740,134 @@ mod tests {
             code,
             serde_json::from_slice(&out).unwrap_or(serde_json::Value::Null),
         )
+    }
+
+    #[test]
+    fn agent_install_window_is_bound_to_one_verified_run() {
+        let open: creance_gate::gate::GateStatus = serde_json::from_value(serde_json::json!({
+            "state":"open", "run_id":"first", "epoch":3, "policy":"test",
+            "lease_remaining_s":1, "wire":{"state":"ready"}
+        }))
+        .unwrap();
+        let before = install_window(open.clone());
+        assert_eq!(before, Some(("first".into(), 3)));
+        let mut current = open.clone();
+        current.run_id = "other".into();
+        assert_ne!(before, install_window(current));
+        for (key, value) in [
+            ("state", serde_json::json!("checking")),
+            ("state", serde_json::json!("closed")),
+            ("lease_remaining_s", serde_json::json!(0)),
+            ("run_id", serde_json::json!("")),
+            ("wire", serde_json::json!({"state":"degraded"})),
+        ] {
+            let mut changed = serde_json::to_value(&open).unwrap();
+            changed[key] = value;
+            assert_eq!(
+                install_window(serde_json::from_value(changed).unwrap()),
+                None
+            );
+        }
+        let mut rotated = open;
+        rotated.epoch += 1;
+        assert_ne!(before, install_window(rotated));
+    }
+
+    #[test]
+    fn installer_diagnostics_hide_credential_lines_before_truncation() {
+        let text = installer_failure(b"download error\nAuthorization: Bearer synthetic-value\nhttps://example.invalid/?token=private\nOPENAI_API_KEY=secret\n",b"", NetworkNow::WireUp);
+        assert!(text.contains("download error"));
+        assert!(
+            !text.contains("synthetic-value")
+                && !text.contains("private")
+                && !text.contains("secret"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn agent_install_needs_a_confirmed_network_before_invoking_a_guest() {
+        let (profile, ctx) = own_ctx("install-preflight");
+        let (code, result) = posted(&ctx, "/api/agents/install", r#"{"id":"claude-code"}"#);
+        assert_eq!(code, 409);
+        assert!(
+            result["error"].as_str().unwrap().contains("网络"),
+            "{result}"
+        );
+        assert_eq!(
+            posted(&ctx, "/api/agents/install", r#"{"id":"unknown"}"#).0,
+            404
+        );
+        std::fs::remove_dir_all(profile).unwrap();
+    }
+
+    #[test]
+    fn proxy_pair_writers_observe_the_same_lifecycle_permit_as_migration() {
+        let (profile, ctx) = two_sources("pair-lock");
+        let guard = crate::lifecycle::acquire(&profile, "keychain-migrate").unwrap();
+        let before = std::fs::read(&ctx.config_path).unwrap();
+        for (path, body) in [
+            ("/api/proxy/select", r#"{"node":"exit"}"#),
+            ("/api/proxy/remove", r#"{"name":"Spare"}"#),
+        ] {
+            let (code, _) = posted(&ctx, path, body);
+            assert_eq!(code, 409);
+        }
+        assert_eq!(std::fs::read(&ctx.config_path).unwrap(), before);
+        drop(guard);
+        assert_eq!(
+            posted(&ctx, "/api/proxy/select", r#"{"node":"exit"}"#).0,
+            200
+        );
+        std::fs::remove_dir_all(profile).unwrap();
+    }
+
+    #[test]
+    fn unverifiable_daemon_is_not_a_confirmed_disconnection() {
+        let (profile, ctx) = two_sources("gate-unknown");
+        assert_eq!(status_json(&ctx).gate.state, api::ApiGateState::Closed);
+        let dir = gate_instance_dir(&profile);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            std::path::Path::new(&dir).join("cage-gate.json"),
+            b"invalid",
+        )
+        .unwrap();
+        let state = status_json(&ctx);
+        let value = serde_json::to_value(&state.gate).unwrap();
+        assert_eq!(value["state"], "unknown");
+        assert_eq!(value["wire"]["state"], "unknown");
+        assert!(state.gate.epoch.is_none());
+        let facts =
+            crate::readiness::Facts::from_status(&state, None, std::time::SystemTime::now());
+        assert!(facts.gate.is_some());
+        assert!(!hint("curl: (7)", network_now(&ctx)).contains("闸是关着的"));
+        std::fs::remove_dir_all(profile).unwrap();
+    }
+
+    #[test]
+    fn pending_proxy_revision_is_recovery_not_setup_or_an_applied_node() {
+        let (profile, ctx) = two_sources("pair-pending");
+        creance_proxy::select_with_revocation(&profile, &ctx.config_path, "exit", || Ok(()))
+            .unwrap();
+        std::fs::create_dir(std::path::Path::new(&profile).join("proxy/pending-revision")).unwrap();
+        let state = status_json(&ctx);
+        assert!(!state.applied && !state.core_running && !state.onboarding_complete);
+        assert_eq!(state.store_state, api::StoreState::Unknown);
+        assert_eq!(state.first_run, api::FirstRunView::RECOVERY);
+        assert!(
+            state.config_error.is_none(),
+            "do not offer reset for a pending transaction"
+        );
+        for path in [
+            "/api/init",
+            "/api/config-reset",
+            "/api/proxy/start",
+            "/api/proxy/refresh",
+        ] {
+            assert_ne!(posted(&ctx, path, "{}").0, 200, "{path}");
+        }
+        std::fs::remove_dir_all(profile).unwrap();
     }
 
     #[test]
@@ -3016,6 +3940,48 @@ mod tests {
     }
 
     #[test]
+    fn changed_configuration_discards_a_late_exit_observation() {
+        let (profile, ctx) = two_sources("late-exit");
+        let target = ctx.writer("exit-bind").unwrap();
+        let result = bind_exit_with(&target, |initial| {
+            assert!(crate::lifecycle::acquire(&profile, "identity-reset").is_err());
+            let mut next = initial.clone();
+            next.name = "new selection".to_owned();
+            config::write_private_config(&ctx.config_path, &next).unwrap();
+            Ok((
+                creance_vm::exit_policy::Location {
+                    ip: "203.0.113.7".into(),
+                    country_code: "US".into(),
+                    ..Default::default()
+                },
+                true,
+            ))
+        });
+        assert!(result.is_err());
+        assert_eq!(
+            config::load(&ctx.config_path).unwrap().name,
+            "new selection"
+        );
+        assert!(!std::path::Path::new(&exit_evidence_path(&profile)).exists());
+        drop(target);
+        std::fs::remove_dir_all(profile).unwrap();
+    }
+
+    #[test]
+    fn a14_switch_lock_also_protects_the_security_report() {
+        let (profile, ctx) = two_sources("a14-check-busy");
+        created_instance(&ctx);
+        let guard = crate::lifecycle::acquire(&profile, "identity-reset").unwrap();
+        let (status, response) = posted(&ctx, "/api/security-check", "{}");
+        assert_eq!(status, 409);
+        assert_eq!(response["failure"]["category"], "busy");
+        assert!(ctx.events.lock().unwrap().is_empty());
+        assert!(!check_in_flight(&ctx));
+        drop(guard);
+        std::fs::remove_dir_all(profile).unwrap();
+    }
+
+    #[test]
     fn a_security_check_runs_once_at_a_time_and_its_report_is_asked_for() {
         let (profile, ctx) = two_sources("security-check");
         let asked = |ctx: &ServeCtx| -> serde_json::Value {
@@ -3079,6 +4045,14 @@ mod tests {
             "no environment, so the guest probes are not enforced"
         );
         assert!(!ctx.check_state.lock().unwrap().in_flight);
+        let summary = operation_get(
+            &ctx,
+            &format!("/api/operations/security-check/{run_id}"),
+            200,
+        );
+        assert_eq!(summary["state"], "failed");
+        assert!(summary.get("report").is_none());
+        assert!(!summary.to_string().contains("guest-probes"));
         assert!(crate::escape::load_report(&profile).is_some());
         let v = asked(&ctx);
         assert_eq!(v["running"], false);
@@ -3096,7 +4070,7 @@ mod tests {
         std::fs::remove_dir_all(&profile).unwrap();
     }
 
-    fn state_of(ctx: &ServeCtx, kind: Lifecycle) -> std::sync::Arc<std::sync::Mutex<UpState>> {
+    fn state_of(ctx: &ServeCtx, kind: Lifecycle) -> std::sync::Arc<std::sync::Mutex<JobState>> {
         match kind {
             Lifecycle::Setup => ctx.setup_state.clone(),
             Lifecycle::Up => ctx.up_state.clone(),
@@ -3180,7 +4154,7 @@ mod tests {
             );
             begin_job(&ctx.stop_state)
         });
-        let run = compose_run_id(1);
+        let run = ctx.stop_state.lock().unwrap().active_run_id.unwrap();
         assert_eq!(begun, Ok((run, false)));
         assert!(stop_in_flight(&ctx));
         for ask in [Setup, Up, Check] {
@@ -3207,14 +4181,7 @@ mod tests {
         );
         // The run ends: its event and the end of its being in flight are one
         // transition, and what waited for it may begin.
-        finish_job_run(
-            &ctx.events,
-            &ctx.stop_state,
-            "stop",
-            run,
-            0,
-            serde_json::Value::Null,
-        );
+        finish_job_run(&ctx.events, &ctx.stop_state, "stop", run, None).unwrap();
         assert!(!stop_in_flight(&ctx));
         let events = ctx.events.lock().unwrap();
         let event = events
@@ -3231,10 +4198,7 @@ mod tests {
     }
 
     /// The twelfth audit's gap through the arm itself: a stop in flight
-    /// (marked here by hand) keeps the check from beginning. `/api/stop` is
-    /// never let past its first line in a test: a `begin_job` that stopped
-    /// attaching would send the test into a real stop on the profile the
-    /// process is configured with — the owner's, if none is.
+    /// (marked here by hand) keeps the check from beginning.
     #[test]
     fn under_a_stop_the_check_is_refused_and_begins_nothing() {
         let (profile, ctx) = own_ctx("under-a-stop");
@@ -3264,9 +4228,7 @@ mod tests {
         let ctx = test_ctx();
         let first = begin_job(&ctx.stop_state).0;
         assert!(stop_in_flight(&ctx));
-        let (code, kind, body) = run_stop(&ctx, first, || {
-            (200, api::json(&api::OkResponse { ok: true }))
-        });
+        let (code, kind, body) = run_stop(&ctx, first, || Ok(()));
         assert_eq!((code, kind), (200, "application/json"));
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&body).unwrap()["ok"],
@@ -3295,16 +4257,8 @@ mod tests {
         );
     }
 
-    /// `/api/setup`, `/api/up` and `/api/stop` run real commands on the
-    /// profile the process is configured with, so no test lets them past
-    /// their first line (it would touch the owner's own environment — a
-    /// `begin_job` that stopped attaching would send a second `/api/stop`
-    /// into a real stop). What is pinned here: each lifecycle arm is one
-    /// call of the seam with its own kind and nothing before it but
-    /// comments; the seam is the one place the lock is taken, and it asks
-    /// only once it holds it; the stop's real work lies behind the three
-    /// ways the seam answers; and what is refused comes back as a 409 with
-    /// the words.
+    /// F-178/F-184. Routing, admission and work are separate now. Pin both
+    /// sides of the boundary, in addition to the request-level tests above.
     #[test]
     fn each_lifecycle_arm_is_the_seam_and_then_its_work() {
         let src = include_str!("serve.rs");
@@ -3325,102 +4279,48 @@ mod tests {
             locked < asked && asked < began,
             "the seam asks or begins too early"
         );
-        for (arm, end, seam_call, work) in [
-            (
-                "(\"POST\", \"/api/setup\") => typed_action::<api::SetupRequest>(body, |v| {",
-                "(\"POST\", \"/api/up\") =>",
-                "lifecycle_begin(ctx, Lifecycle::Setup, || {",
-                "cmds::cmd_setup(",
-            ),
-            (
-                "(\"POST\", \"/api/up\") => {",
-                "(\"POST\", \"/api/stop\") =>",
-                "lifecycle_begin(ctx, Lifecycle::Up, || {",
-                "std::panic::catch_unwind(std::panic::AssertUnwindSafe(cmds::cmd_up))",
-            ),
-            (
-                "(\"POST\", \"/api/stop\") => {",
-                "(\"GET\", \"/api/setup-progress\")",
-                "stop_arm(ctx, ",
-                "cli_json(|| cmds::cmd_stop",
-            ),
-            (
-                "(\"POST\", \"/api/security-check\") => {",
-                "(\"POST\", \"/api/network-verify\")",
-                "lifecycle_begin(ctx, Lifecycle::Check, || {",
-                "cmds::run_security_check(",
-            ),
+        let compact = prod.split_whitespace().collect::<String>();
+        for route in [
+            r#"("POST","/api/setup")=>typed_action::<api::SetupRequest>(body,|v|{async_arm(ctx,Operation::Setup{"#,
+            r#"("POST","/api/up")=>{let(code,value)=async_arm(ctx,Operation::Up);"#,
+            r#"("POST","/api/stop")=>stop_arm(ctx,Prepared::run)"#,
+            r#"("POST","/api/security-check")=>{let(code,value)=async_arm(ctx,Operation::SecurityCheck);"#,
         ] {
-            assert_eq!(prod.matches(arm).count(), 1, "{arm} is not once");
-            let at = prod.find(arm).unwrap();
-            let text = &prod[at + arm.len()..];
-            let till = text
-                .find(end)
-                .unwrap_or_else(|| panic!("{arm} lost its end"));
-            let text = &text[..till];
-            // Nothing runs before it but comments; the stop names what the
-            // seam hands back.
-            let first = text
-                .lines()
-                .find(|line| {
-                    let line = line.trim();
-                    !line.is_empty() && !line.starts_with("//")
-                })
-                .unwrap_or_else(|| panic!("{arm} has nothing but comments"));
-            let call = text.find(first).unwrap();
-            let first = first.trim();
-            let after = first.strip_prefix("let begun = ").unwrap_or(first);
-            assert!(
-                after.starts_with(seam_call),
-                "{arm} is not the seam:\n{first}"
-            );
-            let work_at = text
-                .find(work)
-                .unwrap_or_else(|| panic!("{arm} lost its work"));
-            assert!(call < work_at, "{arm}: the work is not behind the seam");
+            assert_eq!(compact.matches(route).count(), 1, "{route}");
         }
-        assert!(prod.contains(".unwrap_or_else(|said| (409, api::error_json(said)))"));
-        assert_eq!(
-            prod.matches(".unwrap_or_else(lifecycle_refused)").count(),
-            2
-        );
-        // The stop's answers are one function. The seam is its first
-        // statement, and the work is what the third way of the seam is given:
-        // a refused or an attaching stop never reaches it.
-        let at = prod
-            .find("fn stop_arm(")
-            .expect("the stop's answers are gone");
-        // Past the signature, to the function's own closing brace.
-        let opens = prod[at..]
-            .find(" {\n")
-            .expect("the body of the stop's answers");
-        let from = at + opens + " {\n".len();
-        let body = &prod[from..from
-            + prod[from..]
-                .find("\n}\n")
-                .expect("the end of the stop's answers")];
-        let first = body
-            .lines()
-            .find(|line| {
-                let line = line.trim();
-                !line.is_empty() && !line.starts_with("//")
-            })
-            .expect("the stop's answers have nothing but comments");
+        for bypass in [
+            "cmds::cmd_setup(",
+            "cmds::cmd_up(",
+            "cmds::cmd_stop(",
+            "cmds::run_security_check(",
+        ] {
+            assert!(
+                !prod.contains(bypass),
+                "{bypass} bypasses the bound environment"
+            );
+        }
+        let function = |name: &str| {
+            let start = prod.find(name).unwrap();
+            &prod[start..start + prod[start..].find("\n}\n").unwrap()]
+        };
+        for (arm, work) in [
+            ("fn async_arm(", "prepared.run()"),
+            ("fn stop_arm(", "stop(prepared)"),
+        ] {
+            let body = function(arm);
+            let begin = body.find("lifecycle_begin(").unwrap();
+            let admission = body.find("admit(").unwrap();
+            assert!(begin < admission && admission < body.find(work).unwrap());
+        }
+        let admission = function("fn admit(");
         assert!(
-            first.trim().starts_with(
-                "let begun = lifecycle_begin(ctx, Lifecycle::Stop, || begin_job(&ctx.stop_state));"
-            ),
-            "the stop's answers do not begin with the seam:\n{first}"
+            admission.find("if state.in_flight").unwrap()
+                < admission.find(".prepare(operation)").unwrap()
         );
-        for said in [
-            "Err(said) => lifecycle_refused(said),",
-            "Ok((run_id, true)) => api_bytes(202, &accepted(run_id, true)),",
-        ] {
-            assert!(
-                body.contains(said),
-                "{said} is gone from the stop's answers"
-            );
-        }
+        assert!(
+            admission.find(".prepare(operation)").unwrap()
+                < admission.find("state.start(").unwrap()
+        );
         // Every answer that began or attached to a run is made in one place,
         // which always names the run.
         let made = prod.matches("accepted: true").count();
@@ -3456,13 +4356,13 @@ mod tests {
     #[test]
     fn a_stop_runs_only_what_begins_attaches_by_name_and_refuses_with_what_for() {
         use std::sync::atomic::{AtomicUsize, Ordering};
-        let ctx = test_ctx();
+        let (profile, ctx) = two_sources("stop-stand-in");
         let ran = std::sync::Arc::new(AtomicUsize::new(0));
         let stand_in = |ran: &std::sync::Arc<AtomicUsize>| {
             let ran = std::sync::Arc::clone(ran);
-            move || {
+            move |_permit| {
                 ran.fetch_add(1, Ordering::SeqCst);
-                (200, api::json(&api::OkResponse { ok: true }))
+                Ok(())
             }
         };
 
@@ -3484,7 +4384,10 @@ mod tests {
             assert_eq!(stops.len(), 1, "the stop that ran left no event of its own");
             assert_eq!(
                 (stops[0].run_id, stops[0].ok),
-                (Some(compose_run_id(1)), true)
+                (
+                    serde_json::from_slice::<serde_json::Value>(&body).unwrap()["run_id"].as_u64(),
+                    true
+                )
             );
         }
 
@@ -3494,7 +4397,7 @@ mod tests {
         running.in_flight = true;
         running.active_run_id = Some(7);
         drop(running);
-        let (code, _, body) = stop_arm(&ctx, || panic!("an attaching stop ran a second stop"));
+        let (code, _, body) = stop_arm(&ctx, |_| panic!("an attaching stop ran a second stop"));
         assert_eq!(code, 202);
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
@@ -3517,7 +4420,7 @@ mod tests {
 
         // Under an environment being started it waits: refused with what for.
         ctx.up_state.lock().unwrap().in_flight = true;
-        let (code, _, body) = stop_arm(&ctx, || panic!("a refused stop ran a stop"));
+        let (code, _, body) = stop_arm(&ctx, |_| panic!("a refused stop ran a stop"));
         assert_eq!(code, 409);
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&body).unwrap()["error"],
@@ -3525,11 +4428,12 @@ mod tests {
         );
         assert_eq!(ran.load(Ordering::SeqCst), 1, "a refused stop ran a stop");
         assert!(!stop_in_flight(&ctx), "a refused stop began something");
+        std::fs::remove_dir_all(profile).unwrap();
     }
 
     #[test]
     fn a_check_does_not_begin_while_the_lifecycle_lock_is_held() {
-        let ctx = test_ctx();
+        let (profile, ctx) = two_sources("check-seam");
         // Someone is deciding about the environment and holds the lock.
         let held = ctx.lifecycle_lock.lock().unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
@@ -3553,6 +4457,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(!ctx.check_state.lock().unwrap().in_flight);
+        std::fs::remove_dir_all(profile).unwrap();
     }
 
     /// F-181. The report names paths, environment variables and the first
@@ -3632,10 +4537,10 @@ mod tests {
                 .into_owned(),
             config_path: "/nonexistent".into(),
             events: std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
-            up_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
-            setup_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
-            check_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
-            stop_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
+            up_state: std::sync::Arc::new(std::sync::Mutex::new(JobState::default())),
+            setup_state: std::sync::Arc::new(std::sync::Mutex::new(JobState::default())),
+            check_state: std::sync::Arc::new(std::sync::Mutex::new(JobState::default())),
+            stop_state: std::sync::Arc::new(std::sync::Mutex::new(JobState::default())),
             lifecycle_lock: std::sync::Arc::new(std::sync::Mutex::new(())),
             token: "test-mutation-token".into(),
         };
@@ -3657,16 +4562,74 @@ mod tests {
                 .into_owned(),
             config_path: "/nonexistent".into(),
             events: std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
-            up_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
-            setup_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
-            check_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
-            stop_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
+            up_state: std::sync::Arc::new(std::sync::Mutex::new(JobState::default())),
+            setup_state: std::sync::Arc::new(std::sync::Mutex::new(JobState::default())),
+            check_state: std::sync::Arc::new(std::sync::Mutex::new(JobState::default())),
+            stop_state: std::sync::Arc::new(std::sync::Mutex::new(JobState::default())),
             lifecycle_lock: std::sync::Arc::new(std::sync::Mutex::new(())),
             token: "test-mutation-token".into(),
         };
         let (status, _, body) = route(&ctx, "POST", "/api/network-verify", br#"{"node":""}"#, None);
         assert_eq!(status, 409);
         assert!(String::from_utf8_lossy(&body).contains("node required"));
+    }
+
+    #[test]
+    fn config_reset_keeps_both_private_backups_on_repeated_repairs() {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::env::temp_dir().join(format!("config-reset-{}", creance_vm::token()));
+        fs::create_dir(&root).unwrap();
+        let profile = root.to_str().unwrap();
+        let path = creance_vm::paths::join(profile, "config.json");
+        let reset = |bytes: &[u8]| {
+            fs::write(&path, bytes).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+            reset_broken_config(profile, &path).unwrap().backup
+        };
+        let first = reset(b"{first");
+        let second = reset(b"{second");
+        let saved_first = fs::read(&first).unwrap();
+        let saved_second = fs::read(&second).unwrap();
+        let modes =
+            [&first, &second].map(|p| fs::metadata(p).unwrap().permissions().mode() & 0o777);
+        fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(
+            saved_first, b"{first",
+            "the second reset replaced the first backup"
+        );
+        assert_eq!(saved_second, b"{second");
+        assert_ne!(first, second);
+        assert_eq!(modes, [0o600, 0o600]);
+    }
+
+    #[test]
+    fn config_reset_preserves_original_and_evidence_if_backup_cannot_be_created() {
+        use std::fs;
+
+        let root = std::env::temp_dir().join(format!("config-reset-{}", creance_vm::token()));
+        fs::create_dir_all(root.join("state")).unwrap();
+        let profile = root.to_str().unwrap();
+        let path = creance_vm::paths::join(profile, "config.json");
+        let backup = format!("{path}.corrupt-existing");
+        let evidence = exit_evidence_path(profile);
+        fs::write(&path, b"{broken").unwrap();
+        fs::write(&backup, b"{older").unwrap();
+        fs::write(&evidence, b"original evidence").unwrap();
+        assert!(reset_broken_config_to(profile, &path, backup.clone()).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"{broken");
+        assert_eq!(fs::read(&backup).unwrap(), b"{older");
+        assert_eq!(fs::read(&evidence).unwrap(), b"original evidence");
+
+        let oversized = vec![b'x'; config::MAX_CONFIG_SIZE as usize + 1];
+        fs::write(&path, &oversized).unwrap();
+        let error = reset_broken_config(profile, &path).unwrap_err();
+        assert!(error.contains("过大"));
+        assert_eq!(fs::read(&path).unwrap(), oversized);
+        assert_eq!(fs::read(&evidence).unwrap(), b"original evidence");
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
@@ -3694,10 +4657,10 @@ mod tests {
             profile: profile.clone(),
             config_path: config_path.clone(),
             events: std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
-            up_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
-            setup_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
-            check_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
-            stop_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
+            up_state: std::sync::Arc::new(std::sync::Mutex::new(JobState::default())),
+            setup_state: std::sync::Arc::new(std::sync::Mutex::new(JobState::default())),
+            check_state: std::sync::Arc::new(std::sync::Mutex::new(JobState::default())),
+            stop_state: std::sync::Arc::new(std::sync::Mutex::new(JobState::default())),
             lifecycle_lock: std::sync::Arc::new(std::sync::Mutex::new(())),
             token: "test-mutation-token".into(),
         };
@@ -3812,10 +4775,10 @@ mod tests {
             profile: profile.clone(),
             config_path: "/nonexistent".into(),
             events: std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
-            up_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
-            setup_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
-            check_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
-            stop_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
+            up_state: std::sync::Arc::new(std::sync::Mutex::new(JobState::default())),
+            setup_state: std::sync::Arc::new(std::sync::Mutex::new(JobState::default())),
+            check_state: std::sync::Arc::new(std::sync::Mutex::new(JobState::default())),
+            stop_state: std::sync::Arc::new(std::sync::Mutex::new(JobState::default())),
             lifecycle_lock: std::sync::Arc::new(std::sync::Mutex::new(())),
             token: "test-mutation-token".into(),
         };
@@ -3892,15 +4855,7 @@ mod tests {
             }],
         };
         crate::escape::persist_report(&ctx.profile, &report).unwrap();
-        let asked = |request: &str| {
-            let port = serve_once(ctx.clone());
-            let mut c = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-            c.write_all(request.as_bytes()).unwrap();
-            let _ = c.shutdown(std::net::Shutdown::Write);
-            let mut buf = String::new();
-            let _ = c.read_to_string(&mut buf);
-            buf
-        };
+        let asked = |request: &str| roundtrip_with(ctx.clone(), request);
         let status = asked("GET /api/status HTTP/1.1\r\nHost: 127.0.0.1:9999\r\n\r\n");
         assert!(status.starts_with("HTTP/1.1 200"), "{status}");
         assert!(status.contains("\"ran_at\":42"));
@@ -3952,10 +4907,10 @@ mod tests {
             profile: profile.clone(),
             config_path: "/nonexistent".into(),
             events: std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
-            up_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
-            setup_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
-            check_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
-            stop_state: std::sync::Arc::new(std::sync::Mutex::new(UpState::default())),
+            up_state: std::sync::Arc::new(std::sync::Mutex::new(JobState::default())),
+            setup_state: std::sync::Arc::new(std::sync::Mutex::new(JobState::default())),
+            check_state: std::sync::Arc::new(std::sync::Mutex::new(JobState::default())),
+            stop_state: std::sync::Arc::new(std::sync::Mutex::new(JobState::default())),
             lifecycle_lock: std::sync::Arc::new(std::sync::Mutex::new(())),
             token: "test-mutation-token".into(),
         };
@@ -3973,12 +4928,13 @@ mod tests {
     #[test]
     fn finishing_up_publishes_terminal_event_and_clears_in_flight() {
         let events = std::sync::Mutex::new(std::collections::VecDeque::new());
-        let up_state = std::sync::Mutex::new(UpState {
+        let up_state = std::sync::Mutex::new(JobState {
             in_flight: true,
-            counter: 7,
+            record: None,
             active_run_id: Some(7),
+            setup_params: None,
         });
-        finish_up_run(&events, &up_state, 7, 0, serde_json::Value::Null);
+        finish_job_run(&events, &up_state, "up", 7, None).unwrap();
         assert!(!up_state.lock().unwrap().in_flight);
         let events = events.lock().unwrap();
         let event = events.back().unwrap();
@@ -3994,7 +4950,7 @@ mod tests {
         // /api/proxy/refresh-x call was exactly that). The pin is STATIC:
         // each UI path must appear verbatim in a router match arm. The
         // first cut of this test executed `route()` live — but POST arms
-        // are real mutations (close_gates, select_and_apply, service
+        // are real mutations (close_gates, select_with_revocation, service
         // spawns), and the test was only safe because every handler
         // happened to fail fast on the bogus config. A handler that ever
         // acts before reading config would mutate real host state from a

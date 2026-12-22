@@ -62,7 +62,9 @@ fn gate_lifecycle_over_the_private_socket() {
     )
     .unwrap();
     let record = handle.record.clone();
-    let client = GateClient::open(&instance_dir).unwrap();
+    let client = active_daemon(&profile, &config_path, &instance_dir)
+        .unwrap()
+        .unwrap();
 
     // Starts closed with the safety contract attached.
     let status = client.status().unwrap();
@@ -158,7 +160,8 @@ fn gate_lifecycle_over_the_private_socket() {
         "a stale report must not open: {raw:?}"
     );
     // Close is honored with its reason.
-    let status = client.close("测试关闭").unwrap();
+    let stop = GateClient::open(&instance_dir).unwrap();
+    let status = stop.close("测试关闭").unwrap();
     assert_eq!(status.state, GateState::Closed);
     assert_eq!(status.reason, "测试关闭");
     assert_eq!(status.wire.state, WireState::Off);
@@ -168,7 +171,7 @@ fn gate_lifecycle_over_the_private_socket() {
     // epoch again, count again, and put its own reason where the one that
     // closed the gate had been.
     let closed = client.status().unwrap();
-    let again = client.close("a second close, late").unwrap();
+    let again = stop.close("a second close, late").unwrap();
     assert_eq!(again.state, GateState::Closed);
     assert_eq!(
         again.reason, "测试关闭",
@@ -213,6 +216,321 @@ fn gate_lifecycle_over_the_private_socket() {
 }
 
 #[test]
+fn daemon_binding_refuses_a_second_name_even_with_identical_bytes_and_port() {
+    let (profile, path) = prepare_profile();
+    let dir = creance_vm::paths::join(&profile, "lima/test-vm");
+    fs::create_dir_all(&dir).unwrap();
+    let other = creance_vm::paths::join(&profile, "selected.json");
+    fs::copy(&path, &other).unwrap();
+    let _handle = Gate::start(&dir, &path, &profile, "test-vm", 17896).unwrap();
+    let record = Path::new(&dir).join("cage-gate.json");
+    let before = fs::read(&record).unwrap();
+    assert!(ensure_daemon(&profile, "test-vm", &other, &dir, 17896).is_err());
+    assert_eq!(fs::read(&record).unwrap(), before);
+    assert!(ensure_daemon(&profile, "test-vm", &path, &dir, 17896).is_ok());
+    remove_profile(&profile);
+}
+
+#[test]
+fn daemon_binding_does_not_reuse_a_serving_legacy_record() {
+    let (profile, path) = prepare_profile();
+    let dir = creance_vm::paths::join(&profile, "lima/test-vm");
+    fs::create_dir_all(&dir).unwrap();
+    let _handle = Gate::start(&dir, &path, &profile, "test-vm", 17896).unwrap();
+    let record = Path::new(&dir).join("cage-gate.json");
+    let mut legacy: serde_json::Value =
+        serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+    legacy.as_object_mut().unwrap().remove("config_id");
+    let before = serde_json::to_vec(&legacy).unwrap();
+    fs::write(&record, &before).unwrap();
+    assert!(ensure_daemon(&profile, "test-vm", &path, &dir, 17896).is_err());
+    assert_eq!(fs::read(&record).unwrap(), before);
+    assert_eq!(
+        GateClient::open(&dir).unwrap().close("stop").unwrap().state,
+        GateState::Closed
+    );
+    remove_profile(&profile);
+}
+
+#[test]
+fn daemon_binding_checks_the_record_published_during_pid_wait() {
+    let (profile, path) = prepare_profile();
+    let dir = creance_vm::paths::join(&profile, "lima/test-vm");
+    fs::create_dir_all(&dir).unwrap();
+    let other = creance_vm::paths::join(&profile, "other.json");
+    fs::copy(&path, &other).unwrap();
+    let _handle = Gate::start(&dir, &other, &profile, "test-vm", 17896).unwrap();
+    let record = Path::new(&dir).join("cage-gate.json");
+    let staging = record.with_extension("pending");
+    fs::rename(&record, &staging).unwrap();
+    let pid_file = creance_vm::pidfile::proxy_pid_file(&profile, "gate.pid");
+    creance_vm::pidfile::write(&pid_file, std::process::id() as i32).unwrap();
+    let publisher = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        fs::rename(staging, record).unwrap();
+    });
+    let result = ensure_daemon(&profile, "test-vm", &path, &dir, 17896);
+    publisher.join().unwrap();
+    assert!(result.is_err());
+    remove_profile(&profile);
+}
+
+#[test]
+fn daemon_owner_allows_an_unconfigured_first_launch_and_keeps_existing_modes() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = std::env::temp_dir().join(creance_proxy::token());
+    let profile = root.to_str().unwrap();
+    let path = creance_vm::paths::join(profile, "first.json");
+    let dir = creance_vm::paths::join(profile, "lima/test-vm");
+    fs::create_dir_all(&dir).unwrap();
+    config::write_private_config(&path, &config::default_config()).unwrap();
+    let proxy = root.join("proxy");
+    assert!(!proxy.exists());
+    let first = Gate::start(&dir, &path, profile, "test-vm", 17896).unwrap();
+    assert_eq!(
+        proxy.metadata().unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    assert!(
+        active_daemon(profile, &path, &dir)
+            .unwrap()
+            .unwrap()
+            .begin_check()
+            .is_err()
+    );
+    assert_eq!(first.gate.status().state, GateState::Closed);
+    drop(first);
+    fs::set_permissions(&proxy, fs::Permissions::from_mode(0o750)).unwrap();
+    let next = Gate::start(&dir, &path, profile, "test-vm", 17896).unwrap();
+    assert_eq!(
+        proxy.metadata().unwrap().permissions().mode() & 0o777,
+        0o750
+    );
+    drop(next);
+    remove_profile(profile);
+}
+
+#[test]
+fn daemon_owner_publishes_the_running_fingerprint_before_serving() {
+    let (profile, path) = prepare_profile();
+    let dir = creance_vm::paths::join(&profile, "lima/test-vm");
+    fs::create_dir_all(&dir).unwrap();
+    let _handle = Gate::start(&dir, &path, &profile, "test-vm", 17896).unwrap();
+    let record = Path::new(&dir).join("cage-running.json");
+    let bytes = fs::read(&record).unwrap();
+    let running: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(running["pid"], std::process::id());
+    assert_eq!(
+        running["fingerprint"],
+        config::load(&path).unwrap().fingerprint()
+    );
+    assert!(ensure_daemon(&profile, "test-vm", &path, &dir, 17896).is_ok());
+    assert_eq!(fs::read(&record).unwrap(), bytes);
+    remove_profile(profile);
+}
+
+#[test]
+fn daemon_owner_refuses_to_publish_when_running_state_is_unwritable_or_conflicts() {
+    let (profile, path) = prepare_profile();
+    let dir = creance_vm::paths::join(&profile, "lima/test-vm");
+    fs::create_dir_all(&dir).unwrap();
+    let running = Path::new(&dir).join("cage-running.json");
+    let record = Path::new(&dir).join("cage-gate.json");
+    fs::create_dir(&running).unwrap();
+    assert!(Gate::start(&dir, &path, &profile, "test-vm", 17896).is_err());
+    assert!(!record.exists());
+    assert!(running.is_dir());
+    fs::remove_dir(&running).unwrap();
+    let mut foreign = config::load(&path).unwrap();
+    foreign.timezone = "Asia/Tokyo".into();
+    creance_vm::running::record_running(&dir, &foreign).unwrap();
+    let before = fs::read(&running).unwrap();
+    assert!(Gate::start(&dir, &path, &profile, "test-vm", 17896).is_err());
+    assert!(!record.exists());
+    assert_eq!(fs::read(&running).unwrap(), before);
+    remove_profile(profile);
+}
+
+#[test]
+fn daemon_binding_cannot_publish_over_another_daemon() {
+    let (profile, path) = prepare_profile();
+    let dir = creance_vm::paths::join(&profile, "lima/test-vm");
+    fs::create_dir_all(&dir).unwrap();
+    let _handle = Gate::start(&dir, &path, &profile, "test-vm", 17896).unwrap();
+    let record = Path::new(&dir).join("cage-gate.json");
+    let before = fs::read(&record).unwrap();
+    assert!(Gate::start(&dir, &path, &profile, "test-vm", 17896).is_err());
+    assert_eq!(fs::read(&record).unwrap(), before);
+    remove_profile(&profile);
+}
+
+#[test]
+fn daemon_binding_normalizes_directory_aliases_but_keeps_the_selected_name() {
+    let (profile, path) = prepare_profile();
+    let dir = creance_vm::paths::join(&profile, "lima/test-vm");
+    fs::create_dir_all(&dir).unwrap();
+    let alias = Path::new(&profile).join("alias");
+    std::os::unix::fs::symlink(&profile, &alias).unwrap();
+    let selected = alias.join("./config.json");
+    let alias = alias.to_str().unwrap();
+    let selected = selected.to_str().unwrap();
+    let handle = Gate::start(&dir, selected, alias, "test-vm", 17896).unwrap();
+    let daemon = ensure_daemon(&profile, "test-vm", &path, &dir, 17896).unwrap();
+    assert_eq!(daemon.status().unwrap().run_id, handle.record.run_id);
+    let (port, token) = daemon.control_material().unwrap();
+    assert!(port == handle.record.tcp_port && token == handle.record.token);
+
+    // A replacement at the same path keeps the identity. A different
+    // filename even for the very same inode must not.
+    let cfg = config::load(&path).unwrap();
+    config::write_private_config(&path, &cfg).unwrap();
+    assert!(ensure_daemon(alias, "test-vm", selected, &dir, 17896).is_ok());
+    let other = creance_vm::paths::join(&profile, "other.json");
+    fs::hard_link(&path, &other).unwrap();
+    assert!(active_daemon(&profile, &other, &dir).is_err());
+    let other_dir = creance_vm::paths::join(&profile, "elsewhere");
+    fs::create_dir_all(&other_dir).unwrap();
+    let other_path = creance_vm::paths::join(&other_dir, "config.json");
+    fs::copy(&path, &other_path).unwrap();
+    assert!(active_daemon(&other_dir, &other_path, &dir).is_err());
+    assert!(active_daemon(&other_dir, &path, &dir).is_err());
+    fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink(&other_path, &path).unwrap();
+    assert!(active_daemon(&profile, &path, &dir).is_err());
+    assert!(daemon.control_material().is_err());
+    drop(handle);
+    remove_profile(profile);
+}
+
+#[test]
+fn daemon_binding_refuses_untrusted_or_relabelled_records_without_replacement() {
+    let (profile, path) = prepare_profile();
+    let dir = creance_vm::paths::join(&profile, "lima/test-vm");
+    fs::create_dir_all(&dir).unwrap();
+    let other = creance_vm::paths::join(&profile, "other.json");
+    fs::copy(&path, &other).unwrap();
+    let handle = Gate::start(&dir, &path, &profile, "test-vm", 17896).unwrap();
+    let daemon = ensure_daemon(&profile, "test-vm", &path, &dir, 17896).unwrap();
+    daemon.begin_check().unwrap();
+    let record = Path::new(&dir).join("cage-gate.json");
+    let original = fs::read(&record).unwrap();
+    // A different port must not trigger retirement of another config.
+    assert!(ensure_daemon(&profile, "test-vm", &other, &dir, 17897).is_err());
+    assert_eq!(fs::read(&record).unwrap(), original);
+    assert_eq!(handle.gate.status().state, GateState::Checking);
+    let mut forged = handle.record.clone();
+    forged.config_id = config_id(&selected_config(&profile, &other).unwrap());
+    let mut changed = handle.record.clone();
+    changed.run_id = "different".into();
+    for (name, bytes) in [
+        (&other, serde_json::to_vec(&forged).unwrap()),
+        (&path, serde_json::to_vec(&changed).unwrap()),
+        (&path, b"invalid".to_vec()),
+        (&path, vec![b' '; 4097]),
+    ] {
+        fs::write(&record, &bytes).unwrap();
+        assert!(ensure_daemon(&profile, "test-vm", name, &dir, 17896).is_err());
+        assert!(daemon.control_material().is_err());
+        assert!(daemon.sync_proxy_revision().is_err());
+        assert!(
+            daemon
+                .grant(&Default::default(), &config::load(&path).unwrap())
+                .is_err()
+        );
+        wait_until(
+            || handle.gate.status().state == GateState::Closed,
+            4,
+            "unverified binding must close at the next watchdog tick",
+        );
+        assert_eq!(fs::read(&record).unwrap(), bytes);
+    }
+    fs::write(&record, &original).unwrap();
+    assert!(daemon.status().is_ok());
+    drop(handle);
+    remove_profile(profile);
+}
+
+#[test]
+fn daemon_binding_serializes_competing_publishers_and_preserves_the_winner() {
+    let (profile, path) = prepare_profile();
+    let dir = creance_vm::paths::join(&profile, "lima/test-vm");
+    fs::create_dir_all(&dir).unwrap();
+    let other = creance_vm::paths::join(&profile, "other.json");
+    fs::copy(&path, &other).unwrap();
+    let barrier = std::sync::Barrier::new(2);
+    let start = |config: &str| {
+        barrier.wait();
+        Gate::start(&dir, config, &profile, "test-vm", 17896)
+    };
+    let (first, second) = std::thread::scope(|scope| {
+        let task = scope.spawn(|| start(&path));
+        let second = start(&other);
+        (task.join().unwrap(), second)
+    });
+    let (owner, chosen, rejected) = match (first, second) {
+        (Ok(h), Err(_)) => (h, &path, &other),
+        (Err(_), Ok(h)) => (h, &other, &path),
+        _ => panic!("exactly one daemon may publish"),
+    };
+    let bound = ensure_daemon(&profile, "test-vm", chosen, &dir, 17896).unwrap();
+    assert!(ensure_daemon(&profile, "test-vm", rejected, &dir, 17896).is_err());
+    assert_eq!(owner.record.run_id, bound.status().unwrap().run_id);
+    let record = Path::new(&dir).join("cage-gate.json");
+    fs::remove_file(&record).unwrap();
+    let winner = Gate::start(&dir, rejected, &profile, "test-vm", 17896).unwrap();
+    assert!(bound.status().is_err());
+    assert!(bound.control_material().is_err());
+    assert!(bound.begin_check().is_err());
+    assert!(bound.sync_proxy_revision().is_err());
+    drop(owner);
+    let current = active_daemon(&profile, rejected, &dir).unwrap().unwrap();
+    assert_eq!(current.status().unwrap().run_id, winner.record.run_id);
+    drop(winner);
+    remove_profile(profile);
+}
+
+#[test]
+fn daemon_binding_revoke_checks_every_record_before_closing_any_gate() {
+    let (profile, path) = prepare_profile();
+    let root = creance_vm::vm::instances_root(&profile);
+    let first = creance_vm::paths::join(&root, "a");
+    let second = creance_vm::paths::join(&root, "z");
+    fs::create_dir_all(&first).unwrap();
+    fs::create_dir_all(&second).unwrap();
+    let other = creance_vm::paths::join(&profile, "other.json");
+    fs::copy(&path, &other).unwrap();
+    let own = Gate::start(&first, &path, &profile, "a", 17896).unwrap();
+    let foreign = Gate::start(&second, &other, &profile, "z", 17896).unwrap();
+    let a = active_daemon(&profile, &path, &first).unwrap().unwrap();
+    let z = active_daemon(&profile, &other, &second).unwrap().unwrap();
+    a.begin_check().unwrap();
+    z.begin_check().unwrap();
+    let revoke = || creance_proxy::with_store_lock(&profile, || revoke_config(&profile, &path));
+    assert!(revoke().is_err());
+    assert_eq!(a.status().unwrap().state, GateState::Checking);
+    assert_eq!(z.status().unwrap().state, GateState::Checking);
+    drop(foreign);
+    let lock = record_lock(&first).unwrap();
+    assert!(revoke().is_err());
+    assert_eq!(a.status().unwrap().state, GateState::Checking);
+    drop(lock);
+    // A shared live PID must not make the now empty second directory
+    // look like another startup.
+    let pid_file = creance_vm::pidfile::proxy_pid_file(&profile, "gate.pid");
+    creance_vm::pidfile::write(&pid_file, std::process::id() as i32).unwrap();
+    revoke().unwrap();
+    assert_eq!(a.status().unwrap().state, GateState::Closed);
+    drop(own);
+    assert!(
+        revoke().is_err(),
+        "unknown live PID must block proxy changes"
+    );
+    fs::remove_file(pid_file).unwrap();
+    revoke().unwrap();
+    remove_profile(profile);
+}
+
+#[test]
 fn gate_record_proxy_port_defaults_to_the_fixed_port_era() {
     let legacy: GateRecord = serde_json::from_value(serde_json::json!({
         "socket": "/tmp/control.sock",
@@ -237,7 +555,8 @@ fn stale_records_retire_but_served_ones_stay() {
     // F-019 regression: a record whose socket no longer answers must be
     // removed, never treated as a working gate; a served record survives.
     let (profile, config_path) = prepare_profile();
-    let instance_dir = creance_vm::paths::join(&profile, "lima/test-vm");
+    let instance_dir =
+        creance_vm::paths::join(&creance_vm::vm::instances_root(&profile), "test-vm");
     fs::create_dir_all(&instance_dir).unwrap();
 
     // Stale: a valid, private record pointing at a socket nobody serves.
@@ -249,7 +568,12 @@ fn stale_records_retire_but_served_ones_stay() {
     });
     fs::write(&record_path, serde_json::to_vec(&stale).unwrap()).unwrap();
     creance_vm::private::protect_file(&record_path).unwrap();
-    assert!(retire_stale_record(&instance_dir), "dead record retires");
+    assert!(
+        active_daemon(&profile, &config_path, &instance_dir)
+            .unwrap()
+            .is_none()
+    );
+    close_gates(&profile).unwrap();
     assert!(!Path::new(&record_path).exists(), "record removed");
 
     // Live: a started gate keeps its record.
@@ -261,14 +585,19 @@ fn stale_records_retire_but_served_ones_stay() {
         17896,
     )
     .unwrap();
-    assert!(!retire_stale_record(&instance_dir), "served record stays");
+    close_gates(&profile).unwrap();
+    assert!(
+        active_daemon(&profile, &config_path, &instance_dir)
+            .unwrap()
+            .is_some()
+    );
     assert!(Path::new(&record_path).exists());
     drop(handle);
     remove_profile(&profile);
 }
 
 #[test]
-fn still_owner_flips_when_the_record_is_renamed_over() {
+fn binding_rejects_a_record_renamed_over_the_owners() {
     // F-028 regression: a daemon renamed over by a successor must see
     // itself as disowned and never touch the winner's wire.
     let (profile, config_path) = prepare_profile();
@@ -282,7 +611,7 @@ fn still_owner_flips_when_the_record_is_renamed_over() {
         17896,
     )
     .unwrap();
-    assert!(handle.gate.still_owner(), "fresh gate owns its record");
+    assert!(handle.gate.binding_matches(), "fresh gate owns its record");
 
     // A successor's record: same shape, different run_id.
     let successor = serde_json::json!({
@@ -292,17 +621,20 @@ fn still_owner_flips_when_the_record_is_renamed_over() {
     });
     let record_path = creance_vm::paths::join(&instance_dir, "cage-gate.json");
     fs::write(&record_path, serde_json::to_vec(&successor).unwrap()).unwrap();
-    assert!(!handle.gate.still_owner(), "renamed-over gate is disowned");
+    assert!(
+        !handle.gate.binding_matches(),
+        "renamed-over gate is disowned"
+    );
 
     // And an unreadable record also means "do not touch the wire".
     fs::write(&record_path, b"not json").unwrap();
-    assert!(!handle.gate.still_owner(), "garbage record: hold back");
+    assert!(!handle.gate.binding_matches(), "garbage record: hold back");
     drop(handle);
     remove_profile(&profile);
 }
 
 #[test]
-fn daemon_serving_distinguishes_slow_from_dead() {
+fn socket_probe_distinguishes_slow_from_dead() {
     // F-029 regression: only connect-level death retires a record.
     let (profile, config_path) = prepare_profile();
     let instance_dir = creance_vm::paths::join(&profile, "lima/test-vm");
@@ -315,6 +647,7 @@ fn daemon_serving_distinguishes_slow_from_dead() {
             "run_id": creance_proxy::token()[..32].to_owned(),
         });
         fs::write(&record_path, serde_json::to_vec(&record).unwrap()).unwrap();
+        creance_vm::private::protect_file(&record_path).unwrap();
     };
 
     // A gate that serves: alive.
@@ -326,7 +659,10 @@ fn daemon_serving_distinguishes_slow_from_dead() {
         17896,
     )
     .unwrap();
-    assert!(daemon_serving(&instance_dir), "serving gate is alive");
+    assert!(
+        socket_live(&GateClient::open(&instance_dir).unwrap().record).unwrap(),
+        "serving gate is alive"
+    );
     drop(handle);
 
     // The frozen-daemon shape: a listener that never accepts or reads
@@ -340,7 +676,7 @@ fn daemon_serving_distinguishes_slow_from_dead() {
     let listener = std::os::unix::net::UnixListener::bind(&frozen_sock).unwrap();
     write_record(frozen_sock.to_string_lossy().as_ref());
     assert!(
-        daemon_serving(&instance_dir),
+        socket_live(&GateClient::open(&instance_dir).unwrap().record).unwrap(),
         "frozen-but-bound daemon must not be retired"
     );
 
@@ -352,7 +688,7 @@ fn daemon_serving_distinguishes_slow_from_dead() {
     drop(listener);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
     loop {
-        if !daemon_serving(&instance_dir) {
+        if !socket_live(&GateClient::open(&instance_dir).unwrap().record).unwrap() {
             break;
         }
         assert!(
@@ -390,7 +726,7 @@ fn disowned_handle_drop_leaves_the_successors_record() {
         "run_id": creance_proxy::token()[..32].to_owned(),
     });
     fs::write(&record_path, serde_json::to_vec(&successor).unwrap()).unwrap();
-    assert!(!loser.gate.still_owner());
+    assert!(!loser.gate.binding_matches());
     loser.disown();
     drop(loser);
 
@@ -402,13 +738,9 @@ fn disowned_handle_drop_leaves_the_successors_record() {
 }
 
 #[test]
-fn spawn_daemon_waits_out_a_pid_without_a_record() {
-    // F-035: a live pid file whose daemon owns no record must not be
-    // deduped on — spawn_daemon waits the window out (fresh daemons
-    // publish a record; dying ones exit) and then spawns regardless.
-    // The test binary standing in as the daemon exits immediately;
-    // what matters is the wait happened and the call did not
-    // short-circuit into a success with nothing running.
+fn ensure_daemon_waits_out_a_pid_without_a_record() {
+    // F-035: an unknown live process must neither be reused nor
+    // overwritten if its record never arrives.
     let (profile, config_path) = prepare_profile();
     let instance_dir = creance_vm::paths::join(&profile, "lima/test-vm");
     fs::create_dir_all(&instance_dir).unwrap();
@@ -424,22 +756,22 @@ fn spawn_daemon_waits_out_a_pid_without_a_record() {
     )
     .unwrap();
 
+    assert!(active_daemon(&profile, &config_path, &instance_dir).is_err());
     let started = std::time::Instant::now();
-    spawn_daemon(
+    let result = ensure_daemon(
         &profile,
         "gate-test-inst",
         &config_path,
         &instance_dir,
         17896,
-    )
-    .unwrap();
-    assert!(
-        started.elapsed() >= Duration::from_millis(1100),
-        "the in-flight/dying window must be waited out"
     );
-    assert!(
-        !Path::new(&creance_vm::paths::join(&instance_dir, "cage-gate.json")).exists(),
-        "no record appeared (nothing serves) — spawn proceeded"
+    assert!(result.is_err());
+    assert!(started.elapsed() >= Duration::from_millis(1100));
+    assert!(!Path::new(&instance_dir).join("cage-gate.json").exists());
+    let pid_file = creance_vm::pidfile::proxy_pid_file(&profile, "gate.pid");
+    assert_eq!(
+        creance_vm::pidfile::load(&pid_file).unwrap().pid,
+        bystander.id() as i32
     );
     let _ = std::fs::remove_file(creance_vm::pidfile::proxy_pid_file(&profile, "gate.pid"));
     let _ = bystander.kill();
@@ -597,7 +929,9 @@ fn sync_proxy_revision_accepts_revision_change_only() {
     )
     .unwrap();
     let _record = handle.record.clone();
-    let client = GateClient::open(&instance_dir).unwrap();
+    let client = active_daemon(&profile, &config_path, &instance_dir)
+        .unwrap()
+        .unwrap();
 
     // Rotate the store revision and re-apply into config.json the way
     // `cage proxy-select` does; sync then adopts it and closes.
@@ -625,8 +959,8 @@ fn sync_proxy_revision_accepts_revision_change_only() {
 #[test]
 fn unchanged_sync_is_blind_to_nothing_anchor_drift_closes() {
     // F-041 regression: an anchor change with an unmoved revision used
-    // to take the idempotent Unchanged path (strip_config removes
-    // exit_policy) and the OPEN gate survived against the old anchor's
+    // to take the idempotent Unchanged path even when exit_policy
+    // differed, and the OPEN gate survived against the old anchor's
     // evidence. Both drift shapes must now demand a restart.
     let (profile, config_path) = prepare_profile();
     let instance_dir = creance_vm::paths::join(&profile, "lima/test-vm");
@@ -639,7 +973,9 @@ fn unchanged_sync_is_blind_to_nothing_anchor_drift_closes() {
         17896,
     )
     .unwrap();
-    let client = GateClient::open(&instance_dir).unwrap();
+    let client = active_daemon(&profile, &config_path, &instance_dir)
+        .unwrap()
+        .unwrap();
 
     // bound→bound anchor swap, revision untouched.
     let mut changed = config::load(&config_path).unwrap();
@@ -696,7 +1032,9 @@ fn sync_proxy_revision_rejects_other_changes() {
     )
     .unwrap();
     let _record = handle.record.clone();
-    let client = GateClient::open(&instance_dir).unwrap();
+    let client = active_daemon(&profile, &config_path, &instance_dir)
+        .unwrap()
+        .unwrap();
 
     // A timezone change is not a revision change: refused.
     let mut changed = config::load(&config_path).unwrap();
@@ -770,6 +1108,7 @@ fn watchdog_fuses_open_gate_when_core_unreachable() {
         t0.elapsed()
     );
 
+    drop(handle);
     // Live listener → no fuse.
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let live_port = listener.local_addr().unwrap().port();
@@ -827,7 +1166,7 @@ fn open_gate_with_report(
         inner.lease = lease;
         // Renewal evaluates the authorized snapshot, not the file: make the
         // helper's snapshot a valid passing policy for the test samples.
-        inner.recorded = Some(test_config());
+        inner.recorded = test_config();
         let checks = [
             ("exit_country".to_owned(), "US".to_owned()),
             ("exit_ip".to_owned(), "1.2.3.4".to_owned()),
@@ -900,7 +1239,7 @@ fn reauthorize(handle: &GateHandle, lease: Duration, country: &str, ip: &str) ->
     inner.lease_started_at = Some(Instant::now());
     inner.authorized_at = Some(Instant::now());
     inner.lease = lease;
-    inner.recorded = Some(test_config());
+    inner.recorded = test_config();
     let checks = [
         ("exit_country".to_owned(), country.to_owned()),
         ("exit_ip".to_owned(), ip.to_owned()),
@@ -1435,9 +1774,16 @@ fn renewal_source_pins() {
     // 移到判定之前会让定罪样本也续约（3 号变异的行为测试已覆盖，此钉
     // 防结构漂移）。
     let prod = include_str!("core.rs");
+    let snapshot = prod
+        .find("let authorized = &inner.recorded;")
+        .expect("the authorized snapshot is required");
+    let route = prod
+        .find("cfg.proxy_revision != authorized.proxy_revision")
+        .expect("renewal requires the same applied revision");
     let verdict = prod
-        .find("inner.recorded.as_ref().unwrap_or(&cfg)")
+        .find("evidence_verdict(authorized,")
         .expect("verdict call (authorized snapshot)");
+    assert!(snapshot < route && route < verdict);
     let renew = prod.find("if ev.streak >= 2 {").expect("renewal gate");
     assert!(renew > verdict, "renewal must follow the verdict");
     let close_idx = prod[verdict..renew]
@@ -1543,6 +1889,95 @@ fn watchdog_does_not_fuse_during_checking() {
     drop(inner);
     drop(handle);
     remove_profile(&profile);
+}
+
+#[test]
+fn untrusted_record_expiry_reaps_the_owned_tunnel_even_after_chmod() {
+    use std::os::unix::fs::PermissionsExt;
+    let (profile, path) = prepare_profile();
+    let dir = lease_vm_dir(&profile);
+    fs::create_dir_all(&dir).unwrap();
+    let handle = Gate::start(&dir, &path, &profile, "cut-chmod", 17896).unwrap();
+    let gate = active_daemon(&profile, &path, &dir).unwrap().unwrap();
+    let guest = StallingGuest::new();
+    install_guest(&handle, guest.clone());
+    gate.begin_check().unwrap();
+    let (wire, _) = host_wire_ready(&handle, &dir);
+    let record = Path::new(&dir).join("cage-gate.json");
+    fs::set_permissions(&record, fs::Permissions::from_mode(0o644)).unwrap();
+    lock_or_recover(&handle.gate.inner).lease = Duration::ZERO;
+    assert!(gate.status().is_err());
+    assert!(active_daemon(&profile, &path, &dir).is_err());
+    wait_until(
+        || handle.gate.status().state == GateState::Closed,
+        3,
+        "lease not closed",
+    );
+    wait_until(
+        || !creance_vm::pidfile::process_alive(wire.0.id() as i32),
+        3,
+        "closed in memory but tunnel still alive",
+    );
+    assert_eq!(guest.pushes(), 0);
+    assert_eq!(
+        call_raw(&handle.record, r#"{"action":"check"}"#).unwrap().0,
+        "409"
+    );
+    drop(handle);
+    remove_profile(profile);
+}
+
+#[test]
+fn untrusted_record_does_not_raise_a_bridge_or_preserve_an_own_wire() {
+    let (profile, path) = prepare_profile();
+    let dir = lease_vm_dir(&profile);
+    fs::create_dir_all(&dir).unwrap();
+    let handle = Gate::start(&dir, &path, &profile, "cut-binding", 17896).unwrap();
+    let guest = StallingGuest::new();
+    install_guest(&handle, guest.clone());
+    active_daemon(&profile, &path, &dir)
+        .unwrap()
+        .unwrap()
+        .begin_check()
+        .unwrap();
+    let (wire, _) = host_wire_ready(&handle, &dir);
+    let mut damaged = handle.record.clone();
+    damaged.config_id.clear();
+    fs::write(
+        &handle.gate.record_path,
+        serde_json::to_vec(&damaged).unwrap(),
+    )
+    .unwrap();
+    wait_until(
+        || !creance_vm::pidfile::process_alive(wire.0.id() as i32),
+        3,
+        "damaged binding kept the wire",
+    );
+    assert_eq!(handle.gate.status().state, GateState::Closed);
+    assert_eq!(guest.pushes(), 0);
+    drop(handle);
+    remove_profile(profile);
+}
+
+#[test]
+fn untrusted_record_never_cuts_a_successors_tunnel() {
+    use std::os::unix::fs::PermissionsExt;
+    let (profile, path) = prepare_profile();
+    let dir = lease_vm_dir(&profile);
+    fs::create_dir_all(&dir).unwrap();
+    let handle = Gate::start(&dir, &path, &profile, "cut-successor", 17896).unwrap();
+    let lock = record_lock(&dir).unwrap();
+    let (wire, _) = host_wire_ready(&handle, &dir);
+    let record = Path::new(&dir).join("cage-gate.json");
+    fs::set_permissions(&record, fs::Permissions::from_mode(0o644)).unwrap();
+    let mut next = handle.record.clone();
+    next.run_id = creance_proxy::token();
+    fs::write(&record, serde_json::to_vec(&next).unwrap()).unwrap();
+    drop(lock);
+    std::thread::sleep(Duration::from_millis(1100));
+    assert!(creance_vm::pidfile::process_alive(wire.0.id() as i32));
+    drop(handle);
+    remove_profile(profile);
 }
 
 #[test]
@@ -2173,7 +2608,7 @@ fn the_watchdog_thread_makes_no_guest_call_itself() {
         .find("std::thread::sleep(Duration::from_millis(500));")
         .unwrap();
     let thread_end = core[thread_start..]
-        .find("    /// Whether the published record still names THIS gate")
+        .find("    pub(super) fn binding_matches(&self)")
         .unwrap()
         + thread_start;
     let thread = &core[thread_start..thread_end];
@@ -2186,6 +2621,8 @@ fn the_watchdog_thread_makes_no_guest_call_itself() {
         3,
         "control material once, wire material on each of its two transports"
     );
+    assert!(thread.contains("if !watchdog.binding_matches() {"));
+    assert!(thread.contains("watchdog.cut_unverified_wire();"));
     assert_eq!(thread.matches("PushKind::Control").count(), 1);
     assert_eq!(thread.matches("PushKind::Wire").count(), 2);
     // The push itself: off this thread, bounded, one of a kind at a time,
@@ -2193,7 +2630,9 @@ fn the_watchdog_thread_makes_no_guest_call_itself() {
     let push = &core[..thread_start];
     assert!(push.contains("self.push_inflight[slot].swap(true, Ordering::AcqRel)"));
     assert!(
-        push.contains("guest.push_material(&script, PUSH_BUDGET).is_ok() && gate.still_owner()")
+        push.contains(
+            "guest.push_material(&script, PUSH_BUDGET).is_ok() && gate.binding_matches()"
+        )
     );
     assert!(push.contains("gate.push_inflight[slot].store(false, Ordering::Release);"));
     let push_start = push.find("pub(super) fn push_material(").unwrap();
@@ -2283,8 +2722,8 @@ fn watchdog_fuse_source_pins() {
     // second reset) may hold no new mutable state and no `bool` —
     // but a `let mut warm = true;` declared just BEFORE the counter
     // lands outside the region, so the writable-state helpers are
-    // pinned prod-wide instead: `let mut` == 18, `= true;` == 2,
-    // `= false;` == 2, and `mem::take`/`u32::from` do not exist in
+    // pinned prod-wide instead: counts of `let mut`, `= true;` and
+    // `= false;` are exact, and `mem::take`/`u32::from` do not exist in
     // prod at all. Any warmup flag — wherever it's declared —
     // bumps one of those counts.
     let fuse_start = prod.find("let mut core_down_ticks").unwrap();
@@ -2307,7 +2746,21 @@ fn watchdog_fuse_source_pins() {
     // counts a judged verdict (`let mut inner`), and its thread lands the
     // answer under the same lock (`let mut probe`); all sit after the fuse
     // and hold no fuse state.
-    assert_eq!(prod.matches("let mut").count(), 34, "{prod}");
+    // The bound startup adds one child polled until publication and one
+    // size-limited record buffer. Neither belongs to the watchdog.
+    assert_eq!(
+        include_str!("daemon.rs")
+            .matches("let mut child = loop {")
+            .count(),
+        1
+    );
+    assert_eq!(
+        include_str!("client.rs")
+            .matches("let mut bytes = Vec::new();")
+            .count(),
+        1
+    );
+    assert_eq!(prod.matches("let mut").count(), 36, "{prod}");
     // splice 的 dead 旗占两枚 `= true;`（F-R33-1/3 修复）——原 3 + 2。
     // 在途标记自 F-142 起是 `Some(epoch)`，不再占一枚：原 5 → 4。
     assert_eq!(prod.matches("= true;").count(), 4, "{prod}");
@@ -2586,10 +3039,10 @@ fn call_raw(record: &GateRecord, body: &str) -> Result<(String, serde_json::Valu
 fn plugin_profile(tag: &str) -> String {
     let dir = std::env::temp_dir().join(format!(
         "creance-plugin-test-{}-{}",
-        std::process::id(),
+        creance_vm::token(),
         tag
     ));
-    std::fs::create_dir_all(&dir).unwrap();
+    creance_vm::private::ensure_private_dir(dir.to_str().unwrap()).unwrap();
     dir.to_string_lossy().into_owned()
 }
 
@@ -2617,19 +3070,28 @@ fn plugin_call_allowlist_and_args() {
     assert!(super::plugin::call(&profile, true, "needs-ok", &[]).is_err());
     let key = hex::encode(sha2::Sha256::digest(b"plugin-needs-ok"));
     let grants = format!("{profile}/.approvals");
-    std::fs::create_dir_all(&grants).unwrap();
+    creance_vm::private::ensure_private_dir(&grants).unwrap();
     let expiry = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs()
         + 600;
-    std::fs::write(
-        creance_vm::paths::join(&grants, &key[..16]),
-        expiry.to_string(),
-    )
-    .unwrap();
+    let grant = std::path::Path::new(&grants).join(&key[..16]);
+    creance_vm::private::write_new_file(&grant, expiry.to_string().as_bytes()).unwrap();
     let v = super::plugin::call(&profile, true, "needs-ok", &[]).unwrap();
     assert_eq!(v["exit"], 0);
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&grant, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(super::plugin::call(&profile, true, "needs-ok", &[]).is_err());
+    std::fs::set_permissions(&grant, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::write(&grant, u64::MAX.to_string()).unwrap();
+    assert!(super::plugin::call(&profile, true, "needs-ok", &[]).is_err());
+    std::fs::write(&grant, expiry.to_string()).unwrap();
+    let sibling = grant.with_extension("original");
+    std::fs::rename(&grant, &sibling).unwrap();
+    std::os::unix::fs::symlink(&sibling, &grant).unwrap();
+    assert!(super::plugin::call(&profile, true, "needs-ok", &[]).is_err());
+    std::fs::remove_dir_all(profile).unwrap();
 }
 
 #[test]
@@ -2644,6 +3106,7 @@ fn plugin_call_rejects_bad_registry() {
     )
     .unwrap();
     assert!(super::plugin::call(&profile, false, "bad", &[]).is_err());
+    std::fs::remove_dir_all(profile).unwrap();
 }
 
 #[test]
@@ -2803,7 +3266,7 @@ fn status_exposes_wall_open_time_and_lease_remaining() {
         report: None,
         check_id: String::new(),
         counts: std::collections::BTreeMap::new(),
-        recorded: None,
+        recorded: test_config(),
     };
     let status = inner.status("run");
     let now = std::time::SystemTime::now()
@@ -2846,7 +3309,7 @@ fn a_closed_gate_is_not_closed_again_and_a_snapshot_never_answers_for_another_au
         report: None,
         check_id: String::new(),
         counts: std::collections::BTreeMap::new(),
-        recorded: None,
+        recorded: test_config(),
     };
     assert!(inner.open_under(7), "the authorization that is open");
     assert!(
@@ -3930,4 +4393,230 @@ fn on_vsock_the_paths_repair_drops_the_bridge_and_sends_the_material_again() {
         "one confirmed fault is repaired, not given up on"
     );
     teardown(handle, &profile, &pid_file);
+}
+
+// Exercise the private control protocol, including old clients that can
+// present a report from a window opened before a paired config/store change.
+fn revision_scenario(applied: bool, run: impl FnOnce(&str, &str, &str, &GateHandle)) {
+    let (profile, path) = prepare_profile();
+    let root = creance_vm::vm::instances_root(&profile);
+    let dir = creance_vm::paths::join(&root, "revision-test");
+    fs::create_dir_all(&dir).unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut store = creance_proxy::load(&profile).unwrap();
+    store.port = listener.local_addr().unwrap().port();
+    let mut second = store.sources[0].nodes[0].clone();
+    second.id = "node-2".into();
+    second.name = "other".into();
+    second
+        .config
+        .insert("server".into(), serde_json::json!("192.0.2.2"));
+    store.sources[0].nodes.push(second);
+    let mut cfg = config::default_config();
+    if applied {
+        cfg.proxy_url = store.endpoint();
+        cfg.proxy_revision = store.revision.clone();
+    } else {
+        store.revision.clear();
+        store.selected.clear();
+        cfg.proxy_url = format!("socks5://127.0.0.1:{}", store.port);
+    }
+    creance_proxy::save(&profile, &store).unwrap();
+    config::write_private_config(&path, &cfg).unwrap();
+    creance_vm::running::record_running(&dir, &cfg).unwrap();
+    let handle = Gate::start(&dir, &path, &profile, "revision-test", store.port).unwrap();
+    run(&profile, &path, &dir, &handle);
+    drop(handle);
+    remove_profile(profile);
+}
+
+fn revision_report(record: &GateRecord) -> String {
+    let (code, window) = call_raw(record, r#"{"action":"check"}"#).unwrap();
+    assert_eq!(code, "200");
+    let checks: std::collections::BTreeMap<_, _> = SafetyReport::REQUIRED
+        .iter()
+        .map(|&k| (k, "passed"))
+        .collect();
+    serde_json::json!({
+        "action": "grant", "report_id": window["check_id"],
+        "report": {
+            "report_id": window["check_id"], "run_id": record.run_id,
+            "created_at": std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH).unwrap().as_secs(),
+            "checks": checks,
+        }
+    })
+    .to_string()
+}
+
+// Simulate a paired change that reached disk without notifying this gate.
+// These fault cases exercise the daemon's own guard independently of CLI revocation.
+fn rotate_without_gate_notification(profile: &str, path: &str) {
+    creance_proxy::select_with_revocation(profile, path, "node-2", || Ok(())).unwrap();
+}
+
+const SYNC_REVISION: &str = r#"{"action":"proxy-revision"}"#;
+
+#[test]
+fn revision_drift_invalidates_the_check_window_before_grant() {
+    revision_scenario(true, |profile, path, _, handle| {
+        let record = &handle.record;
+        let report = revision_report(record);
+        rotate_without_gate_notification(profile, path);
+        assert_eq!(call_raw(record, &report).unwrap().0, "409");
+        assert_eq!(handle.gate.status().state, GateState::Closed);
+        assert_eq!(call_raw(record, r#"{"action":"check"}"#).unwrap().0, "409");
+        assert_eq!(call_raw(record, SYNC_REVISION).unwrap().0, "200");
+        assert_eq!(call_raw(record, &report).unwrap().0, "409");
+    });
+}
+
+#[test]
+fn revision_adoption_requires_publishing_the_running_record_and_retires_the_grant() {
+    revision_scenario(true, |profile, path, dir, handle| {
+        let root = creance_vm::vm::instances_root(profile);
+        let before = config::load(path).unwrap();
+        let record = &handle.record;
+        let report = revision_report(record);
+        assert_eq!(call_raw(record, &report).unwrap().0, "200");
+        let opened = handle.gate.status();
+        assert_eq!(opened.state, GateState::Open);
+        assert_eq!(call_raw(record, SYNC_REVISION).unwrap().1["state"], "open");
+        rotate_without_gate_notification(profile, path);
+        let next = config::load(path).unwrap();
+        assert_ne!(next.proxy_revision, before.proxy_revision);
+        assert_eq!(next.guest_fingerprint(), before.guest_fingerprint());
+        assert!(creance_vm::running::check_running(&root, &next).is_err());
+
+        let live = Path::new(dir).join("cage-running.json");
+        let saved = Path::new(dir).join("original");
+        fs::rename(&live, &saved).unwrap();
+        fs::create_dir(&live).unwrap();
+        assert_eq!(call_raw(record, SYNC_REVISION).unwrap().0, "409");
+        let closed = handle.gate.status();
+        assert_eq!(closed.state, GateState::Closed);
+        assert_eq!(closed.epoch, opened.epoch + 1);
+        assert!(closed.check_id.is_empty());
+        assert!(lock_or_recover(&handle.gate.inner).recorded == before);
+        fs::remove_dir(&live).unwrap();
+        fs::rename(&saved, &live).unwrap();
+        creance_vm::running::check_running(&root, &before).unwrap();
+        assert_eq!(call_raw(record, SYNC_REVISION).unwrap().0, "200");
+        creance_vm::running::check_running(&root, &next).unwrap();
+        assert!(creance_vm::running::check_running(&root, &before).is_err());
+        assert_eq!(call_raw(record, &report).unwrap().0, "409");
+        let fresh = revision_report(record);
+        assert_eq!(call_raw(record, &fresh).unwrap().0, "200");
+    });
+}
+
+#[test]
+fn revision_sync_refuses_to_retarget_a_bound_endpoint() {
+    revision_scenario(true, |profile, path, _, handle| {
+        let root = creance_vm::vm::instances_root(profile);
+        let before = config::load(path).unwrap();
+        let mut store = creance_proxy::load(profile).unwrap();
+        store.auth = creance_proxy::token();
+        creance_proxy::save(profile, &store).unwrap();
+        rotate_without_gate_notification(profile, path);
+        assert_eq!(call_raw(&handle.record, SYNC_REVISION).unwrap().0, "409");
+        creance_vm::running::check_running(&root, &before).unwrap();
+        assert_eq!(handle.gate.status().state, GateState::Closed);
+    });
+}
+
+#[test]
+fn revision_first_selection_can_bind_only_the_daemons_own_port() {
+    revision_scenario(false, |profile, path, _, handle| {
+        let mut store = creance_proxy::load(profile).unwrap();
+        let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        store.port = other.local_addr().unwrap().port();
+        creance_proxy::save(profile, &store).unwrap();
+        rotate_without_gate_notification(profile, path);
+        assert_eq!(call_raw(&handle.record, SYNC_REVISION).unwrap().0, "409");
+        store.port = handle.record.proxy_port;
+        creance_proxy::save(profile, &store).unwrap();
+        rotate_without_gate_notification(profile, path);
+        assert_eq!(call_raw(&handle.record, SYNC_REVISION).unwrap().0, "200");
+        let root = creance_vm::vm::instances_root(profile);
+        creance_vm::running::check_running(&root, &config::load(path).unwrap()).unwrap();
+        assert_eq!(handle.gate.status().state, GateState::Closed);
+    });
+}
+
+#[test]
+fn revision_close_always_works_even_when_config_is_unreadable() {
+    revision_scenario(true, |_, path, _, handle| {
+        let record = &handle.record;
+        let report = revision_report(record);
+        assert_eq!(call_raw(record, &report).unwrap().0, "200");
+        fs::remove_file(path).unwrap();
+        assert_eq!(call_raw(record, r#"{"action":"close"}"#).unwrap().0, "200");
+        assert_eq!(handle.gate.status().state, GateState::Closed);
+        assert_eq!(call_raw(record, SYNC_REVISION).unwrap().0, "409");
+    });
+}
+
+#[test]
+fn revision_adoption_revokes_open_access_and_requires_fresh_evidence() {
+    revision_scenario(true, |profile, path, dir, _| {
+        let gate = active_daemon(profile, path, dir).unwrap().unwrap();
+        let checks = SafetyReport::REQUIRED
+            .iter()
+            .map(|&k| (k.into(), "passed".into()))
+            .collect();
+        let before = config::load(path).unwrap();
+        let granted = gate.grant(&checks, &before).unwrap();
+        assert_eq!(granted.state, GateState::Open);
+        creance_proxy::select_with_revocation(profile, path, "node-2", || close_gates(profile))
+            .unwrap();
+        assert_eq!(gate.status().unwrap().state, GateState::Closed);
+        let current = config::load(path).unwrap();
+        let closed = gate.sync_proxy_revision().unwrap();
+        assert_eq!(closed.state, GateState::Closed);
+        assert_eq!(closed.epoch, granted.epoch + 1);
+        let root = creance_vm::vm::instances_root(profile);
+        creance_vm::running::check_running(&root, &current).unwrap();
+        assert!(gate.grant(&checks, &before).is_err());
+        assert_eq!(gate.status().unwrap().state, GateState::Closed);
+        assert_eq!(
+            gate.grant(&checks, &current).unwrap().state,
+            GateState::Open
+        );
+    });
+}
+
+#[test]
+fn revision_busy_store_refuses_admission_but_never_blocks_close() {
+    revision_scenario(true, |profile, path, dir, _| {
+        let gate = active_daemon(profile, path, dir).unwrap().unwrap();
+        let client = GateClient::open(dir).unwrap();
+        gate.begin_check().unwrap();
+        creance_proxy::with_store_lock(profile, || {
+            assert_eq!(client.close("test")?.state, GateState::Closed);
+            assert!(gate.begin_check().unwrap_err().contains("HTTP 409"));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(gate.status().unwrap().state, GateState::Closed);
+    });
+}
+
+#[test]
+fn revision_change_cannot_renew_an_earlier_lease() {
+    revision_scenario(true, |profile, path, _, handle| {
+        install_guest(handle, FakeGuest::always(ROUTE_LINE));
+        let report = revision_report(&handle.record);
+        assert_eq!(call_raw(&handle.record, &report).unwrap().0, "200");
+        // Keep the evidence itself identical. Only the applied revision
+        // changed under this epoch, before a new authorization was earned.
+        rotate_without_gate_notification(profile, path);
+        let (_, sample, corroborated) = us_sample().unwrap();
+        inject_sample(
+            handle,
+            Ok((config::load(path).unwrap(), sample, corroborated)),
+        );
+        wait_sample_taken(handle);
+        assert_eq!(handle.gate.status().state, GateState::Closed);
+    });
 }

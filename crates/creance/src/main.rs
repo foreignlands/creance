@@ -6,7 +6,6 @@
 
 use clap::Parser;
 use creance::{diagnose, serve};
-use creance_gate::gate;
 use creance_proxy::service;
 use creance_vm::config;
 
@@ -38,10 +37,8 @@ fn main() {
         }
         Commands::Check => cmd_check(),
         Commands::ProxyStart => cmd_proxy_start(),
-        Commands::ProxyStop => cmd_simple(|| {
-            let _ = gate::close_gates(&profile());
-            creance_proxy::service::stop(&profile())
-        }),
+        Commands::ProxyStop => cmd_proxy_stop(),
+        Commands::ProxyRecover => cmd_proxy_recover(),
         Commands::ProxyStatus => cmd_proxy_status(),
         Commands::ProxyImport {
             name,
@@ -63,19 +60,36 @@ fn main() {
         Commands::Claude => cmd_shell(vec!["claude".to_owned()]),
         Commands::Oauth => cmd_oauth(),
         Commands::IdentityReset { memory, cpus } => cmd_identity_reset(memory, cpus),
-        Commands::BundleExport { file } => cmd_bundle_export(&file),
-        Commands::BundleImport { file } => cmd_bundle_import(&file),
-        Commands::PersonaSave { name } => cmd_persona_save(&name),
+        Commands::BundleExport(args) => cmd_simple(|| {
+            export_archive(
+                args.file.as_deref(),
+                false,
+                args.include_sources,
+                args.dry_run,
+            )
+        }),
+        Commands::BundleImport { file, dry_run } => cmd_simple(|| import_archive(&file, dry_run)),
+        Commands::PersonaSave {
+            name,
+            include_sources,
+        } => cmd_simple(|| save_persona(&name, include_sources)),
         Commands::PersonaUse { name } => cmd_persona_use(&name),
         Commands::PersonaList => cmd_persona_list(),
-        Commands::MigrateExport { file } => cmd_migrate_export(&file),
+        Commands::MigrateExport(args) => cmd_simple(|| {
+            export_archive(
+                args.file.as_deref(),
+                true,
+                args.include_sources,
+                args.dry_run,
+            )
+        }),
         Commands::Approve { action } => cmd_approve(&action),
         Commands::KeychainSet { entry } => cmd_keychain_set(&entry),
         Commands::KeychainDelete { entry } => cmd_keychain_delete(&entry),
-        Commands::KeychainMigrate => cmd_keychain_migrate(),
+        Commands::KeychainMigrate { resume } => cmd_keychain_migrate(resume),
         Commands::Apply { file } => cmd_apply(&file),
         Commands::PluginList => cmd_plugin_list(cmds::profile()),
-        Commands::PluginCall { name, args } => cmd_plugin_call(cmds::profile(), name, args),
+        Commands::PluginCall { name, args } => cmd_plugin_call(name, args),
         Commands::EscapeTest => cmd_escape_test(),
         Commands::GateOpen => cmd_gate(true),
         Commands::GateClose => cmd_gate(false),
@@ -88,10 +102,13 @@ fn main() {
                 0
             }
         }
-        Commands::Serve { port } => match serve::serve(&profile(), &config::config_path(), port) {
-            Ok(()) => 0,
-            Err(e) => fail(e),
-        },
+        Commands::Serve { port } => {
+            let environment = creance::lifecycle::Environment::current();
+            match serve::Workbench::bind(environment, port).and_then(serve::Workbench::run) {
+                Ok(()) => 0,
+                Err(e) => fail(e),
+            }
+        }
         Commands::Version => {
             println!("creance {}", env!("CARGO_PKG_VERSION"));
             0
@@ -125,6 +142,19 @@ struct Cli {
     command: Commands,
 }
 
+#[derive(clap::Args)]
+struct ExportArgs {
+    /// New .crb file, never overwritten. Password from CREANCE_BUNDLE_PASSWORD.
+    #[arg(long, required_unless_present = "dry_run")]
+    file: Option<String>,
+    /// Include subscriptions and node credentials for all exported personas.
+    #[arg(long)]
+    include_sources: bool,
+    /// Report the selection without writing a file or requesting a password.
+    #[arg(long)]
+    dry_run: bool,
+}
+
 #[derive(clap::Subcommand)]
 enum Commands {
     /// Create a private profile configuration.
@@ -140,6 +170,8 @@ enum Commands {
     ProxyStop,
     /// Show the applied node, route, endpoint and running state.
     ProxyStatus,
+    /// Verify an interrupted proxy update without replaying it or restarting services.
+    ProxyRecover,
     /// Import nodes from a Clash/Mihomo YAML file or subscription URL.
     ProxyImport {
         #[arg(long)]
@@ -170,7 +202,7 @@ enum Commands {
         /// `nat` restores NAT+IP; `none` selects sealed no-NIC+vsock.
         mode: Option<String>,
     },
-    /// Create the environment VM (Lima) for this profile.
+    /// Create a new VM only. Never replaces a disk. Use up to resume an existing VM.
     Setup {
         #[arg(long, default_value_t = 8)]
         memory: u32,
@@ -195,46 +227,40 @@ enum Commands {
     Claude,
     /// On-demand OAuth/verify channel: noVNC over ssh forward, torn down on exit.
     Oauth,
-    /// Rotate the guest identity fingerprint (hostname/username/session
-    /// token/machine-id) by regenerating the guest profile and rebuilding
-    /// the VM disk. The host workspace is untouched; the VM must be
-    /// stopped first.
+    /// Rotate guest credentials and build a fresh disk. Stop first. Linux
+    /// keeps the old instance in state/identity-backups. Existing Lima
+    /// instances cannot be switched in place.
     IdentityReset {
         #[arg(long, default_value_t = 8)]
         memory: u32,
         #[arg(long, default_value_t = 4)]
         cpus: u32,
     },
-    /// Export the profile persona as a password-sealed Identity Bundle.
-    /// The master password comes from CREANCE_BUNDLE_PASSWORD.
-    BundleExport {
-        /// Output .crb path.
-        #[arg(long)]
-        file: String,
-    },
-    /// Unseal an Identity Bundle into this profile's directory. Refuses
-    /// to overwrite existing files.
+    /// Export this identity and configuration. Excludes VM disks and workspaces.
+    BundleExport(ExportArgs),
+    /// Restore a v1 or v2 bundle into a new, non-existent profile directory.
     BundleImport {
-        /// Input .crb path.
         #[arg(long)]
         file: String,
+        /// Inspect the actual contents without writing to the profile.
+        #[arg(long)]
+        dry_run: bool,
     },
-    /// Snapshot the current persona (identity + config + exits) under a
-    /// name for later atomic switching.
-    PersonaSave { name: String },
-    /// Atomically switch to a saved persona: requires the VM stopped,
-    /// restores the persona files and rebuilds the VM disk.
+    /// Save a new private local identity snapshot. Does not back up the VM.
+    PersonaSave {
+        name: String,
+        /// Include subscriptions and node credentials.
+        #[arg(long)]
+        include_sources: bool,
+    },
+    /// Activate a saved identity on a fresh disk. Stop first. The previous
+    /// Linux disk stays in state/identity-backups. Existing Lima instances
+    /// are left untouched and the request is refused.
     PersonaUse { name: String },
     /// List saved personas.
     PersonaList,
-    /// Export the whole machine state (persona + saved personas) as a
-    /// password-sealed migration bundle. Password from
-    /// CREANCE_BUNDLE_PASSWORD; import with `bundle-import`.
-    MigrateExport {
-        /// Output .crb path.
-        #[arg(long)]
-        file: String,
-    },
+    /// Export this identity and saved snapshots. Excludes VM disks and workspaces.
+    MigrateExport(ExportArgs),
     /// Request phone approval for a sensitive action (Telegram channel
     /// configured in config.json); grants a 10-minute pass on confirm.
     Approve { action: String },
@@ -246,8 +272,7 @@ enum Commands {
     KeychainDelete { entry: String },
     /// Apply a persona declaration file: deterministic identity from the
     /// seed + config + subscription sources written to the profile — a
-    /// blank machine rebuilds to "setup-ready" in one step. The instance
-    /// must be stopped.
+    /// blank machine becomes setup-ready. Refuses existing VM data.
     Apply {
         /// Declaration JSON path.
         #[arg(long)]
@@ -256,7 +281,11 @@ enum Commands {
     /// Move plaintext secrets in config.json (proxy_url credentials,
     /// approval bot token) into the OS keychain, rewriting the fields as
     /// `keychain:` references. A backup is written first.
-    KeychainMigrate,
+    KeychainMigrate {
+        /// Resume using the original private backup, verifying any published references.
+        #[arg(long)]
+        resume: bool,
+    },
     /// Run the containment probe suite (host checks + in-guest probes).
     EscapeTest,
     /// List registered plugins (profile's plugins.json).
@@ -407,14 +436,20 @@ mod up_gate_tests {
             .find(|l| l.starts_with("Err("))
             .expect("refusal arm");
         assert_eq!(
-            first_err, "Err(e) => return fail(e),",
-            "verify_and_mark の拒否は fail(e) で伝播する（コメント・ガード腕・パス修飾では駄目）"
+            first_err, "Err(e) => return Err(Failure::new(Stage::Verify, Category::Backend, e)),",
+            "verify_and_mark の拒否は直ちに伝播する（コメント・ガード腕・パス修飾では駄目）"
         );
         // F-113: writing the marker file directly — any literal
         // "provisioned" or a non-`gate_` instance_dir() call ANYWHERE
         // in the creance crate (lib.rs included) bypasses the seal.
         let crate_srcs = [
             include_str!("cmds/vm.rs"),
+            include_str!("cmds/stop.rs"),
+            include_str!("cmds/switch.rs"),
+            include_str!("cmds/creation.rs"),
+            include_str!("cmds/backup.rs"),
+            include_str!("lifecycle.rs"),
+            include_str!("lifecycle/failure.rs"),
             include_str!("cmds/identity.rs"),
             include_str!("cmds/proxy.rs"),
             include_str!("cmds/plugin.rs"),

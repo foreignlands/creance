@@ -13,6 +13,7 @@ unset CREANCE_WRITE_API_TYPES 2>/dev/null || true
 # is claimed anywhere.
 set -eu
 cd "$(dirname "$0")/.."
+sh scripts/check-retired.sh
 echo "== platform: $(uname -s)/$(uname -m) (cfg-gated code for other platforms is NOT compiled here) =="
 echo "== fmt =="; cargo fmt --check
 echo "== clippy =="; cargo clippy --locked --all-targets -- -D warnings

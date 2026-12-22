@@ -36,19 +36,34 @@ pub struct Facts {
     /// The onboarding marker: the first `up` ran to its end. Not a
     /// statement that the environment is usable.
     pub environment_ready: bool,
-    /// A setup or an up is running right now.
-    pub creating: bool,
+    pub transition: Option<Transition>,
     pub vm: api::VmState,
     pub config_drift: Option<bool>,
     /// What the guest said it is missing. `None`: never asked, or it gave
     /// no answer.
     pub toolchain: Option<Missing>,
-    pub core_running: bool,
+    pub store: api::StoreState,
+    pub core: api::CoreState,
     /// `None` when no gate daemon is serving.
     pub gate: Option<Gate>,
     /// When the last security check ran and whether it passed.
     pub security_check: Option<SecurityCheck>,
     pub now: SystemTime,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Transition {
+    Creating,
+    Starting,
+}
+
+impl Transition {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Creating => "正在创建",
+            Self::Starting => "正在启动",
+        }
+    }
 }
 
 /// What the gate daemon reports. `serving` is false when there is no
@@ -78,23 +93,29 @@ impl Facts {
         toolchain: Option<Missing>,
         now: SystemTime,
     ) -> Self {
-        let gate = (status.gate.epoch.is_some()).then(|| Gate {
-            state: status.gate.state,
-            ever_opened: status.gate.opened_at != 0,
-            lease_remaining: (status.gate.state == ApiGateState::Open)
-                .then_some(Duration::from_secs(status.gate.lease_remaining_s)),
-            wire: status.gate.wire.state,
-            wire_detail: status.gate.wire.detail.clone(),
-        });
+        let gate = (status.gate.epoch.is_some() || status.gate.state == ApiGateState::Unknown)
+            .then(|| Gate {
+                state: status.gate.state,
+                ever_opened: status.gate.opened_at != 0,
+                lease_remaining: (status.gate.state == ApiGateState::Open)
+                    .then_some(Duration::from_secs(status.gate.lease_remaining_s)),
+                wire: status.gate.wire.state,
+                wire_detail: status.gate.wire.detail.clone(),
+            });
         Self {
             configured: status.configured,
             setup_completed: status.setup_completed,
             environment_ready: status.environment_ready,
-            creating: status.setup_in_flight || status.up_in_flight,
+            transition: if status.setup_in_flight {
+                Some(Transition::Creating)
+            } else {
+                status.up_in_flight.then_some(Transition::Starting)
+            },
             vm: status.vm_state,
             config_drift: status.config_drift,
             toolchain,
-            core_running: status.core_running,
+            store: status.store_state,
+            core: status.core_state,
             gate,
             security_check: status.security.as_ref().map(|report| SecurityCheck {
                 ran_at: unix(report.ran_at),
@@ -212,6 +233,12 @@ struct Line {
 }
 
 impl Line {
+    fn unconfirmed(label: &str, evidence: &str) -> Self {
+        let mut line = Self::new(ReadinessState::Unknown, evidence);
+        line.unknown = label.into();
+        line.with(act(ReadinessActionId::RefreshStatus, "重新检查"))
+    }
+
     fn new(state: ReadinessState, evidence: &str) -> Self {
         Self {
             state,
@@ -260,19 +287,23 @@ fn act(id: ReadinessActionId, label: &str) -> Option<ReadinessAction> {
 }
 
 fn environment_row(f: &Facts, reminders: &mut Reminders) -> Line {
-    if !f.configured {
+    if let Some(transition) = f.transition {
+        return Line::new(ReadinessState::Unknown, transition.label());
+    }
+    if f.vm == api::VmState::Missing && !f.configured {
         return Line::new(ReadinessState::Unknown, "尚未设置")
             .with(act(ReadinessActionId::StartSetup, "开始设置"));
     }
-    if f.creating {
-        return Line::new(ReadinessState::Unknown, "正在创建");
-    }
     match f.vm {
+        api::VmState::Unknown => {
+            Line::unconfirmed("环境状态未知", "暂时无法确认环境是否在运行，请重新检查。")
+        }
         api::VmState::Missing => {
             if f.setup_completed {
-                Line::new(ReadinessState::Down, "环境不在了")
-                    .fault("环境不存在", "创建好的环境不在了，需要重建。")
-                    .with(act(ReadinessActionId::RebuildEnvironment, "重建环境"))
+                Line::unconfirmed(
+                    "环境需要核对",
+                    "找不到已创建的环境，请核对环境目录和磁盘后重新检查。",
+                )
             } else {
                 Line::new(ReadinessState::Unknown, "尚未创建环境")
                     .with(act(ReadinessActionId::CreateEnvironment, "创建环境"))
@@ -286,9 +317,9 @@ fn environment_row(f: &Facts, reminders: &mut Reminders) -> Line {
                 return Line::new(ReadinessState::Down, "创建之后配置改过")
                     .fault(
                         "环境配置已变更",
-                        "创建环境之后改过时区或语言，环境不能再启动，需要重建。",
+                        "创建环境之后改过时区或语言。请恢复原配置并重新检查。",
                     )
-                    .with(act(ReadinessActionId::RebuildEnvironment, "重建环境"));
+                    .with(act(ReadinessActionId::RefreshStatus, "重新检查"));
             }
             if !f.environment_ready {
                 return Line::new(ReadinessState::Down, "上一次启动没有走完")
@@ -296,18 +327,16 @@ fn environment_row(f: &Facts, reminders: &mut Reminders) -> Line {
                         "环境没有创建完成",
                         "上一次启动没有走完，环境还不能用。重新启动会接着做。",
                     )
-                    .with(act(ReadinessActionId::StartEnvironment, "重新启动"));
+                    .with(act(ReadinessActionId::RefreshStatus, "重新检查"));
             }
             if f.config_drift.is_none() {
-                reminders.note("没能核对环境的配置在创建之后有没有改过。".to_owned(), None);
-                return Line::new(ReadinessState::Attention, "运行中 · 没能核对配置");
+                return Line::unconfirmed("配置待核对", "运行中 · 没能核对配置，请重新检查。");
             }
             let Some(missing) = &f.toolchain else {
-                reminders.note(
-                    "还没有核对过环境里装了什么；重新启动环境时会核对一次。".to_owned(),
-                    act(ReadinessActionId::StartEnvironment, "重新启动"),
+                return Line::unconfirmed(
+                    "工具状态未知",
+                    "运行中 · 暂时无法确认工具是否齐全。下次启动环境时会再次核对。",
                 );
-                return Line::new(ReadinessState::Attention, "运行中 · 还没有核对过");
             };
             if !missing.required.is_empty() {
                 let what = parts(&missing.required);
@@ -315,10 +344,10 @@ fn environment_row(f: &Facts, reminders: &mut Reminders) -> Line {
                     .fault(
                         "环境不完整",
                         format!(
-                            "首次创建时没有装完，缺少{what}。环境里已经没有管理员权限，补不了，只能重建。"
+                            "首次安装缺少{what}。请先备份磁盘和工作区，再在独立的新环境中安装。"
                         ),
                     )
-                    .with(act(ReadinessActionId::RebuildEnvironment, "重建环境"));
+                    .with(act(ReadinessActionId::RefreshStatus, "重新检查"));
             }
             if !missing.agents.is_empty() {
                 reminders.note(
@@ -339,11 +368,23 @@ fn environment_row(f: &Facts, reminders: &mut Reminders) -> Line {
 }
 
 fn network_row(f: &Facts, reminders: &mut Reminders) -> Line {
-    if f.creating {
-        return Line::new(ReadinessState::Unknown, "正在创建");
+    if let Some(transition) = f.transition {
+        return Line::new(ReadinessState::Unknown, transition.label());
+    }
+    if f.store == api::StoreState::Unknown {
+        return Line::unconfirmed("节点库状态未知", "暂时无法读取节点库，请检查文件后重试。");
+    }
+    if f.vm == api::VmState::Unknown {
+        return Line::new(ReadinessState::Unknown, "环境运行状态待确认");
     }
     if f.vm != api::VmState::Running {
         return Line::new(ReadinessState::Unknown, "环境没有在运行");
+    }
+    if f.core == api::CoreState::Unknown {
+        return Line::unconfirmed(
+            "代理核心状态未知",
+            "暂时无法确认代理核心与当前节点配置一致，请核对节点后重新检查。",
+        );
     }
     let Some(gate) = &f.gate else {
         return Line::new(ReadinessState::Down, "未连接")
@@ -351,6 +392,10 @@ fn network_row(f: &Facts, reminders: &mut Reminders) -> Line {
             .with(act(ReadinessActionId::Connect, "连接网络"));
     };
     match gate.state {
+        ApiGateState::Unknown => Line::unconfirmed(
+            "闸门状态未知",
+            "无法核实所选环境的闸门和通路，请核对配置后重新检查。",
+        ),
         ApiGateState::Closed => {
             if gate.ever_opened {
                 Line::new(ReadinessState::Down, "已断开")
@@ -368,14 +413,6 @@ fn network_row(f: &Facts, reminders: &mut Reminders) -> Line {
         ApiGateState::Checking => Line::new(ReadinessState::Unknown, "正在连接"),
         ApiGateState::Open => match gate.wire {
             ApiWireState::Syncing => Line::new(ReadinessState::Unknown, "正在连接"),
-            ApiWireState::Ready if !f.core_running => {
-                Line::new(ReadinessState::Down, "代理核心没有在运行")
-                    .fault(
-                        "网络已断开",
-                        "环境在运行，但代理核心没有在运行，网络已断开。终端和文件仍可用。",
-                    )
-                    .with(act(ReadinessActionId::Reconnect, "重新联网"))
-            }
             ApiWireState::Ready => {
                 let left = gate.lease_remaining.map(|left| {
                     format!(
@@ -423,7 +460,7 @@ fn network_row(f: &Facts, reminders: &mut Reminders) -> Line {
 
 fn security_row(f: &Facts, reminders: &mut Reminders) -> Line {
     // Nothing to check until there is an environment to check.
-    if f.creating || f.vm != api::VmState::Running {
+    if f.transition.is_some() || f.vm != api::VmState::Running {
         return Line::new(ReadinessState::Unknown, "环境运行之后再检查");
     }
     let Some(check) = f.security_check else {
@@ -514,11 +551,12 @@ mod tests {
             configured: true,
             setup_completed: true,
             environment_ready: true,
-            creating: false,
+            transition: None,
             vm: api::VmState::Running,
             config_drift: Some(false),
             toolchain: Some(Missing::default()),
-            core_running: true,
+            store: api::StoreState::Loaded,
+            core: api::CoreState::Running,
             gate: Some(Gate {
                 state: ApiGateState::Open,
                 ever_opened: true,
@@ -584,7 +622,7 @@ mod tests {
         );
         assert_eq!(
             verdict.action.map(|a| a.id),
-            Some(ReadinessActionId::RebuildEnvironment)
+            Some(ReadinessActionId::RefreshStatus)
         );
         assert_eq!(
             verdict.rows[0].evidence, "运行中 · 缺少出口核心",
@@ -627,7 +665,11 @@ mod tests {
         assert_eq!(judge(&drifted).label, "环境配置已变更");
 
         let gone = with(&ready(), |f| f.vm = api::VmState::Missing);
-        assert_eq!(judge(&gone).label, "环境不存在");
+        assert_eq!(judge(&gone).shield, ReadinessState::Unknown);
+        assert_eq!(
+            judge(&gone).action.map(|a| a.id),
+            Some(ReadinessActionId::RefreshStatus)
+        );
 
         // A desktop that did not install is incomplete too: it cannot be
         // added later, and in doubt red.
@@ -647,6 +689,14 @@ mod tests {
             Some(ReadinessActionId::Connect)
         );
 
+        let unverified = with(&ready(), |f| {
+            f.gate.as_mut().unwrap().state = ApiGateState::Unknown
+        });
+        assert_eq!(
+            judge(&unverified).action.map(|a| a.id),
+            Some(ReadinessActionId::RefreshStatus)
+        );
+        assert_eq!(judge(&unverified).label, "闸门状态未知");
         let expired = with(&ready(), |f| {
             f.gate = Some(Gate {
                 state: ApiGateState::Closed,
@@ -677,9 +727,28 @@ mod tests {
             }
         });
         assert_eq!(judge(&silent).shield, ReadinessState::Down);
+    }
 
-        let core_down = with(&ready(), |f| f.core_running = false);
-        assert_eq!(judge(&core_down).label, "网络已断开");
+    #[test]
+    fn status_observations_do_not_claim_an_outage_or_suggest_restarting_on_a_failed_check() {
+        let unchecked = with(&ready(), |f| {
+            f.core = api::CoreState::Unknown;
+            f.security_check = None;
+        });
+        let verdict = api::json(&judge(&unchecked));
+        assert_eq!(verdict["shield"], "unknown");
+        assert_eq!(verdict["action"]["id"], "refresh_status");
+        assert!(!verdict.to_string().contains("没有在运行"));
+        assert!(!verdict.to_string().contains("已断开"));
+    }
+
+    #[test]
+    fn status_observations_never_offer_to_start_an_already_running_vm_to_check_tools() {
+        let unchecked = with(&ready(), |f| f.toolchain = None);
+        let verdict = api::json(&judge(&unchecked));
+        assert_eq!(verdict["shield"], "unknown");
+        assert_eq!(verdict["action"]["id"], "refresh_status");
+        assert!(!verdict.to_string().contains("start_environment"));
     }
 
     #[test]
@@ -703,7 +772,7 @@ mod tests {
         });
         assert_eq!(judge(&syncing).shield, ReadinessState::Unknown);
 
-        let creating = with(&ready(), |f| f.creating = true);
+        let creating = with(&ready(), |f| f.transition = Some(Transition::Creating));
         assert_eq!(judge(&creating).shield, ReadinessState::Unknown);
         assert_eq!(judge(&creating).label, "正在创建");
     }
@@ -714,11 +783,12 @@ mod tests {
             configured: false,
             setup_completed: false,
             environment_ready: false,
-            creating: false,
+            transition: None,
             vm: api::VmState::Missing,
             config_drift: None,
             toolchain: None,
-            core_running: false,
+            store: api::StoreState::Empty,
+            core: api::CoreState::Unknown,
             gate: None,
             security_check: None,
             now: now(),
@@ -762,12 +832,12 @@ mod tests {
             assert_ne!(verdict.shield, ReadinessState::Ok, "{what}");
             assert_ne!(verdict.label, "已就绪", "{what}");
         }
-        // The toolchain one is amber, with a way to get the answer.
+        // An absent record must not prompt a start of a running machine.
         let unasked = judge(&with(&ready(), |f| f.toolchain = None));
-        assert_eq!(unasked.shield, ReadinessState::Attention);
+        assert_eq!(unasked.shield, ReadinessState::Unknown);
         assert_eq!(
             unasked.action.map(|a| a.id),
-            Some(ReadinessActionId::StartEnvironment)
+            Some(ReadinessActionId::RefreshStatus)
         );
     }
 
@@ -886,9 +956,11 @@ mod tests {
             up_in_flight: false,
             setup_in_flight: true,
             config_error: None,
+            store_state: api::StoreState::Empty,
             sources: 0,
             nodes: 0,
             selected: String::new(),
+            core_state: api::CoreState::Unknown,
             core_running: false,
             applied: false,
             vm_running: false,
@@ -925,7 +997,7 @@ mod tests {
         };
         let facts = Facts::from_status(&status, Some(missing(&["creance-egress"], &[])), now());
         assert!(facts.gate.is_none(), "no epoch means no daemon");
-        assert!(facts.creating);
+        assert_eq!(facts.transition, Some(Transition::Creating));
         assert_eq!(facts.vm, api::VmState::Running);
         assert_eq!(
             facts.security_check, None,
@@ -934,6 +1006,8 @@ mod tests {
 
         // A serving daemon with an open gate and four minutes left.
         let status = api::StatusResponse {
+            store_state: api::StoreState::Loaded,
+            core_state: api::CoreState::Running,
             core_running: true,
             up_in_flight: false,
             setup_in_flight: false,

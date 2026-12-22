@@ -10,7 +10,6 @@
 use std::process::Command;
 
 use serde::Deserialize;
-use sha2::Digest;
 
 const OUTPUT_CAP: usize = 64 * 1024;
 
@@ -22,22 +21,6 @@ struct Entry {
     approval: bool,
     #[serde(default)]
     allow_args: bool,
-}
-
-fn grant_valid(profile: &str, action: &str) -> bool {
-    let key = hex::encode(sha2::Sha256::digest(action.as_bytes()));
-    let path = creance_vm::paths::join(&format!("{profile}/.approvals"), &key[..16]);
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return false;
-    };
-    let Ok(expiry) = text.trim().parse::<u64>() else {
-        return false;
-    };
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(u64::MAX);
-    now < expiry
 }
 
 fn capped(bytes: &[u8]) -> String {
@@ -76,7 +59,7 @@ pub fn call(
         if !approval_configured {
             return Err(format!("插件 {name} 要求审批通道，但通道未配置"));
         }
-        if !grant_valid(profile, &format!("plugin-{name}")) {
+        if !creance_vm::approval::valid(profile, &format!("plugin-{name}")) {
             return Err(format!(
                 "插件 {name} 须持批条：creance approve plugin-{name}"
             ));

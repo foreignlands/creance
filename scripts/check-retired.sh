@@ -1,0 +1,80 @@
+#!/bin/sh
+# Permanent kill list. Run with sh -x for the literal commands and exit codes.
+set -eu
+cd "$(dirname "$0")/.."
+
+absent() {
+    # Only an exhaustive search with no matches is green. CI images without
+    # ripgrep use the same POSIX EREs. The independent reviewer must use rg.
+    if command -v rg >/dev/null 2>&1; then
+        set -- rg -n --no-ignore --hidden "$@"
+    else
+        set -- grep -rEn "$@"
+    fi
+    if "$@"; then
+        echo "retired code found: $*" >&2
+        exit 1
+    else
+        status=$?
+        [ "$status" = 1 ] || exit "$status"
+    fi
+}
+
+absent 'CREANCE_AUTOCLICK|wait_for_serve|drop\(listener\)|serve::serve\(' app/src crates/creance/src crates/creance/tests
+absent 'config::load\(&config::config_path\(\)\)|^[[:space:]]*&config::config_path\(\),' crates/creance/src/gateopen.rs
+absent 'creance_vm::config::config_path\(' crates/creance-proxy/src/service.rs
+absent 'save_rotating_revision|let mut relocated = existing\.clone\(|previous = std::fs::read\(.*\)\.ok\(\)|选择已回滚' crates/creance-proxy/src
+absent "done:[[:space:]]*'创建完成'|<button className=\"fr__help\"" ui/src/next/FirstRun.tsx
+absent 'fn apply(_to)?\(|creance_proxy::load\(.*\)\.unwrap_or_default\(' crates/creance/src/apply.rs
+absent '配置已写入，可执行 creance setup' crates/creance/src/cmds/identity.rs
+absent '^[[:space:]]*cargo build --release|0755 target/release/creance' scripts/install.sh
+absent 'apply::apply\(|Store::import\(|service::start\(profile, &store\)' crates app/src
+absent 'fn import\(|\.import\(' crates/creance-proxy/src/store.rs crates/creance/src/cmds/proxy.rs crates/creance/src/serve.rs crates/creance/tests/backup.rs
+absent 'let count = store\.count\(\)|std::fs::read\(file\)' crates/creance/src/cmds/proxy.rs
+absent 'i \+ 2 < bytes\.len\(\) \+ 1|in_single = data\.get\(' crates/creance-proxy/src
+absent 'xterm-globals|FitAddon\.FitAddon|(^|[^[:alnum:]_])(termObj|termWs|fitObj|termForWebgl)([^[:alnum:]_]|$)|wiz-done|scan-name-|onclick="importLocal|fr__feedok|c-spinner|c-rotate|c-button--disabled|rebuilding:|清理旧环境磁盘' ui/src ui/*.html
+absent '^[[:space:]]*npm run build|git status --porcelain' scripts/check-ui-dist.sh
+absent 'NIGHT-AUDIT-BRIEF-2026-12-(13|14|15-R1[0-3]|15-R9)(-R[5-8])?\.md|04-node-list\.png|05-terminal-open\.png|p1-pipeline-main\.png' ./*.md docs
+
+# Configuration-bound gates, recorded runtime revisions and recoverable proxy changes.
+absent 'daemon_serving|retire_stale_record|wait_for_gate_record|GATE_RECORD_WAIT|spawn_daemon|gate::open\(' crates app/src harness/tools
+absent '^pub fn open\(' crates/creance-gate/src/gate/client.rs
+absent 'normalized\.proxy_revision[[:space:]]*(=|\.clear\()|同理 proxy_revision' crates/creance-vm/src/config.rs
+absent 'recorded: Option<Config>|recorded: None|inner\.recorded = Some\(' crates/creance-gate/src/gate
+absent 'inner\.recorded\.as_ref\(\)\.unwrap_or|strip_config\(|SyncOutcome|sync_proxy_revision_with|let _ = creance_vm::running::record_running|if command\.action != "close"' crates/creance-gate/src/gate/core.rs
+absent 'assign_endpoint\(|commit_revision\(|fn start_managed\(|start_managed\(' crates/creance-proxy/src crates/creance/src
+absent 'let _ = client\.sync_proxy_revision\(|println!\("endpoint: \{\}"|fn select_node\(|fn gate_instance_dir\(\)|插件按全局 gate 记录定位' crates/creance/src
+absent 'tunnel::ensure\(|gate::GateClient::open\(' crates/creance/src/cmds/vm.rs crates/creance/src/gateopen.rs
+
+absent 'return cmd_proxy_select\(node\)|gate::close_gates\(|start_with_revocation\(profile, path, \|\|' crates/creance/src/cmds/proxy.rs
+absent 'fn wait_for<' crates/creance/src/gateopen.rs
+absent 'running::record_running\(' crates/creance/src/cmds/vm.rs
+absent 'migrate_secrets\(|store\("(proxy_url|approval_bot_token)", &cfg\.|mut store: impl FnMut\(&str, &str\)' crates/creance/src/cmds/identity.rs
+absent 'select_and_apply\(|remove_source_and_apply\(' crates app/src harness/tools
+absent 'gate::GateClient::open\(' crates/creance/src app/src
+
+absent 'h2_empty_bearer_fail_open|h3_exit_drift_detection_gap|h4_fingerprint_covers_proxy_fields|h4_record_token_rewrite|h3_f043_close|h3_transactional_pieces|gate_record_fixture|after node switch, mutating command still accepted|up 去重放行' harness/tools
+absent 'gate daemon unavailable or unverified|No daemon, no record, no answer: the gate is closed' crates/creance/src/serve.rs
+absent 'still_owner|self\.call\("GET", "/status", None\)' crates/creance-gate/src/gate
+# Recovery, private approval records, transport and guest-only Agent installation.
+absent 'cmd_keychain_migrate\(\)|Commands::KeychainMigrate =>|migration_bytes\(' crates/creance/src/cmds/identity.rs crates/creance/src/main.rs
+absent 'prune_expired\(|fn grant_valid\(|fn grant_path\(|fn write_grant\(|GRANT_TTL_SECS' crates/creance/src/approve.rs crates/creance-gate/src/gate/plugin.rs
+absent 'read_to_string\(|read_dir\(|remove_file\(|ensure_private_dir\(' crates/creance-vm/src/approval.rs
+absent 'local,id=host0,path=\{\},security_model=mapped-xattr|joined\.contains\("path=/home/me/ws"\)' crates/creance-vm/src/qemu/runner.rs
+absent 'filter\(\|\(k, _\)\| !STRIPPED|for name in STRIPPED' crates/creance-vm/src/vm.rs
+absent 'macro_rules! installer |\binstaller!\(|for not_installable in|环境里没有 npm|pip 或 pipx|curl -q --noproxy .+ -fsSL --connect-timeout' crates/creance/src/agents.rs
+absent 'set -eo pipefail; \{\}", agent\.install|\(_, WireState::Ready\) => NetworkNow::WireUp|\.map\(\|l\| l\.chars\(\)\.take\(160\)' crates/creance/src/serve.rs
+absent "^[[:space:]]+await j\\('/api/agents/install'" ui/src/legacy/workbench-app.js
+absent 'needs_on!|macro_rules! needs_on|arm64 的环境里没有 bzip2' crates/creance/src/agents.rs
+absent 'let _ = crate::toolchain::refresh|crate::toolchain::forget\(' crates/creance/src/cmds/vm.rs crates/creance/src/serve.rs
+for old in harness/tools/r5-race-probe/main.rs harness/tools/r5-race-probe/README.md ui/src/xterm-globals.ts docs/NIGHT-AUDIT-BRIEF-2026-12-13.md \
+    docs/NIGHT-AUDIT-BRIEF-2026-12-13-R[56].md docs/NIGHT-AUDIT-BRIEF-2026-12-14-R[78].md \
+    docs/NIGHT-AUDIT-BRIEF-2026-12-15-R9.md docs/NIGHT-AUDIT-BRIEF-2026-12-15-R1[0-3].md \
+    docs/ui-audit-2026-11-29/04-node-list.png docs/ui-audit-2026-11-29/05-terminal-open.png \
+    docs/ui-audit-2026-11-29/p1-pipeline-main.png; do
+    if [ -e "$old" ] || [ -L "$old" ]; then
+        echo "retired file found: $old" >&2
+        exit 1
+    fi
+done
+echo 'Retirement checks passed.'

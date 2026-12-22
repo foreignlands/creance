@@ -1,5 +1,6 @@
 use super::*;
 use crate::escape;
+use crate::lifecycle::{Category, Environment, Failure, Operation, Stage, Target};
 use creance_gate::gate;
 use creance_net::egress::Egress;
 use creance_vm::running;
@@ -8,37 +9,35 @@ use std::path::Path;
 use std::time::Instant;
 
 pub fn cmd_init() -> i32 {
-    let path = config::config_path();
-    let parent = Path::new(&path)
-        .parent()
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|| ".".to_owned());
-    if let Err(e) = creance_vm::private::ensure_private_dir(&parent) {
-        return fail(e.to_string());
+    crate::lifecycle::run_cli(Operation::Init)
+}
+
+pub(super) fn init_at(target: &Target) -> Result<(), Failure> {
+    let path = &target.config_path;
+    let parent = &target.profile;
+    let storage =
+        |e: std::io::Error| Failure::new(Stage::Validate, Category::Storage, e.to_string());
+    let bytes = serde_json::to_vec_pretty(&config::default_config())
+        .map_err(|e| Failure::new(Stage::Validate, Category::Internal, e.to_string()))?;
+    if Path::new(path).symlink_metadata().is_ok() {
+        return Err(Failure::new(
+            Stage::Validate,
+            Category::Conflict,
+            "配置已存在，已保留原文件。",
+        ));
     }
-    // 防越权层：安装期属主绑定——记录创建者 uid，越权者拿着目录也
-    // 会被 access-owner-bound 探针判离。
-    let _ = creance_vm::private::record_owner(&parent);
-    let bytes = match serde_json::to_vec_pretty(&config::default_config()) {
-        Ok(b) => b,
-        Err(e) => return fail(e.to_string()),
-    };
-    match std::fs::OpenOptions::new()
+    creance_vm::private::ensure_private_dir(parent).map_err(storage)?;
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(&path)
-    {
-        Ok(mut f) => {
-            use std::io::Write;
-            if let Err(e) = f.write_all(&bytes) {
-                return fail(e.to_string());
-            }
-            println!("Profile created: {path}");
-            0
-        }
-        Err(e) => fail(e.to_string()),
-    }
+        .open(path)
+        .map_err(storage)?;
+    file.write_all(&bytes).map_err(storage)?;
+    let _ = creance_vm::private::record_owner(parent);
+    println!("Profile created: {path}");
+    Ok(())
 }
 
 pub fn cmd_check() -> i32 {
@@ -81,12 +80,12 @@ pub fn cmd_check() -> i32 {
 }
 
 pub fn cmd_gate(open: bool) -> i32 {
-    let profile = profile();
-    let instance = instance();
-    let instance_dir =
-        creance_vm::paths::join(&creance_vm::vm::instances_root(&profile), &instance);
+    let env = Environment::current();
+    let profile = env.profile();
+    let instance = instance_of(profile);
+    let instance_dir = creance_vm::paths::join(&creance_vm::vm::instances_root(profile), &instance);
     if !open {
-        return match gate::close_and_remove(&profile, &instance_dir, proxy_store_port(&profile)) {
+        return match gate::close_and_remove(profile, &instance_dir, proxy_store_port(profile)) {
             Ok(()) => {
                 println!("gate: closed");
                 0
@@ -97,7 +96,7 @@ pub fn cmd_gate(open: bool) -> i32 {
     // F-144: an open gate only says the HOST's evidence passed. The wire
     // line says what the guest itself confirmed, and the exit is 0 only
     // when the guest confirmed its own route out.
-    match crate::gateopen::gate_open_flow(&profile, &instance) {
+    match crate::gateopen::gate_open_flow(profile, env.config_path(), &instance) {
         Ok(opened) => {
             println!("gate: {}", opened.message);
             println!("{}", opened.wire_line());
@@ -123,20 +122,18 @@ fn transport_escape_item(detail: String) -> crate::api::SecurityCheckItem {
     }
 }
 
-fn existing_stopped_instance(profile: &str, instance: &str) -> bool {
+fn instance_not_confirmed_running(profile: &str, instance: &str) -> bool {
     std::path::Path::new(&creance_vm::vm::instance_marker(profile, instance)).exists()
         && !creance_vm::vm::instance_running(profile, instance)
 }
 
 fn invalidate_setup_state(profile: &str) -> Result<(), String> {
+    remove_setup_records(profile, &["security-check.json", "toolchain-missing"])
+}
+
+fn remove_setup_records(profile: &str, names: &[&str]) -> Result<(), String> {
     let state = creance_vm::vm::state_dir(profile);
-    for stale in [
-        "environment-ready",
-        "fingerprint.txt",
-        "security-check.json",
-        // A rebuilt environment is asked about its toolchain afresh.
-        "toolchain-missing",
-    ] {
+    for stale in names {
         let path = creance_vm::paths::join(&state, stale);
         match std::fs::remove_file(&path) {
             Ok(()) => {}
@@ -165,7 +162,7 @@ const GATE_SYNC_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
 const GATE_SYNC_WINDOW: std::time::Duration = std::time::Duration::from_secs(20);
 
 pub fn cmd_escape_test() -> i32 {
-    run_security_check(&profile(), &config::config_path(), &instance())
+    crate::lifecycle::run_cli(Operation::SecurityCheck)
 }
 
 /// One security check of a profile: the host's probes, then the guest's when
@@ -173,31 +170,29 @@ pub fn cmd_escape_test() -> i32 {
 /// report is persisted; the answer is the code the CLI exits with, and the
 /// lines are printed as the CLI always printed them. serve runs this same
 /// function on a thread of its own — one check, one reading.
-pub fn run_security_check(profile: &str, config_path: &str, instance: &str) -> i32 {
-    let (profile, config_path, instance) = (
-        profile.to_owned(),
-        config_path.to_owned(),
-        instance.to_owned(),
-    );
+pub(super) fn security_check(target: &Target) -> Result<(), Failure> {
+    let profile = target.profile.clone();
+    let instance = target.instance.clone();
     let instance_exists =
         std::path::Path::new(&creance_vm::vm::instance_marker(&profile, &instance)).exists();
-    if existing_stopped_instance(&profile, &instance) {
+    if instance_not_confirmed_running(&profile, &instance) {
         // A stopped environment cannot be fully probed. Refuse before writing
         // anything so a host-only partial run can never launder the previous
         // full report into a green one.
-        eprintln!(
-            "实例 {instance} 已创建但未运行；先 `creance up`，再运行 escape-test（保留上一次安全检查报告）"
-        );
-        return 1;
+        return Err(Failure::new(
+            Stage::Check,
+            Category::Backend,
+            format!("无法确认实例 {instance} 正在运行，请先核对运行状态（保留上一次安全检查报告）"),
+        ));
     }
     // Host-side probes first: they need no VM.
-    let probes = escape::host_probes(&profile, &config_path);
+    let probes = escape::host_probes(&profile, &target.config_path);
     let mut items = escape::host_items(&probes);
     let mut code = escape::probe_lines(&probes);
     // In-guest probes when the environment exists: stage the script and run
     // it through the VM shell. The flag file on the host is the oracle.
     if instance_exists {
-        let flag = format!("{}.escape-flag", creance_vm::vm::environment_dir(&profile));
+        let flag = format!("{}.escape-flag", target.workspace);
         // The flag is the oracle: it must exist on the host for the guest
         // probe to have anything to look for. Without it fs-flag-readable
         // was a vacuous PASS (F-068).
@@ -295,136 +290,160 @@ pub fn run_security_check(profile: &str, config_path: &str, instance: &str) -> i
     }
     let report = escape::security_report(items, code == 0, unix_now());
     if let Err(e) = escape::persist_report(&profile, &report) {
-        eprintln!("cannot persist security check report: {e}");
-        code = 1;
+        escape::print_summary(report.escaped, report.not_enforced, 1);
+        return Err(Failure::new(
+            Stage::Check,
+            Category::Storage,
+            format!("cannot persist security check report: {e}"),
+        ));
     }
     escape::print_summary(report.escaped, report.not_enforced, code);
-    code
+    if code != 0 {
+        return Err(Failure::new(
+            Stage::Check,
+            Category::Backend,
+            "安全检查未通过，请核对探针结果。",
+        )
+        .with_code(code));
+    }
+    Ok(())
 }
 
 pub fn cmd_setup(memory: u32, cpus: u32) -> i32 {
-    let path = config::config_path();
-    creance_vm::vm::write_setup_progress(&profile(), "validating");
-    let cfg = match config::load(&path) {
-        Ok(c) => c,
-        Err(e) => return fail(e),
-    };
-    let profile = profile();
-    let _lifecycle = match crate::lifecycle::acquire(&profile, "setup") {
-        Ok(g) => g,
-        Err(e) => return fail(e),
-    };
-    let instance = instance();
-    let guest = match creance_vm::guestprofile::Profile::load_or_create(&profile) {
-        Ok(g) => g,
-        Err(e) => return fail(e),
-    };
-    let options = creance_vm::vm::SetupOptions {
-        memory_gib: memory,
-        cpus,
-        disk_gib: 24,
-        workspace: creance_vm::vm::environment_dir(&profile),
-        // "auto" follows the observed exit at gate-open time; the
-        // provision-time guest env still needs a concrete IANA name, so
-        // the neutral baseline stands in until the first observation.
-        timezone: if cfg.timezone == "auto" {
-            "Etc/UTC".to_owned()
-        } else {
-            cfg.timezone.clone()
-        },
-        locale: cfg.locale.clone(),
-        browser_language: cfg.browser_language.clone(),
-        guest,
-    };
-    // The environment dir may not exist yet (fresh profile, the
-    // `<profile>-downloads` fallback) — Lima warns on a missing mount
-    // source and QEMU's share is just as dead. Materialize it before
-    // the backend sees the path.
-    creance_vm::vm::write_setup_progress(&profile, "preparing");
-    if let Err(e) = std::fs::create_dir_all(&options.workspace) {
-        return fail(format!(
-            "cannot create environment dir {}: {e}",
-            options.workspace
-        ));
-    }
-    // 防越权层：既有 profile 首次 setup 时补记属主绑定。
-    let _ = creance_vm::private::record_owner(&profile);
-    // F-051: setup on an existing instance rebuilds it — the backend's
-    // create refuses to touch a live directory, and every "re-run setup"
-    // guidance (drift, promise changes) depends on this path existing.
-    // The VM disk goes; the host workspace does not.
-    let had_instance = Path::new(&creance_vm::vm::instance_marker(&profile, &instance)).exists();
-    if had_instance {
-        creance_vm::vm::write_setup_progress(&profile, "rebuilding");
-        println!("rebuilding existing instance {instance} (VM disk replaced; workspace untouched)");
-        let code = creance_vm::vm::delete(&profile, &instance);
-        if code != 0 {
-            return fail(format!(
-                "cannot remove the existing instance {instance}; run `creance stop` first"
-            ));
+    crate::lifecycle::run_cli(Operation::Setup { memory, cpus })
+}
+
+impl Target {
+    pub(super) fn options(
+        &self,
+        memory: u32,
+        cpus: u32,
+        cfg: &config::Config,
+        guest: creance_vm::guestprofile::Profile,
+    ) -> creance_vm::vm::SetupOptions {
+        creance_vm::vm::SetupOptions {
+            memory_gib: memory,
+            cpus,
+            disk_gib: 24,
+            workspace: self.workspace.clone(),
+            // "auto" follows the observed exit at gate-open time; the
+            // provision-time guest env still needs a concrete IANA name, so
+            // the neutral baseline stands in until the first observation.
+            timezone: if cfg.timezone == "auto" {
+                "Etc/UTC".to_owned()
+            } else {
+                cfg.timezone.clone()
+            },
+            locale: cfg.locale.clone(),
+            browser_language: cfg.browser_language.clone(),
+            guest,
         }
     }
-    // A setup is a new disk and a new fingerprint promise. Invalidate the
-    // completed-up marker before building it: if creation dies halfway, the
-    // old marker must not keep routing the user into the legacy workbench.
-    if let Err(e) = invalidate_setup_state(&profile) {
-        return fail(e);
+
+    pub(super) fn run(self, memory: u32, cpus: u32) -> Result<(), Failure> {
+        self.provision(memory, cpus, creance_vm::vm::setup_instance)
     }
-    creance_vm::vm::write_setup_progress(&profile, "creating");
-    let code = creance_vm::vm::setup_instance(&profile, &instance, &options);
-    if code == 0 {
-        creance_vm::vm::write_setup_progress(&profile, "finalizing");
+
+    pub(super) fn provision(
+        self,
+        memory: u32,
+        cpus: u32,
+        create: impl FnOnce(&str, &str, &creance_vm::vm::SetupOptions) -> i32,
+    ) -> Result<(), Failure> {
+        if !self.still_empty() {
+            return Err(Failure::new(
+                Stage::Validate,
+                Category::Recovery,
+                creation::RECOVERY,
+            ));
+        }
+        let profile = self.profile.as_str();
+        let instance = self.instance.as_str();
+        let cfg = config::load(&self.config_path)
+            .map_err(|e| Failure::new(Stage::Validate, Category::Configuration, e))?;
+        // Reject the shared directory before creating a guest identity,
+        // writing setup progress, or materializing the workspace.
+        #[cfg(target_os = "linux")]
+        creance_vm::qemu::checked_workspace(&self.workspace)
+            .map_err(|e| Failure::new(Stage::Validate, Category::Configuration, e))?;
+        creance_vm::vm::write_setup_progress(profile, "validating");
+        let guest = creance_vm::guestprofile::Profile::load_or_create(profile)
+            .map_err(|e| Failure::new(Stage::Validate, Category::Storage, e))?;
+        let options = self.options(memory, cpus, &cfg, guest);
+        // The environment dir may not exist yet (fresh profile, the
+        // `<profile>-downloads` fallback) — Lima warns on a missing mount
+        // source and QEMU's share is just as dead. Materialize it before
+        // the backend sees the path.
+        creance_vm::vm::write_setup_progress(profile, "preparing");
+        std::fs::create_dir_all(&options.workspace).map_err(|e| {
+            Failure::new(
+                Stage::Workspace,
+                Category::Storage,
+                format!("cannot create environment dir {}: {e}", options.workspace),
+            )
+        })?;
+        // 防越权层：既有 profile 首次 setup 时补记属主绑定。
+        let _ = creance_vm::private::record_owner(profile);
+        if !self.still_empty() {
+            return Err(Failure::new(
+                Stage::Validate,
+                Category::Recovery,
+                creation::RECOVERY,
+            ));
+        }
+        creance_vm::vm::write_setup_progress(profile, "creating");
+        let code = create(profile, instance, &options);
+        if code != 0 {
+            return Err(
+                Failure::new(Stage::CreateDisk, Category::Backend, "虚拟机创建失败。")
+                    .with_code(code),
+            );
+        }
+        creance_vm::vm::write_setup_progress(profile, "finalizing");
+        // A new disk must not inherit a previous disk's checks. Never
+        // erase a stamp or a ready marker on the create-only path.
+        invalidate_setup_state(profile)
+            .map_err(|e| Failure::new(Stage::Finalize, Category::Storage, e))?;
         // F-033: the fingerprint the VM was promised at creation. The
         // escape probe compares the live config against this snapshot —
         // drift after a config change means the VM and profile disagree
-        // (re-run setup after `creance stop` to re-pin).
-        let stamp =
-            creance_vm::paths::join(&creance_vm::vm::state_dir(&profile), "fingerprint.txt");
+        // (restore the original guest settings before resuming).
+        let stamp = creance_vm::paths::join(&creance_vm::vm::state_dir(profile), "fingerprint.txt");
         // F-049: a silently missing stamp permanently disarms the drift
         // check — failing to write it fails the setup.
-        if let Err(e) = std::fs::write(&stamp, cfg.guest_fingerprint()) {
-            return fail(format!("cannot write fingerprint stamp: {e}"));
-        }
-        creance_vm::vm::write_setup_progress(&profile, "done");
+        use std::io::Write;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&stamp)
+            .and_then(|mut f| f.write_all(cfg.guest_fingerprint().as_bytes()))
+            .map_err(|e| {
+                Failure::new(
+                    Stage::Finalize,
+                    Category::Storage,
+                    format!("cannot write fingerprint stamp: {e}"),
+                )
+            })?;
+        creance_vm::vm::write_setup_progress(profile, "done");
         println!("instance {instance} created; run `creance up` to start it");
+        Ok(())
     }
-    code
 }
 
 pub fn cmd_stop(keep_proxy: bool) -> i32 {
-    let profile = profile();
-    let _lifecycle = match crate::lifecycle::acquire(&profile, "stop") {
-        Ok(g) => g,
-        Err(e) => return fail(e),
-    };
-    let code = creance_vm::vm::stop_vm(&profile, &instance());
-    // F-019: the gate retires by its record going away — close over the
-    // socket if a daemon still serves, remove the record either way, and
-    // cut the tunnel now (close_and_remove does all three).
-    let _ = gate::close_and_remove(&profile, &gate_instance_dir(), proxy_store_port(&profile));
-    if code == 0 && !keep_proxy {
-        let _ = gate::close_gates(&profile);
-        return cmd_simple(|| creance_proxy::service::stop(&profile));
-    }
-    code
+    crate::lifecycle::run_cli(Operation::Stop { keep_proxy })
 }
 
-/// Guest 认证桥材料下发：cage-gate.json 由 daemon 异步写出——轮询到
-/// 出现再经 ssh 落 `~/.creance-gate`（0600：bridge 端口 + bearer）。
-/// token 逐次轮换不进 provision，只能走这条信道。返回客体在返回时
-/// 是否已经持有它；接没接下，gate 守护进程都会继续推送。
-fn sync_guest_gate(profile: &str, instance: &str, instance_dir: &str) -> bool {
+/// Deliver only the authenticated daemon's control material. If the
+/// record changes, never pick up the successor's token on a retry.
+fn sync_guest_gate(profile: &str, instance: &str, daemon: &gate::BoundGate) -> bool {
     until_taken(
         GATE_SYNC_WINDOW,
-        || match gate::GateClient::open(instance_dir) {
-            // No record yet, or one without a bridge: nothing to land.
-            Ok(client) if client.record.tcp_port != 0 => gate_material_taken(
-                profile,
-                instance,
-                client.record.tcp_port,
-                &client.record.token,
-            ),
-            _ => false,
+        || {
+            daemon
+                .control_material()
+                .is_ok_and(|(port, token)| gate_material_taken(profile, instance, port, token))
         },
         || std::thread::sleep(std::time::Duration::from_millis(500)),
         std::time::Instant::now,
@@ -481,24 +500,34 @@ fn gate_material_landing(tcp_port: u16, token: &str) -> String {
     )
 }
 
+// A writer must not replay a config read before an identity switch
+// committed. A read-only inspection never acquires the writer lock.
+fn runtime_settings(
+    env: &Environment,
+    write: bool,
+) -> Result<(Option<Target>, config::Config), Failure> {
+    let target = write.then(|| env.writer("runtime-mode")).transpose()?;
+    let cfg = config::load(env.config_path())
+        .map_err(|e| Failure::new(Stage::Validate, Category::Configuration, e))?;
+    Ok((target, cfg))
+}
+
 /// Show or persist the runtime network mode for NEW boots. The persistent
 /// profile configuration is the product surface; env vars remain explicit
 /// debug overrides and are shown as such instead of silently replacing the
 /// stored intent.
 pub fn cmd_runtime_mode(mode: Option<&str>) -> i32 {
-    let path = config::config_path();
-    let mut cfg = match config::load(&path) {
-        Ok(c) => c,
-        Err(e) => return fail(e),
+    let env = Environment::current();
+    let (target, mut cfg) = match runtime_settings(&env, mode.is_some()) {
+        Ok(settings) => settings,
+        Err(e) => return fail(e.to_string()),
     };
-    let profile = profile();
-    let instance = instance();
+    let profile = env.profile();
+    let instance = target
+        .as_ref()
+        .map_or_else(|| instance_of(profile), |t| t.instance.clone());
 
     if let Some(mode) = mode {
-        let _lifecycle = match crate::lifecycle::acquire(&profile, "runtime-mode") {
-            Ok(g) => g,
-            Err(e) => return fail(e),
-        };
         let (network, control) = match mode {
             "nat" => (
                 creance_vm::runtime::RuntimeNetworkMode::Nat,
@@ -521,14 +550,14 @@ pub fn cmd_runtime_mode(mode: Option<&str>) -> i32 {
                     .to_owned(),
             );
         }
-        if creance_vm::vm::instance_running(&profile, &instance) {
+        if creance_vm::vm::instance_running(profile, &instance) {
             return fail(format!(
                 "实例 {instance} 仍在运行；runtime mode 只影响 NEW boot，请先 `creance stop`"
             ));
         }
         cfg.runtime_network = network;
         cfg.control_transport = control;
-        if let Err(e) = config::write_private_config(&path, &cfg) {
+        if let Err(e) = config::write_private_config(env.config_path(), &cfg) {
             return fail(e);
         }
         println!(
@@ -563,8 +592,8 @@ pub fn cmd_runtime_mode(mode: Option<&str>) -> i32 {
     }
 
     #[cfg(not(target_os = "macos"))]
-    if Path::new(&creance_vm::vm::instance_marker(&profile, &instance)).exists() {
-        match creance_vm::qemu::runtime_instance_facts(&profile, &instance) {
+    if Path::new(&creance_vm::vm::instance_marker(profile, &instance)).exists() {
+        match creance_vm::qemu::runtime_instance_facts(profile, &instance) {
             Ok(facts) => {
                 println!(
                     "instance facts provisioned={} generation={} vsock_cid={}",
@@ -577,7 +606,7 @@ pub fn cmd_runtime_mode(mode: Option<&str>) -> i32 {
                     facts.vsock_cid == 0 || (facts.provisioned && facts.provision_generation < 2);
                 if sealed_requested && legacy_disk {
                     println!(
-                        "migration warning: 现有磁盘缺少 boot-time sshwire/vsock 条件；请先备份工作区并 `creance setup` 重建，再启动 sealed no-NIC"
+                        "migration warning: 现有磁盘缺少 boot-time sshwire/vsock 条件；请保留现有磁盘和工作区，使用兼容的启动模式"
                     );
                 }
                 if let Some(boot) = facts.live_boot_contract {
@@ -601,154 +630,201 @@ pub fn cmd_runtime_mode(mode: Option<&str>) -> i32 {
 }
 
 pub fn cmd_up() -> i32 {
-    let path = config::config_path();
-    let cfg = match config::load(&path) {
-        Ok(c) => c,
-        Err(e) => return fail(e),
-    };
-    let profile = profile();
-    let _lifecycle = match crate::lifecycle::acquire(&profile, "up") {
-        Ok(g) => g,
-        Err(e) => return fail(e),
-    };
-    let boot_intent = match creance_vm::runtime::resolve_boot_intent(&cfg) {
-        Ok(intent) => intent,
-        Err(e) => return fail(e),
-    };
-    if let Err(e) = running::check_running(&creance_vm::vm::instances_root(&profile), &cfg) {
-        return fail(e);
-    }
+    crate::lifecycle::run_cli(Operation::Up)
+}
+
+pub(super) fn validate_up(target: &Target) -> Result<(), Failure> {
+    boot_settings(target).map(|_| ())
+}
+
+fn boot_settings(
+    target: &Target,
+) -> Result<(config::Config, creance_vm::runtime::BootRuntimeIntent), Failure> {
+    let profile = target.profile.as_str();
+    let instance = target.instance.as_str();
+    let recovery = |e: String| Failure::new(Stage::Validate, Category::Recovery, e);
+    let configuration = |e: String| Failure::new(Stage::Validate, Category::Configuration, e);
+    switch::require_settled(profile).map_err(recovery)?;
+    #[cfg(target_os = "linux")]
+    creance_vm::qemu::checked_workspace(&target.workspace).map_err(configuration)?;
+    // Never boot with a config read before another process committed a switch.
+    let cfg = config::load(&target.config_path).map_err(configuration)?;
+    let boot_intent = creance_vm::runtime::resolve_boot_intent(&cfg).map_err(configuration)?;
+    let instances = creance_vm::vm::instances_root(profile);
+    running::check_running(&instances, &cfg)
+        .map_err(|e| Failure::new(Stage::Validate, Category::Conflict, e))?;
+    let instance_dir = creance_vm::paths::join(&instances, instance);
+    gate::active_daemon(profile, &target.config_path, &instance_dir)
+        .map_err(|e| Failure::new(Stage::Validate, Category::Conflict, e))?;
     // F-044/F-052: the stamp records what the guest was provisioned with,
     // and a bare backend start never re-provisions. Any stamp read
     // failure (missing, unreadable, a directory) refuses `up` — a missing
     // stamp used to skip the check, and starting a nonexistent instance
     // must never end in an unprovisioned VM behind a green exit code.
-    let stamp = creance_vm::paths::join(&creance_vm::vm::state_dir(&profile), "fingerprint.txt");
+    let stamp = creance_vm::paths::join(&creance_vm::vm::state_dir(profile), "fingerprint.txt");
     match std::fs::read_to_string(&stamp) {
         Ok(pinned) if pinned.trim() == cfg.guest_fingerprint() => {}
         Ok(_) => {
-            return fail(
-                "guest 环境（时区/语言）自创建以来已变更，且启动不会重新供给；请先 creance stop 再 creance setup 重建环境"
+            return Err(recovery(
+                "时区或语言与创建时不一致。请恢复原配置后再执行 creance up，现有磁盘已保留。"
                     .to_owned(),
-            )
+            ))
         }
         Err(_) => {
-            return fail(
-                "fingerprint 戳缺失或不可读（应由 creance setup 写入）；拒绝启动，请先 creance stop 再 creance setup 重建环境"
+            return Err(recovery(
+                "fingerprint 戳缺失或不可读，已拒绝启动。请保留磁盘，核对原环境目录与备份，不要手动补写创建记录。"
                     .to_owned(),
-            )
+            ))
         }
     }
-    let instance = instance();
     // F-052's template trap: only an instance this profile set up may be
     // started — a bare start of an unknown name must refuse, not invent.
-    if !Path::new(&creance_vm::vm::instance_marker(&profile, &instance)).exists() {
-        return fail(format!(
+    if !Path::new(&creance_vm::vm::instance_marker(profile, instance)).exists() {
+        return Err(recovery(format!(
             "实例 {instance} 不存在（未 setup 或已被删除）；拒绝启动，请先 creance setup"
+        )));
+    }
+    // A request may have waited behind a different operation since HTTP
+    // acceptance. The worker and the direct CLI must make the same check.
+    if creance_vm::vm::environment_dir(profile) != target.workspace
+        || creation_state(profile, instance, Some(&cfg)) != CreationState::Created
+        || creance_vm::vm::instance_facts(profile, instance).is_none()
+    {
+        return Err(recovery(
+            "无法确认环境记录、来宾身份或运行状态，拒绝启动。请核对后重新检查。".into(),
         ));
     }
-    let mut code = creance_vm::vm::up(&profile, &instance, &boot_intent);
-    if code == 0 {
-        let instance_dir =
-            creance_vm::paths::join(&creance_vm::vm::instances_root(&profile), &instance);
-        // F-059's universal guard: whatever the backend did on THIS boot,
-        // the guest must not reach the internet directly. Behavior, not
-        // artifacts — a missing boot replay (or a backend that stopped
-        // replaying) fails `up` loudly instead of shipping an open VM.
-        // F-099/F-100: probe, verdict, sealed token and marker are one
-        // creance-vm call; no forgeable intermediate exists here.
-        let verify = || creance_vm::gateprobe::verify_and_mark(&profile, &instance);
-        let wrote = match verify() {
-            Ok(wrote) => {
-                if wrote {
-                    println!("供给完成——首次 provisioning 防线验证通过");
-                }
-                wrote
-            }
-            Err(e) => return fail(e),
-        };
+    Ok((cfg, boot_intent))
+}
 
-        // Sealed runtime requests are two real boots by design: the first
-        // boot must use NAT+IP because provisioning itself installs the
-        // boot-time sshwire unit; only after the egress proof and marker can
-        // we stop that temporary boot and reboot without the upstream NIC.
-        // Backend/env interpretation and recovery from a live temporary NAT
-        // contract stay behind the creance-vm boundary.
-        if creance_vm::runtime::provision_seal_reboot_needed(
-            &instance_dir,
-            wrote,
-            boot_intent.network,
-        ) {
-            println!("正在 seal：停止临时 provisioning NAT，并以无运行时网卡形态重启");
-            let stop_code = creance_vm::vm::stop_vm(&profile, &instance);
-            if stop_code != 0 {
-                return fail(
-                    "首次供给已完成，但临时 NAT boot 无法停止；未进入 seal reboot".to_owned(),
-                );
-            }
-            code = creance_vm::vm::up(&profile, &instance, &boot_intent);
-            if code != 0 {
-                return code;
-            }
-            // The sealed boot is a different network topology, so the first
-            // boot's egress proof is not enough. Re-run the behavioral guard;
-            // the marker already exists and this call is evidence, not arming.
-            if let Err(e) = verify() {
-                return fail(e);
-            }
-        }
-
-        // 0.4: the gate owns the wire now — Closed gate = tunnel down. Raise
-        // it only on the final boot shape: during seal/reboot the temporary
-        // provisioning boot must not leave a daemon/transport behind.
-        let port = creance_proxy::load(&profile)
-            .map(|s| s.port)
-            .unwrap_or(creance_proxy::DEFAULT_PORT);
-        if let Err(e) = gate::spawn_daemon(&profile, &instance, &path, &instance_dir, port) {
-            eprintln!("warning: gate daemon not raised: {e}");
-            if let Err(e) = creance_vm::tunnel::ensure(&profile, &instance, port) {
-                eprintln!("warning: guest tunnel not established: {e}");
-            }
-        }
-        let _ = running::record_running(&instance_dir, &cfg);
-        // Said out loud: the environment is up either way, and the gate
-        // daemon goes on pushing, but `up` ending while the guest does not
-        // hold the control material must not look like nothing happened.
-        if !sync_guest_gate(&profile, &instance, &instance_dir) {
-            eprintln!("警告：客体还没有接下闸门的控制材料；gate 守护进程会继续推送");
-        }
-        // S1: the guest is asked what its toolchain is missing. The
-        // environment is up either way — what is there works — but it is
-        // not reported whole on no evidence: a question without an answer
-        // withdraws the previous one.
-        match crate::toolchain::refresh(&profile, &instance) {
-            Ok(missing) => {
-                for line in crate::toolchain::warnings(&missing) {
-                    eprintln!("{line}");
-                }
-            }
-            Err(e) => {
-                crate::toolchain::forget(&profile);
-                eprintln!("警告：无法确认环境里的工具链是否完整：{e}");
-            }
-        }
-        // First-run routing needs one durable fact: this environment has
-        // completed the full up pipeline at least once. The marker is not a
-        // liveness signal (stop must not remove it); it only ends onboarding.
-        let state_dir = creance_vm::vm::state_dir(&profile);
-        if let Err(e) = std::fs::create_dir_all(&state_dir).and_then(|_| {
-            std::fs::write(
-                creance_vm::paths::join(&state_dir, "environment-ready"),
-                b"ok\n",
-            )
-        }) {
-            return fail(format!("cannot write environment readiness marker: {e}"));
-        }
-        println!(
-            "Environment is up. The guest's only route out is the managed core (`creance escape-test` proves it)."
+pub(super) fn up(target: &Target) -> Result<(), Failure> {
+    let (cfg, boot_intent) = boot_settings(target)?;
+    let profile = target.profile.clone();
+    let instance = target.instance.clone();
+    let code = creance_vm::vm::up(&profile, &instance, &boot_intent);
+    if code != 0 {
+        return Err(
+            Failure::new(Stage::Boot, Category::Backend, "虚拟机启动失败。").with_code(code),
         );
     }
-    code
+    let instance_dir =
+        creance_vm::paths::join(&creance_vm::vm::instances_root(&profile), &instance);
+    // F-059's universal guard: whatever the backend did on THIS boot,
+    // the guest must not reach the internet directly. Behavior, not
+    // artifacts — a missing boot replay (or a backend that stopped
+    // replaying) fails `up` loudly instead of shipping an open VM.
+    // F-099/F-100: probe, verdict, sealed token and marker are one
+    // creance-vm call; no forgeable intermediate exists here.
+    let verify = || creance_vm::gateprobe::verify_and_mark(&profile, &instance);
+    let wrote = match verify() {
+        Ok(wrote) => {
+            if wrote {
+                println!("供给完成——首次 provisioning 防线验证通过");
+            }
+            wrote
+        }
+        Err(e) => return Err(Failure::new(Stage::Verify, Category::Backend, e)),
+    };
+
+    // Sealed runtime requests are two real boots by design: the first
+    // boot must use NAT+IP because provisioning itself installs the
+    // boot-time sshwire unit; only after the egress proof and marker can
+    // we stop that temporary boot and reboot without the upstream NIC.
+    // Backend/env interpretation and recovery from a live temporary NAT
+    // contract stay behind the creance-vm boundary.
+    if creance_vm::runtime::provision_seal_reboot_needed(&instance_dir, wrote, boot_intent.network)
+    {
+        println!("正在 seal：停止临时 provisioning NAT，并以无运行时网卡形态重启");
+        let stop_code = creance_vm::vm::stop_vm(&profile, &instance);
+        if stop_code != 0 {
+            return Err(Failure::new(
+                Stage::Seal,
+                Category::Backend,
+                "首次供给已完成，但临时 NAT boot 无法停止；未进入 seal reboot",
+            )
+            .with_code(stop_code));
+        }
+        let code = creance_vm::vm::up(&profile, &instance, &boot_intent);
+        if code != 0 {
+            return Err(
+                Failure::new(Stage::Seal, Category::Backend, "虚拟机 seal reboot 失败。")
+                    .with_code(code),
+            );
+        }
+        // The sealed boot is a different network topology, so the first
+        // boot's egress proof is not enough. Re-run the behavioral guard;
+        // the marker already exists and this call is evidence, not arming.
+        verify().map_err(|e| Failure::new(Stage::Verify, Category::Backend, e))?;
+    }
+
+    // 0.4: the gate owns the wire now — Closed gate = tunnel down. Raise
+    // it only on the final boot shape: during seal/reboot the temporary
+    // provisioning boot must not leave a daemon/transport behind.
+    if config::load(&target.config_path)
+        .map_err(|e| Failure::new(Stage::Boot, Category::Configuration, e))?
+        != cfg
+    {
+        return Err(Failure::new(
+            Stage::Boot,
+            Category::Conflict,
+            "启动期间环境配置已变更，请重新检查。",
+        ));
+    }
+    let port = creance_proxy::load(&profile)
+        .map_err(|e| Failure::new(Stage::Boot, Category::Configuration, e))?
+        .port;
+    let daemon = gate::ensure_daemon(
+        &profile,
+        &instance,
+        &target.config_path,
+        &instance_dir,
+        port,
+    )
+    .map_err(|e| Failure::new(Stage::Boot, Category::Backend, e))?;
+    // Said out loud: the environment is up either way, and the gate
+    // daemon goes on pushing, but `up` ending while the guest does not
+    // hold the control material must not look like nothing happened.
+    let taken = sync_guest_gate(&profile, &instance, &daemon);
+    daemon
+        .status()
+        .map_err(|e| Failure::new(Stage::Boot, Category::Backend, e))?;
+    if !taken {
+        eprintln!("警告：客体还没有接下闸门的控制材料；gate 守护进程会继续推送");
+    }
+    // S1: the guest is asked what its toolchain is missing. The
+    // environment is up either way — what is there works — but it is
+    // not reported whole on no evidence: a question without an answer
+    // withdraws the previous one.
+    match crate::toolchain::refresh(&profile, &instance) {
+        Ok(missing) => {
+            for line in crate::toolchain::warnings(&missing) {
+                eprintln!("{line}");
+            }
+        }
+        Err(e) => {
+            eprintln!("警告：无法确认环境里的工具链是否完整：{e}");
+        }
+    }
+    // First-run routing needs one durable fact: this environment has
+    // completed the full up pipeline at least once. The marker is not a
+    // liveness signal (stop must not remove it); it only ends onboarding.
+    let state_dir = creance_vm::vm::state_dir(&profile);
+    if let Err(e) = std::fs::create_dir_all(&state_dir).and_then(|_| {
+        std::fs::write(
+            creance_vm::paths::join(&state_dir, "environment-ready"),
+            b"ok\n",
+        )
+    }) {
+        return Err(Failure::new(
+            Stage::Finalize,
+            Category::Storage,
+            format!("cannot write environment readiness marker: {e}"),
+        ));
+    }
+    println!(
+        "Environment is up. The guest's only route out is the managed core (`creance escape-test` proves it)."
+    );
+    Ok(())
 }
 
 pub fn cmd_oauth() -> i32 {
@@ -835,6 +911,176 @@ mod tests {
     use super::*;
 
     #[test]
+    fn runtime_mode_writers_lock_before_reading_but_readers_need_no_permit() {
+        use std::fs;
+        let root = std::env::temp_dir().join(format!("mode-{}", &creance_vm::token()[..12]));
+        let env = Environment::from_config(root.join("custom.json").to_str().unwrap());
+        let other = env.lock("identity-reset").unwrap();
+        // A switch can temporarily withdraw the old config. A writer
+        // must report contention before attempting any config read.
+        let failure = runtime_settings(&env, true).err().unwrap().public();
+        assert_eq!(failure.stage, Stage::Lock);
+        assert_eq!(failure.category, Category::Busy);
+        let mut cfg = config::default_config();
+        cfg.name = "new".into();
+        config::write_private_config(env.config_path(), &cfg).unwrap();
+        let (permit, read) = runtime_settings(&env, false).unwrap();
+        assert!(permit.is_none());
+        assert_eq!(read.name, "new");
+        drop(other);
+        let (permit, read) = runtime_settings(&env, true).unwrap();
+        assert!(!crate::lifecycle::idle(env.profile()));
+        assert_eq!(read.name, "new");
+        drop(permit);
+        fs::create_dir(root.join("state/identity-switch")).unwrap();
+        assert_eq!(
+            runtime_settings(&env, true)
+                .err()
+                .unwrap()
+                .public()
+                .category,
+            Category::Recovery
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn setup_uses_the_locked_target_and_preserves_backend_failure() {
+        use std::fs;
+        let root = std::env::temp_dir().join(format!("setup-{}", &creance_vm::token()[..12]));
+        let config = root.join("custom.json");
+        let env = Environment::from_config(config.to_str().unwrap());
+        let journal = root.join("state/identity-switch");
+        fs::create_dir_all(&journal).unwrap();
+        assert!(env.execute(Operation::Init).is_err());
+        assert!(!config.exists());
+        fs::remove_dir(journal).unwrap();
+        env.execute(Operation::Init).unwrap();
+        let mut cfg = config::load(env.config_path()).unwrap();
+        cfg.timezone = "Asia/Shanghai".into();
+        config::write_private_config(env.config_path(), &cfg).unwrap();
+        assert!(env.execute(Operation::Init).is_err());
+        let workspace = root.join("workspace");
+        fs::write(
+            root.join("environment.json"),
+            serde_json::json!({"directory":workspace}).to_string(),
+        )
+        .unwrap();
+        let target = env.lock("setup").unwrap();
+        let expected = target.instance.clone();
+        let failure = target
+            .provision(6, 2, |profile, instance, options| {
+                assert_eq!(profile, root.to_str().unwrap());
+                assert!(!crate::lifecycle::idle(profile));
+                assert_eq!(instance, expected);
+                assert_eq!(options.workspace, workspace.to_str().unwrap());
+                assert_eq!(options.timezone, "Asia/Shanghai");
+                assert_eq!((options.memory_gib, options.cpus), (6, 2));
+                17
+            })
+            .unwrap_err();
+        assert_eq!(failure.exit_code(), 17);
+        assert_eq!(failure.public().stage, Stage::CreateDisk);
+        assert_eq!(failure.public().category, Category::Backend);
+        assert!(crate::lifecycle::idle(env.profile()));
+        assert!(!root.join("state/fingerprint.txt").exists());
+        assert!(!root.join("config.json").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn ambiguous_qemu_workspace_never_creates_guest_or_workspace() {
+        use std::fs;
+        let root = std::env::temp_dir().join(format!("ws-{}", &creance_vm::token()[..12]));
+        let env = Environment::from_config(root.join("custom.json").to_str().unwrap());
+        env.execute(Operation::Init).unwrap();
+        let workspace = root.join("reports,2026");
+        fs::write(
+            root.join("environment.json"),
+            serde_json::json!({"directory": workspace}).to_string(),
+        )
+        .unwrap();
+        let target = env.lock("setup").unwrap();
+        let failure = target.provision(6, 2, |_, _, _| 17).unwrap_err().public();
+        assert!(!workspace.exists());
+        assert!(!root.join(creance_vm::guestprofile::FILENAME).exists());
+        assert!(!root.join("state/setup-progress").exists());
+        assert_eq!(failure.stage, Stage::Validate);
+        assert_eq!(failure.category, Category::Configuration);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn ambiguous_qemu_workspace_refuses_boot_admission() {
+        let (root, _, target) = prepared_boot_target("reports,2026");
+        let failure = validate_up(&target).unwrap_err().public();
+        assert_eq!(failure.stage, Stage::Validate);
+        assert_eq!(failure.category, Category::Configuration);
+        assert!(creance_vm::vm::instance_stopped(
+            &target.profile,
+            &target.instance
+        ));
+        drop(target);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    fn prepared_boot_target(directory: &str) -> (std::path::PathBuf, Environment, Target) {
+        use std::fs;
+        let root = std::env::temp_dir().join(format!("up-{}", &creance_vm::token()[..12]));
+        let env = Environment::from_config(root.join("custom.json").to_str().unwrap());
+        env.execute(Operation::Init).unwrap();
+        fs::write(
+            root.join("environment.json"),
+            serde_json::json!({"directory":root.join(directory)}).to_string(),
+        )
+        .unwrap();
+        let target = env.lock("up").unwrap();
+        let cfg = config::load(env.config_path()).unwrap();
+        creance_vm::guestprofile::Profile::load_or_create(env.profile()).unwrap();
+        let marker = creance_vm::vm::instance_marker(env.profile(), &target.instance);
+        let dir = Path::new(&marker).parent().unwrap();
+        fs::create_dir_all(dir).unwrap();
+        fs::write(
+            &marker,
+            serde_json::json!({
+                "version":1, "instance_id":"fixture", "name":target.instance,
+                "workspace":target.workspace, "ssh_local_port":1, "memory_gib":8,
+                "cpus":4, "disk_gib":24, "arch":"amd64", "created":"test"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(dir.join("disk.qcow2"), b"guest").unwrap();
+        fs::write(root.join("state/fingerprint.txt"), cfg.guest_fingerprint()).unwrap();
+        (root, env, target)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn boot_settings_recheck_the_same_target_after_admission() {
+        use std::fs;
+        let (root, env, target) = prepared_boot_target("workspace");
+        let marker = creance_vm::vm::instance_marker(env.profile(), &target.instance);
+        let dir = Path::new(&marker).parent().unwrap();
+        validate_up(&target).unwrap();
+        fs::write(dir.join("qemu.pid"), b"invalid").unwrap();
+        let failure = boot_settings(&target).unwrap_err().public();
+        assert_eq!(failure.stage, Stage::Validate);
+        assert_eq!(failure.category, Category::Recovery);
+        fs::remove_file(dir.join("qemu.pid")).unwrap();
+        fs::write(env.config_path(), "invalid").unwrap();
+        assert_eq!(
+            boot_settings(&target).unwrap_err().public().category,
+            Category::Configuration
+        );
+        drop(target);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn guest_calls_name_a_budget_when_the_default_does_not_fit() {
         // F-146, the rest of the family: every guest call waits within a
         // budget — creance-vm gives the ones that name none a short one.
@@ -859,6 +1105,7 @@ mod tests {
         assert!(!taken.contains("guest_script_within("), "{taken}");
         let sync = asks("fn sync_guest_gate(");
         assert!(sync.contains("until_taken("), "{sync}");
+        assert!(sync.contains(".control_material()"), "{sync}");
         // Bounded by time, not by a number of tries: a try that is held
         // costs its whole budget, and forty of those are minutes.
         assert!(sync.contains("\n        GATE_SYNC_WINDOW,\n"), "{sync}");
@@ -867,7 +1114,8 @@ mod tests {
         // And `up` says when the guest did not take it: the gate daemon
         // goes on pushing, but that is not the same as nothing to report.
         assert!(
-            prod.contains("if !sync_guest_gate(&profile, &instance, &instance_dir) {"),
+            prod.contains("let taken = sync_guest_gate(&profile, &instance, &daemon);")
+                && prod.contains("if !taken {"),
             "the answer of the asking is dropped again"
         );
         assert!(ESCAPE_BUDGET <= std::time::Duration::from_secs(300));
@@ -1025,11 +1273,7 @@ mod tests {
         let profile = root.to_string_lossy().into_owned();
         let state = creance_vm::vm::state_dir(&profile);
         std::fs::create_dir_all(&state).unwrap();
-        for name in [
-            "environment-ready",
-            "fingerprint.txt",
-            "security-check.json",
-        ] {
+        for name in ["security-check.json", "toolchain-missing"] {
             std::fs::write(creance_vm::paths::join(&state, name), b"stale").unwrap();
         }
         std::fs::write(
@@ -1038,11 +1282,7 @@ mod tests {
         )
         .unwrap();
         invalidate_setup_state(&profile).unwrap();
-        for name in [
-            "environment-ready",
-            "fingerprint.txt",
-            "security-check.json",
-        ] {
+        for name in ["security-check.json", "toolchain-missing"] {
             assert!(!Path::new(&creance_vm::paths::join(&state, name)).exists());
         }
         assert!(Path::new(&creance_vm::paths::join(&state, "exit-evidence.json")).exists());
@@ -1059,11 +1299,22 @@ mod tests {
         let profile = root.to_string_lossy().into_owned();
         let workspace = creance_vm::vm::environment_dir(&profile);
         let instance = creance_vm::vm::instance_name(&profile, &workspace);
-        assert!(!existing_stopped_instance(&profile, &instance));
+        assert!(!instance_not_confirmed_running(&profile, &instance));
         let marker = creance_vm::vm::instance_marker(&profile, &instance);
         std::fs::create_dir_all(Path::new(&marker).parent().unwrap()).unwrap();
         std::fs::write(&marker, b"{}").unwrap();
-        assert!(existing_stopped_instance(&profile, &instance));
+        assert!(instance_not_confirmed_running(&profile, &instance));
+        #[cfg(target_os = "linux")]
+        {
+            let report = root.join("state/security-check.json");
+            std::fs::write(&report, b"last completed report").unwrap();
+            let env = Environment::from_config(root.join("custom.json").to_str().unwrap());
+            let failure = env.execute(Operation::SecurityCheck).unwrap_err();
+            assert_eq!(failure.public().stage, Stage::Check);
+            assert_eq!(failure.public().category, Category::Backend);
+            assert_eq!(std::fs::read(&report).unwrap(), b"last completed report");
+            assert!(crate::lifecycle::idle(&profile));
+        }
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

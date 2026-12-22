@@ -136,7 +136,24 @@ fn fetch(url: &str, dst: &Path) -> Result<(), String> {
 
 /// A thin overlay of the verified base — the instance's own boot disk.
 pub fn create_overlay(base: &str, dst: &str, disk_gib: u32) -> Result<(), String> {
-    let _ = std::fs::remove_file(dst);
+    let disk = Path::new(dst);
+    super::require_unused_path(disk)?;
+    let dir = disk
+        .parent()
+        .and_then(Path::to_str)
+        .ok_or("覆盖盘路径无效")?;
+    // Only give qemu-img a private staging file. Unlike rename, hard_link
+    // cannot replace a destination created while qemu-img was running.
+    let (_file, staged) = crate::private::create_private_temp(dir, "qcow2")
+        .map_err(|e| format!("无法创建覆盖盘临时文件：{e}"))?;
+    let result = build_overlay(base, &staged, disk_gib).and_then(|()| {
+        std::fs::hard_link(&staged, disk).map_err(|e| format!("无法保存覆盖盘：{e}"))
+    });
+    let _ = std::fs::remove_file(&staged);
+    result
+}
+
+fn build_overlay(base: &str, staged: &str, disk_gib: u32) -> Result<(), String> {
     let out = std::process::Command::new("qemu-img")
         .args([
             "create",
@@ -144,7 +161,7 @@ pub fn create_overlay(base: &str, dst: &str, disk_gib: u32) -> Result<(), String
             "qcow2",
             "-o",
             &format!("backing_file={base},backing_fmt=qcow2"),
-            dst,
+            staged,
             &format!("{disk_gib}G"),
         ])
         .output()
@@ -158,9 +175,85 @@ pub fn create_overlay(base: &str, dst: &str, disk_gib: u32) -> Result<(), String
     Ok(())
 }
 
+/// Both disks move between directories. A relative backing path (or a
+/// foreign base) would no longer be trustworthy after the move.
+pub fn verify_backing(disk: &Path, base: &Path) -> Result<u64, String> {
+    let invalid = "无法核实覆盖盘格式和原基础镜像路径，拒绝切换。";
+    let info = std::process::Command::new("qemu-img")
+        .args(["info", "-f", "qcow2", "--output=json"])
+        .arg(disk)
+        .output()
+        .map_err(|_| invalid)?;
+    let value: serde_json::Value = serde_json::from_slice(&info.stdout).map_err(|_| invalid)?;
+    if !info.status.success()
+        || value["format"] != "qcow2"
+        || value["backing-filename"].as_str().map(Path::new) != Some(base)
+        || !base.is_absolute()
+    {
+        return Err(invalid.into());
+    }
+    value["virtual-size"].as_u64().ok_or_else(|| invalid.into())
+}
+
+/// Validate the inactive candidate before publishing it. No repair mode.
+pub fn verify_overlay(disk: &Path, base: &Path, disk_gib: u32) -> Result<(), String> {
+    if verify_backing(disk, base)? != u64::from(disk_gib) << 30 {
+        return Err("新覆盖盘容量不符，拒绝切换。".into());
+    }
+    let checked = std::process::Command::new("qemu-img")
+        .args(["check", "-q", "-f", "qcow2"])
+        .arg(disk)
+        .output()
+        .map_err(|_| "无法检查新覆盖盘。")?;
+    if !checked.status.success() {
+        return Err("新覆盖盘一致性检查失败，拒绝切换。".into());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::qemu::tests::with_fake_tools;
+
+    #[test]
+    fn create_only_overlay_preserves_existing_files_and_links() {
+        with_fake_tools(|root| {
+            use std::fs;
+            let disk = root.join("disk.qcow2");
+            fs::write(&disk, b"existing").unwrap();
+            assert!(create_overlay("base", disk.to_str().unwrap(), 24).is_err());
+            assert_eq!(fs::read(&disk).unwrap(), b"existing");
+            let link = root.join("dangling");
+            std::os::unix::fs::symlink("absent", &link).unwrap();
+            assert!(create_overlay("base", link.to_str().unwrap(), 24).is_err());
+            assert_eq!(fs::read_link(link).unwrap(), Path::new("absent"));
+        });
+    }
+
+    #[test]
+    fn create_only_overlay_never_replaces_a_concurrent_disk() {
+        with_fake_tools(|root| {
+            let disk = root.join("disk.qcow2");
+            // The stand-in creates the destination while writing the image.
+            assert!(create_overlay("racing", disk.to_str().unwrap(), 24).is_err());
+            assert_eq!(std::fs::read(disk).unwrap(), b"concurrent");
+        });
+    }
+
+    #[test]
+    fn create_only_overlay_publishes_only_completed_images() {
+        with_fake_tools(|root| {
+            let dir = root.join("empty");
+            std::fs::create_dir(&dir).unwrap();
+            let disk = dir.join("disk.qcow2");
+            assert!(create_overlay("failed", disk.to_str().unwrap(), 24).is_err());
+            assert_eq!(dir.read_dir().unwrap().count(), 0);
+            create_overlay("base", disk.to_str().unwrap(), 24).unwrap();
+            assert_eq!(std::fs::read(disk).unwrap(), b"new");
+            assert_eq!(dir.read_dir().unwrap().count(), 1);
+        });
+    }
 
     #[test]
     fn sums_parse_the_release_spelling() {

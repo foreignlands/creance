@@ -1,9 +1,9 @@
-//! R8 探针主程序：四个假设各一组断言。全部走真实库函数（Gate::start /
+//! R8 探针主程序：三个假设各一组断言。全部走真实库函数（Gate::start /
 //! GateClient / escape::host_probes / refresh_fingerprint_stamp /
 //! service::check_running），不做逻辑复刻。
 //! 退出码：0 = 全部观测与预测一致；非 0 = 存在偏离（无论方向都记录）。
 
-use creance_gate::gate::{Gate, GateClient, GateRecord};
+use creance_gate::gate::{active_daemon, Gate, GateRecord};
 use creance_vm::exit_policy::Policy;
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
@@ -33,7 +33,7 @@ fn finished() -> i32 {
     }
 }
 
-/// gate-daemon 兜底（同 r7）：探针若被 spawn_daemon 重入则扮演守护。
+/// gate-daemon 兜底（同 r7）：探针若被 ensure_daemon 重入则扮演守护。
 fn maybe_daemon() -> bool {
     let args: Vec<String> = std::env::args().collect();
     if args.len() >= 2 && args[1] == "gate-daemon" {
@@ -125,7 +125,7 @@ fn restart_gate(rig: &mut Rig) -> GateRecord {
 }
 
 fn open_gate(rig: &Rig, record: &GateRecord) {
-    let client = GateClient::open(&rig.instance_dir).unwrap();
+    let client = active_daemon(&rig.profile, &rig.config_path, &rig.instance_dir).unwrap().unwrap();
     client.begin_check().unwrap();
     let status = client.status().unwrap();
     let now = std::time::SystemTime::now()
@@ -222,7 +222,7 @@ fn sync_and_report(
     label: &str,
     expect_closed: bool,
 ) {
-    let client = GateClient::open(&rig.instance_dir).unwrap();
+    let client = active_daemon(&rig.profile, &rig.config_path, &rig.instance_dir).unwrap().unwrap();
     let sync = client.sync_proxy_revision();
     let (_, st) = get_status(record).unwrap();
     match &sync {
@@ -478,42 +478,6 @@ fn h2_f040_stamp() {
     let _ = std::fs::remove_dir_all(&profile);
 }
 
-// ---------------------------------------------------------------- H3
-
-fn h3_f043_close() {
-    println!("H3 F-043 修复面：close_gates 对在服 gate 撤销 + 死记录清理（真实 gate）");
-    let mut rig = prepare("h3-close");
-    {
-        let record = rig.handle.as_ref().unwrap().record.clone();
-        open_gate(&rig, &record);
-        let (_, st) = get_status(&record).unwrap();
-        check("h3.0 前置：gate Open", st["state"] == "open", &st.to_string());
-        // 模拟 cmd_proxy_select / workbench select 的同步撤销。
-        let result = creance_gate::gate::close_gates(&rig.profile);
-        let (_, st) = get_status(&record).unwrap();
-        check(
-            "h3.1 select 后 close_gates → Ok 且 gate closed",
-            result.is_ok() && st["state"] == "closed",
-            &format!("{result:?} / {st}"),
-        );
-    }
-    // 死记录：无守护的 cage-gate.json → close_gates 清理并 Ok。
-    rig.handle = None;
-    std::fs::create_dir_all(&rig.instance_dir).unwrap();
-    std::fs::write(
-        creance_vm::paths::join(&rig.instance_dir, "cage-gate.json"),
-        r#"{"stale":true}"#,
-    )
-    .unwrap();
-    let result = creance_gate::gate::close_gates(&rig.profile);
-    let cleaned = !Path::new(&creance_vm::paths::join(&rig.instance_dir, "cage-gate.json")).exists();
-    check(
-        "h3.2 死记录被 close_gates 清理",
-        result.is_ok() && cleaned,
-        &format!("{result:?} / cleaned={cleaned}"),
-    );
-}
-
 // ---------------------------------------------------------------- H4
 
 /// 假核心：在 socket(profile) 上应答 check_running 查询集内的自述。
@@ -642,7 +606,6 @@ fn main() {
     }
     h1_f041_matrix();
     h2_f040_stamp();
-    h3_f043_close();
     h4_f042_check_running();
     std::process::exit(finished());
 }

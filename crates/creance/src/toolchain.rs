@@ -52,18 +52,30 @@ pub fn audit(profile: &str, instance: &str) -> Result<Missing, String> {
 
 /// Asks the guest and keeps the answer for the status.
 pub fn refresh(profile: &str, instance: &str) -> Result<Missing, String> {
-    let missing = audit(profile, instance)?;
-    creance_vm::write_private_atomic(&record_path(profile), record_text(&missing).as_bytes())
-        .map_err(|e| format!("工具链状态记录失败：{e}"))?;
-    Ok(missing)
+    publish_audit(profile, audit(profile, instance))
+}
+
+fn publish_audit(profile: &str, answer: Result<Missing, String>) -> Result<Missing, String> {
+    answer
+        .and_then(|missing| {
+            creance_vm::write_private_atomic(
+                &record_path(profile),
+                record_text(&missing).as_bytes(),
+            )
+            .map_err(|e| format!("工具链状态记录失败：{e}"))?;
+            Ok(missing)
+        })
+        .inspect_err(|_| forget(profile))
 }
 
 /// The last answer. `None` when no environment of this profile has been
 /// asked yet, or when the last question got no answer.
 pub fn recorded(profile: &str) -> Option<Missing> {
-    Some(guest::classify(
-        &std::fs::read_to_string(record_path(profile)).ok()?,
-    ))
+    // The live audit tolerates unrelated shell output. The saved record
+    // contains only complete "missing" lines, or zero bytes for no gaps.
+    let text = std::fs::read_to_string(record_path(profile)).ok()?;
+    let missing = guest::classify(&text);
+    (record_text(&missing) == text).then_some(missing)
 }
 
 /// Forgets the last answer — a question that got no answer must not leave
@@ -98,7 +110,7 @@ pub fn warnings(missing: &Missing) -> Vec<String> {
             missing.required.join("、")
         ));
         lines.push(
-            "这几样要有管理员权限才能补装，而环境里已经没有；重建环境（creance setup）会重新尝试。"
+            "环境内无法补装这些需要管理员权限的工具。请先备份磁盘和工作区，再在独立的新环境中安装。"
                 .to_owned(),
         );
     }
@@ -118,6 +130,19 @@ mod tests {
     /// What the guest answers for a given list of missing parts.
     fn answer(list: &str) -> String {
         format!("{list}{AUDIT_END}\n")
+    }
+
+    #[test]
+    fn failed_refresh_withdraws_the_old_agent_result() {
+        let root = std::env::temp_dir().join(format!("tc-refresh-{}", creance_vm::token()));
+        let profile = root.to_str().unwrap();
+        let file = record_path(profile);
+        std::fs::create_dir_all(std::path::Path::new(&file).parent().unwrap()).unwrap();
+        std::fs::write(&file, "missing claude\n").unwrap();
+        assert!(recorded(profile).is_some());
+        assert!(publish_audit(profile, Err("fixture".to_owned())).is_err());
+        assert!(recorded(profile).is_none());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -234,7 +259,10 @@ mod tests {
             "{lines:?}"
         );
         assert!(lines[0].contains("缺少：creance-egress。"), "{lines:?}");
-        assert!(lines[1].contains("重建环境（creance setup）"), "{lines:?}");
+        assert!(
+            lines[1].contains("备份") && !lines[1].contains("creance setup"),
+            "{lines:?}"
+        );
         // An agent that is not installed is not a broken environment: it
         // can still be installed.
         let lines = warnings(&read(&answer("missing claude\n")).unwrap());
@@ -242,6 +270,25 @@ mod tests {
         assert!(lines[0].starts_with("未安装的 Agent：claude"), "{lines:?}");
         assert!(lines[0].contains("Agent 面板"), "{lines:?}");
         assert!(warnings(&read(&answer("")).unwrap()).is_empty());
+    }
+
+    #[test]
+    fn status_observations_distinguish_damaged_records_from_a_complete_toolchain() {
+        let root = std::env::temp_dir().join(format!("creance-toolchain-{}", creance_vm::token()));
+        let profile = root.to_str().unwrap();
+        std::fs::create_dir_all(vm::state_dir(profile)).unwrap();
+        let record = record_path(profile);
+        assert_eq!(recorded(profile), None);
+        std::fs::write(&record, "").unwrap();
+        assert_eq!(recorded(profile), Some(Missing::default()));
+        let missing = read(&answer("missing claude\nmissing Xvnc\n")).unwrap();
+        std::fs::write(&record, record_text(&missing)).unwrap();
+        assert_eq!(recorded(profile), Some(missing));
+        for broken in ["corrupt\n", "missing Xvnc\npartial", "missing \n"] {
+            std::fs::write(&record, broken).unwrap();
+            assert_eq!(recorded(profile), None);
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -273,15 +320,8 @@ mod tests {
         let told = vm
             .find("crate::toolchain::warnings(&missing)")
             .expect("up tells the user what the guest answered");
-        let withdrawn = vm
-            .find("crate::toolchain::forget(&profile);")
-            .expect("a question without an answer withdraws the previous one");
         let up = vm.find("\"Environment is up.").unwrap();
         assert!(asked < told && told < up, "asked, told, then reported up");
-        assert!(
-            asked < withdrawn && withdrawn < up,
-            "{withdrawn} must follow the question"
-        );
         // A rebuilt environment is asked afresh.
         let setup = vm.find("fn invalidate_setup_state").unwrap();
         let setup_end = vm[setup..].find("fn cmd_escape_test").unwrap() + setup;

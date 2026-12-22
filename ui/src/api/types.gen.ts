@@ -12,13 +12,31 @@ export type SetupRequest = { memory: number, cpus: number, };
 
 export type SetupProgressResponse = { phase: string, };
 
-export type AcceptedResponse = { accepted: boolean, already_running?: boolean, run_id?: number, };
+export type AcceptedResponse = { accepted: boolean, already_running?: boolean, run_id: number, };
 
-export type Event = { at: number, action: string, ok: boolean, error: unknown, run_id?: number, };
+export type Stage = "lock" | "check" | "validate" | "workspace" | "create_disk" | "finalize" | "record" | "boot" | "verify" | "seal" | "stop" | "gate_cleanup" | "proxy_start" | "proxy_cleanup" | "identity" | "publish" | "rollback";
+
+export type Category = "invalid_request" | "busy" | "conflict" | "recovery" | "configuration" | "storage" | "backend" | "cleanup" | "approval" | "internal";
+
+export type OperationFailure = { stage: Stage, category: Category, retryable: boolean, message: string, next_step: string, };
+
+export type OperationError = { run_id?: number, error: string, failure: OperationFailure, };
+
+export type OperationAction = "setup" | "up" | "stop" | "security-check";
+
+export type OperationState = "running" | "succeeded" | "failed" | "unknown";
+
+export type OperationSummary = { action: OperationAction, run_id: number, state: OperationState, started_at: number, finished_at?: number, phase: string, failure?: OperationFailure, next_step: string, retryable: boolean, };
+
+export type RecentOperations = { operations: Array<OperationSummary>, };
+
+export type StopResponse = { ok: boolean, run_id: number, };
+
+export type Event = { at: number, action: string, ok: boolean, error: unknown, failure?: OperationFailure, run_id?: number, };
 
 export type EventsResponse = { events: Array<Event>, };
 
-export type ApiGateState = "closed" | "checking" | "open";
+export type ApiGateState = "unknown" | "closed" | "checking" | "open";
 
 export type ApiWireState = "off" | "syncing" | "ready" | "degraded" | "unknown";
 
@@ -30,7 +48,11 @@ export type ExitEvidenceResponse = { ip: string, country: string, observed_at: n
 
 export type ExitPolicyStatus = { mode: string, scope: string, ip?: string, country_code?: string, };
 
-export type VmState = "missing" | "stopped" | "running";
+export type VmState = "missing" | "stopped" | "running" | "unknown";
+
+export type StoreState = "empty" | "loaded" | "unknown";
+
+export type CoreState = "running" | "unknown";
 
 export type SecurityOutcome = "contained" | "escaped" | "not_enforced";
 
@@ -56,9 +78,9 @@ network_ownership: string, control_channels: Array<string>, host_held_network: b
  */
 boot_network_mode?: string, boot_control_transport?: string, boot_network_ownership?: string, };
 
-export type ReadinessState = "ok" | "unknown" | "attention" | "down";
+export type ReadinessState = "ok" | "attention" | "unknown" | "down";
 
-export type ReadinessActionId = "start_setup" | "create_environment" | "start_environment" | "rebuild_environment" | "open_agents" | "connect" | "reconnect" | "reauthorize" | "run_security_check";
+export type ReadinessActionId = "refresh_status" | "start_setup" | "create_environment" | "start_environment" | "rebuild_environment" | "open_agents" | "connect" | "reconnect" | "reauthorize" | "run_security_check";
 
 export type ReadinessAction = { id: ReadinessActionId, label: string, };
 
@@ -97,9 +119,9 @@ hostname: string | null,
  */
 specs: SpecsResponse | null, };
 
-export type FirstRunResumeStep = "welcome" | "proxy";
+export type FirstRunResumeStep = "welcome" | "proxy" | "creating" | "recovery";
 
-export type FirstRunContinueStep = "setup" | "up";
+export type FirstRunContinueStep = "setup" | "up" | "creating" | "recovery";
 
 export type FirstRunView = { resume_step: FirstRunResumeStep, after_proxy_step: FirstRunContinueStep, };
 
@@ -108,7 +130,16 @@ export type StatusResponse = { instance: string, configured: boolean, setup_comp
  * True only when a loadable config and the completed-up marker agree;
  * the first-run router and the frontend must share this single fact.
  */
-onboarding_complete: boolean, first_run: FirstRunView, up_in_flight: boolean, setup_in_flight: boolean, config_error?: string, sources: number, nodes: number, selected: string, core_running: boolean, applied: boolean, vm_running: boolean, vm_state: VmState,
+onboarding_complete: boolean, first_run: FirstRunView, up_in_flight: boolean, setup_in_flight: boolean, config_error?: string,
+/**
+ * Counts and selection are unavailable on an unknown store. Legacy
+ * fields retain their old zero/empty fallbacks in that case.
+ */
+store_state: StoreState, sources: number, nodes: number, selected: string, core_state: CoreState,
+/**
+ * Compatibility flag. Only true confirms a matching running service.
+ */
+core_running: boolean, applied: boolean, vm_running: boolean, vm_state: VmState,
 /**
  * Some(true/false) when the setup-pinned fingerprint exists and can be
  * compared with the current config; None means "unknown", never "clean".

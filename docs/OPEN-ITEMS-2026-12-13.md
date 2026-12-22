@@ -1,5 +1,27 @@
 # 待办与未决事项（2026-12-13 接手后核实）
 
+## 2026-12-22 更新
+
+以下为本轮核对的增量。后文保留当时的证据和决策，尤其是 D6 至 D12 与第三节的实机清单。操作步骤见[工作台安装与隐私说明](QUICKSTART.md#从工作台安装-agent)。
+
+| 项目 | 目前结论 | 仍需验证或决定 |
+|---|---|---|
+| 旧守护进程与运行版本 | 配置归属、守护进程代号与端口必须同时匹配。代理版本参与运行指纹且不触发重建。 | 旧记录无归属时，保存工作并从原配置正常停止，再升级。不得删记录强行复用。 |
+| 代理和钥匙串 | 代理未决记录由 `proxy-recover` 核对。键值迁移中断由 `keychain-migrate --resume` 比对原件、私有备份、已发布配置和实际键值。 | 文件替身已验。不同配置目录同名条目及外部写者仍需串行。给现有条目批量更名会影响其他环境，暂不自动迁移。还要做系统钥匙串拒绝授权、强杀和断电测试。 |
+| QEMU 停机观测 | 在并发第 67 轮复现。显式保留另一个套接字引用可稳定重现同类现象。改为独立子进程并验证最后一份引用释放后才判停机，250 轮复跑通过。 | 未捕获上一次偶发失败的内核时序。生产停机判据保持不变。 |
+| 共享目录、宿主凭据、审批 | QEMU 校验共享参数和路径，拒绝歧义记录。虚拟机及 SSH 进程过滤多家凭据和宿主遥测变量。身份与插件共用私有批条校验。 | 旧路径含逗号的实例不再启动。需在单独的 Linux KVM 和 macOS Lima 测试机核对实际挂载、权限、授权到期及断网。现有权限模型仍信任同一宿主用户。 |
+| Agent 入口 | 七种 CLI 可从面板按需下载。检查网络、避免重复点击、加来宾安装锁、复核命令及授权。工具链查询失败撤销旧记录。 | 需在 x86_64 和 arm64 新来宾分别完成首次下载、已安装复用、断线重试、登录和一次真实任务。动态脚本及后续依赖未全部锁版本。Gemini 可选扩展、Goose 的 bzip2 缺项和 15 分钟超时需实机覆盖。 |
+| 验收 | Linux 使用隔离 HOME、模拟凭据、回环、临时工具链及桌面开发包。 | 未做正式专项夜审、真实来宾隔离验收、两项在线代理测试、macOS 和桌面实机旅程。编译、模拟测试和独立读写复核均不能替代这些结论。 |
+| 其他未决 | 来源刷新部分成功的 CLI / HTTP 表达、同名来源按 ID 迁移、首启后清空来源的恢复路径仍需统一。 | 保留现有返回兼容性和存量记录。外部 Rust API 消费者、历史工具复现、平台 schema 与旧设计稿需单独审查。 |
+
+### 同期竞品与隐私依据
+
+[Claude Cage v0.2.7](https://github.com/Lee-xeo/Claude-Cage/releases/tag/v0.2.7) 与 [v0.2.8](https://github.com/Lee-xeo/Claude-Cage/releases/tag/v0.2.8) 重点包括个人安装保留、安装路径复查、网络预检、超时后留待确认和减少重复工作。[标签后的主分支更改](https://github.com/Lee-xeo/Claude-Cage/commit/39635e034e727c7e9c6b991c2ddec817d3ef013b) 还涉及前台窗口核对。本轮把这些原则用于来宾安装与结果确认。浏览器配置迁移、指定 VPN 网卡、资源上限、桌面前台确认和移动接续尚未实现等价功能，需单独设计授权范围与跨平台验收。
+
+[社区顾虑和官方数据边界](QUICKSTART.md#claude-code-隐私边界) 分列可选报告、反馈、主机名预检、本地记录与组织遥测。对宿主只清理进程继承，对来宾仅设置面板启动偏好。未经验证的服务端识别和处罚猜测不作为实现依据。
+
+## 历史基线
+
 接手后的全量清单，取代 `OPEN-ITEMS-2026-12-06.md`。每条都写明是「已核实的事实」
 还是「未验证的判断」。状态：✅ 已闭环 / 🟡 部分 / ❌ 未开始 / ⏸ 等业主决定。
 
@@ -722,7 +744,7 @@ serve 一层、测试；待第 14 轮复核）**
   `harness/state/SUMMARY-2026-12-14-r8.md`，findings 159 到 164 在同一分支）。F-156、F-157、F-158
   复核为「已修复且变异确认」。**第 9 轮已结束**（12-15 凌晨；提交 `33d052b` 在审计分支 `audit/2026-12-15-r9`，结论在该分支的
   `harness/state/SUMMARY-2026-12-15-r9.md`，findings 165 到 172 在同一分支；判词见第二节）。
-  **第 10 轮已结束**（12-15 凌晨；提交 `0d1e4cf` 在审计分支 `audit/2026-12-15-r10`，结论在该分支的 `harness/state/SUMMARY-2026-12-15-r10.md`，findings 173 到 177 在同一分支；判词见第二节）。任务书是 `docs/NIGHT-AUDIT-BRIEF-2026-12-15-R10.md`。**第 11 轮已结束**（12-15 上午；提交 `673020c` 在审计分支 `audit/2026-12-15-r11`，结论在该分支的 `harness/state/SUMMARY-2026-12-15-r11.md`，findings 178 到 182 在同一分支；判词见第二节）。任务书是 `docs/NIGHT-AUDIT-BRIEF-2026-12-15-R11.md`。**第 12 轮已结束**（12-15 上午；提交 `160d99c` 在审计分支 `audit/2026-12-15-r12`，结论在该分支的 `harness/state/SUMMARY-2026-12-15-r12.md`，findings 183 在同一分支；判词见第二节）。任务书是 `docs/NIGHT-AUDIT-BRIEF-2026-12-15-R12.md`。**第 13 轮在审**（12-15 上午开始；钉在 `6cea56c`，分支 `audit/2026-12-15-r13`，findings 从 184 起，结论会写在该分支的 `harness/state/SUMMARY-2026-12-15-r13.md`）。范围是 F-183 的修复和生命周期请求的接缝（`564bac4`），加上 P1 的终端 resize 控制帧（`6d96e23`）；任务书是 `docs/NIGHT-AUDIT-BRIEF-2026-12-15-R13.md`。在它报告之前，这些修复都算「待夜审」。
+  **第 10 轮已结束**（12-15 凌晨；提交 `0d1e4cf` 在审计分支 `audit/2026-12-15-r10`，结论在该分支的 `harness/state/SUMMARY-2026-12-15-r10.md`，findings 173 到 177 在同一分支；判词见第二节）。**第 11 轮已结束**（12-15 上午；提交 `673020c` 在审计分支 `audit/2026-12-15-r11`，结论在该分支的 `harness/state/SUMMARY-2026-12-15-r11.md`，findings 178 到 182 在同一分支；判词见第二节）。**第 12 轮已结束**（12-15 上午；提交 `160d99c` 在审计分支 `audit/2026-12-15-r12`，结论在该分支的 `harness/state/SUMMARY-2026-12-15-r12.md`，findings 183 在同一分支；判词见第二节）。**第 13 轮在审**（12-15 上午开始；钉在 `6cea56c`，分支 `audit/2026-12-15-r13`，findings 从 184 起，结论会写在该分支的 `harness/state/SUMMARY-2026-12-15-r13.md`）。范围是 F-183 的修复和生命周期请求的接缝（`564bac4`），加上 P1 的终端 resize 控制帧（`6d96e23`）。第 4 至 13 轮任务书已[归档](README.md)。在它报告之前，这些修复都算「待夜审」。
   主会话交去的证据在本机 `/tmp/creance-j1-1213/evidence/`（已脱敏，重启会丢）：`ci-*.log`、
   各份时间线、变异 `mutation-r8/` 到 `mutation-r15/`。12-15 凌晨那批（F-165 到 F-172）：`wire-n10.sh`、`core-start.sh`，`wire-n10-n10.log`（第一版形态，修好之后会把好的通路报成 `slow`）、`wire-n10-n10b.log`（第二版形态，暴露了「修复之后立刻探针」）、`wire-n10-n10d.log`（最终版，五种故障）、`wire-n10-restopper.log`（D11）、`core-start-n10c.log`（逐秒采样两轮）、`wire-n10-base.log`（旧版对照）、`ci-r15.log`；P1 三个端点那批（`8163b22`）：`p1r2.sh`、`p1r2-p1r2c.log`、`p1r2-p1r2d.log`、`ci-r16c.log`；第 10 轮那批（`4f137fe`）：`wire-n11.sh`、`wire-n11-n11.log`、
   `wire-n11-n11old.log`、`mutation-r16/`、`ci-r17.log`；第 11 轮那批（`a07aa24`）：`n12.sh`、`n12-n12.log`、`n12-n11.log`、`mutation-r17/`、`ci-r18.log`；终端 resize 那批（`6d96e23`，另有只动测试的 `31d6a7a`）：`p1r3.sh`、`p1r3.py`、`p1r3-p1r3.log`、`p1r3-old.log`、`mutation-r18/`、`ci-r20.log`（红：gate 的两条测试抢在自己的证据前面）、`ci-r21.log`（绿）；第 12 轮那批（`564bac4`）：`n13.sh`、`n13.py`、`n13-old.log`、`n13-new.log`、`loop.sh`、`loop-creance-n13.log`、`mutation-r19/`、`ci-r22.log`（探测脚本出错的几遍也留着：`n13-old-first.log`、`n13-old-second.log`、`n13-new-refused.log`、`n13-old-tailonly.log`、`n13-new-tailonly.log`）；第 13 轮那批（`6750b66`）：`n14.sh`、`n14.py`、`n14-old.log`、`n14-new.log`、`n14-newB.log`、`n14-oldF.log`、`n14-newF.log`、`n14-ssh-fds.py`、`n14-ssh-fds.log`、`mutation-r20/`、`ci-r23.log`、`ci-r24.log`；托管 CI 那批（只动测试）：`ci-r25.log`、`ci-r26.log`；第 10 轮审计自己的变异在审计分支的 `harness/tools/r27-delta-f1da8a1/`，第 11 轮的在 `harness/tools/r28-delta-748dba2/`，第 12 轮的在 `harness/tools/r29-delta-4ba31ed/`；对照用的二进制副本 `creance-n9b`、`creance-n10a`、`creance-n10b`、`creance-n10`、`creance-p1r2`、`creance-n11`、`creance-n12`、`creance-n13`、`creance-n14`。

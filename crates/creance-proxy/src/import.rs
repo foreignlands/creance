@@ -56,9 +56,14 @@ fn precheck_depth(data: &[u8]) -> Result<(), String> {
             continue;
         }
         if in_single {
-            if b == b'\'' {
-                // Either closes the scalar or is the first half of ''.
-                in_single = data.get(i + 1) != Some(&b'\'');
+            if prev_escape {
+                prev_escape = false;
+            } else if b == b'\'' {
+                if data.get(i + 1) == Some(&b'\'') {
+                    prev_escape = true;
+                } else {
+                    in_single = false;
+                }
             }
             continue;
         }
@@ -978,6 +983,20 @@ mod adversarial_tests {
         long_line.extend(b"]");
         let err = parse_nodes(&long_line, "src").unwrap_err();
         assert!(err.contains("超长单行"), "{err}");
+    }
+
+    #[test]
+    fn single_quote_closes_before_following_structure() {
+        for scalar in ["''", "'name'", "'name''s'", "'a''''b'"] {
+            let yaml = format!("name: {scalar}\nitems: {}", "[".repeat(129));
+            assert!(
+                precheck_depth(yaml.as_bytes())
+                    .unwrap_err()
+                    .contains("嵌套过深")
+            );
+        }
+        let yaml = format!("name: 'a''{}'\nitems: []", "[".repeat(129));
+        precheck_depth(yaml.as_bytes()).unwrap();
     }
 
     #[test]

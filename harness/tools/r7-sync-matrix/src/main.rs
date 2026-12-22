@@ -1,11 +1,10 @@
-//! R7 探针主程序：四个假设各一组断言。全部走真实库函数（Gate::start /
+//! R7 探针主程序：三个假设各一组断言。全部走真实库函数（Gate::start /
 //! GateClient / config::write_private_config），不做逻辑复刻。
 //! 退出码：0 = 全部观测与预测一致；非 0 = 存在偏离（无论方向都记录）。
 
-use creance_gate::gate::{Gate, GateClient, GateRecord};
+use creance_gate::gate::{active_daemon, Gate, GateRecord};
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
-use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 static FAILURES: AtomicUsize = AtomicUsize::new(0);
@@ -28,19 +27,6 @@ fn finished() -> i32 {
         println!("probe: {n} deviation(s)");
         1
     }
-}
-
-/// gate-daemon 兜底：spawn_daemon 若未去重会以当前 exe 重入；探针必须
-/// 能扮演守护而不是递归自身。
-fn maybe_daemon() -> bool {
-    let args: Vec<String> = std::env::args().collect();
-    if args.len() >= 2 && args[1] == "gate-daemon" {
-        let code = creance_gate::gate::run_daemon(
-            &args[2], &args[3], &args[4], &args[5], args[6].parse().unwrap_or(17896),
-        );
-        std::process::exit(code);
-    }
-    false
 }
 
 struct Rig {
@@ -113,7 +99,7 @@ impl Drop for Rig {
 }
 
 fn open_gate(rig: &Rig, record: &GateRecord) {
-    let client = GateClient::open(&rig.instance_dir).unwrap();
+    let client = active_daemon(&rig.profile, &rig.config_path, &rig.instance_dir).unwrap().unwrap();
     client.begin_check().unwrap();
     let status = client.status().unwrap();
     let now = std::time::SystemTime::now()
@@ -195,7 +181,7 @@ fn write_config(rig: &Rig, policy: Option<creance_vm::exit_policy::Policy>, bump
         config.exit_policy = p;
     }
     if bump_revision {
-        // 真实形态：select_and_apply 同时落 store 与 config（revision 成对）。
+        // 真实形态：选点 同时落 store 与 config（revision 成对）。
         let mut store = creance_proxy::load(&rig.profile).unwrap();
         store.revision = creance_proxy::token();
         creance_proxy::save(&rig.profile, &store).unwrap();
@@ -229,7 +215,7 @@ fn h1_h2_sync_anchor_matrix() {
             }),
             false,
         );
-        let client = GateClient::open(&rig.instance_dir).unwrap();
+        let client = active_daemon(&rig.profile, &rig.config_path, &rig.instance_dir).unwrap().unwrap();
         let sync = client.sync_proxy_revision();
         let (_, st) = get_status(&record).unwrap();
         match &sync {
@@ -269,7 +255,7 @@ fn h1_h2_sync_anchor_matrix() {
             }),
             true, // revision bump（store+config 成对）
         );
-        let client = GateClient::open(&rig.instance_dir).unwrap();
+        let client = active_daemon(&rig.profile, &rig.config_path, &rig.instance_dir).unwrap().unwrap();
         let sync = client.sync_proxy_revision();
         let (_, st) = get_status(&record).unwrap();
         check(
@@ -319,7 +305,7 @@ fn h1_h2_sync_anchor_matrix() {
             }),
             false,
         );
-        let client = GateClient::open(&rig.instance_dir).unwrap();
+        let client = active_daemon(&rig.profile, &rig.config_path, &rig.instance_dir).unwrap().unwrap();
         let sync = client.sync_proxy_revision();
         let (_, st) = get_status(&record).unwrap();
         match &sync {
@@ -341,7 +327,7 @@ fn h1_h2_sync_anchor_matrix() {
     {
         let record = rig.handle.as_ref().unwrap().record.clone();
         open_gate(&rig, &record);
-        let client = GateClient::open(&rig.instance_dir).unwrap();
+        let client = active_daemon(&rig.profile, &rig.config_path, &rig.instance_dir).unwrap().unwrap();
         let sync = client.sync_proxy_revision();
         let (_, st) = get_status(&record).unwrap();
         check(
@@ -359,7 +345,7 @@ fn h1_h2_sync_anchor_matrix() {
         let mut config = creance_vm::config::load(&rig.config_path).unwrap();
         config.timezone = "Asia/Tokyo".to_owned();
         creance_vm::config::write_private_config(&rig.config_path, &config).unwrap();
-        let client = GateClient::open(&rig.instance_dir).unwrap();
+        let client = active_daemon(&rig.profile, &rig.config_path, &rig.instance_dir).unwrap().unwrap();
         let sync = client.sync_proxy_revision();
         let (_, st) = get_status(&record).unwrap();
         check(
@@ -385,7 +371,7 @@ fn h3_grant_time_matrix() {
         checks.insert(c.to_owned(), "passed".to_owned());
     }
     let grant = |created_at: serde_json::Value, include_field: bool, run: &str| -> String {
-        let client = GateClient::open(&rig.instance_dir).unwrap();
+        let client = active_daemon(&rig.profile, &rig.config_path, &rig.instance_dir).unwrap().unwrap();
         client.begin_check().unwrap();
         let status = client.status().unwrap();
         let mut report = serde_json::json!({
@@ -414,44 +400,8 @@ fn h3_grant_time_matrix() {
     check("t7 run_id 错 → 拒", grant(serde_json::json!(now), true, "some-other-gate").starts_with("409"), "");
 }
 
-// ---------------------------------------------------------------- H4
-
-fn h4_record_token_rewrite() {
-    println!("H4 record token 字段外部改写：403 死锁与自愈面（真实 gate）");
-    let rig = prepare("token-rewrite");
-    let handle = rig.handle.as_ref().unwrap();
-    let record_path = Path::new(&rig.instance_dir).join("cage-gate.json");
-
-    // 外部改写：同 run_id 同 socket，只换 token。
-    let mut evil = handle.record.clone();
-    evil.token = creance_proxy::token();
-    let bytes = serde_json::to_vec(&evil).unwrap();
-    std::fs::write(&record_path, &bytes).unwrap();
-
-    let (code, _) = get_status(&evil).unwrap();
-    check("r1 改写后新 token → 403（服务端认内存旧 token）", code == "403", &code);
-    let (code2, _) = get_status(&handle.record).unwrap();
-    check("r2 原 token（客户端侧已不可见）此刻仍 200", code2 == "200", &code2);
-
-    // 自愈面 1：spawn_daemon 的 up 去重——record 存在且 serving → 直接 Ok，
-    // 不重生守护，死锁不修。
-    let deduped = creance_gate::gate::spawn_daemon(
-        &rig.profile, "r7-probe", &rig.config_path, &rig.instance_dir, 17896,
-    );
-    check("r3 up 去重放行（spawn_daemon=Ok，死锁不修）", deduped.is_ok(), &format!("{deduped:?}"));
-    let (code3, _) = get_status(&evil).unwrap();
-    check("r4 up 后仍 403（无自愈）", code3 == "403", &code3);
-
-    // 自愈面 2：stop 的 close_and_remove 删 record → 守护退场（无守护战争）。
-    let _ = creance_gate::gate::close_and_remove(&rig.profile, &rig.instance_dir, 17896);
-    let gone = !record_path.exists();
-    check("r5 stop 路径删 record（唯一自愈门）", gone, "");
-}
-
 fn main() {
-    maybe_daemon();
     h1_h2_sync_anchor_matrix();
     h3_grant_time_matrix();
-    h4_record_token_rewrite();
     std::process::exit(finished());
 }

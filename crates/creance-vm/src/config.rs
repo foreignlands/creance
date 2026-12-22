@@ -15,7 +15,7 @@ pub const CONFIG_ENV: &str = "CLAUDE_CAGE_CONFIG";
 pub const CONFIG_ENV_NEW: &str = "CREANCE_CONFIG";
 
 /// The default limit for reading a configuration file.
-const MAX_CONFIG_SIZE: u64 = 64 << 10;
+pub const MAX_CONFIG_SIZE: u64 = 64 << 10;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -85,15 +85,56 @@ pub fn config_path() -> String {
             return p;
         }
     }
-    let home = crate::paths::home();
+    default_path(&crate::paths::home())
+}
+
+/// A journal can briefly exist without a live config file. Never fall
+/// through to another environment while a switch is incomplete.
+pub const IDENTITY_JOURNAL: &str = "state/identity-switch";
+
+pub fn identity_pending(profile: &std::path::Path) -> bool {
+    !matches!(profile.join(IDENTITY_JOURNAL).symlink_metadata(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+}
+
+/// Both files and the external credential must agree before ordinary use.
+pub const PROXY_JOURNAL: &str = "proxy/pending-revision";
+pub const PROXY_RECOVERY: &str =
+    "代理变更尚未确认。请保留原文件，使用同一配置运行 creance proxy-recover。";
+
+pub fn proxy_pending(profile: &std::path::Path) -> bool {
+    !matches!(profile.join(PROXY_JOURNAL).symlink_metadata(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+}
+
+pub fn require_proxy_settled(profile: &std::path::Path) -> Result<(), String> {
+    if proxy_pending(profile) {
+        return Err(PROXY_RECOVERY.into());
+    }
+    Ok(())
+}
+
+fn config_parent(path: &str) -> &std::path::Path {
+    std::path::Path::new(path)
+        .parent()
+        .unwrap_or(std::path::Path::new("."))
+}
+
+fn default_path(home: &str) -> String {
     // Prefer the creance home; fall back to the legacy cage profile so an
     // existing environment keeps working untouched.
-    let modern = crate::paths::join(&home, ".creance/config.json");
-    if std::path::Path::new(&modern).exists() {
+    let modern = crate::paths::join(home, ".creance/config.json");
+    if std::path::Path::new(&modern).exists()
+        || identity_pending(&std::path::Path::new(home).join(".creance"))
+        || proxy_pending(&std::path::Path::new(home).join(".creance"))
+    {
         return modern;
     }
-    let legacy = crate::paths::join(&home, ".claude-cage/config.json");
-    if std::path::Path::new(&legacy).exists() {
+    let legacy = crate::paths::join(home, ".claude-cage/config.json");
+    if std::path::Path::new(&legacy).exists()
+        || identity_pending(&std::path::Path::new(home).join(".claude-cage"))
+        || proxy_pending(&std::path::Path::new(home).join(".claude-cage"))
+    {
         return legacy;
     }
     modern
@@ -102,6 +143,7 @@ pub fn config_path() -> String {
 /// Loads and validates the profile at `path`. The exit policy is normalized
 /// before validation, matching what a later fingerprint sees.
 pub fn load(path: &str) -> Result<Config, String> {
+    require_proxy_settled(config_parent(path))?;
     let file =
         std::fs::File::open(path).map_err(|e| format!("cannot read cage configuration: {e}"))?;
     let mut buf = Vec::new();
@@ -109,12 +151,18 @@ pub fn load(path: &str) -> Result<Config, String> {
         .take(MAX_CONFIG_SIZE + 1)
         .read_to_end(&mut buf)
         .map_err(|_| "invalid cage JSON configuration".to_owned())?;
+    require_proxy_settled(config_parent(path))?;
+    decode(&buf)
+}
+
+/// Validate the same settings from a portable archive without materializing
+/// a profile or resolving any keychain references.
+pub fn decode(buf: &[u8]) -> Result<Config, String> {
     if buf.len() as u64 > MAX_CONFIG_SIZE {
         return Err("invalid cage JSON configuration".to_owned());
     }
-    let text = String::from_utf8(buf).map_err(|_| "invalid cage JSON configuration".to_owned())?;
     let mut config: Config =
-        serde_json::from_str(&text).map_err(|_| "invalid cage JSON configuration".to_owned())?;
+        serde_json::from_slice(buf).map_err(|_| "invalid cage JSON configuration".to_owned())?;
     config.exit_policy = config.exit_policy.normalized();
     // 首次配置友好（0.8.3 实测发现）：缺省字段用语义默认值补齐而
     // 非报错死路——空 timezone=auto（跟随出口，本就是设计语义），
@@ -175,8 +223,8 @@ impl Config {
         crate::secret::resolve(&self.approval_bot_token)
     }
 
-    /// The identity of this configuration as far as running environments are
-    /// concerned: any change requires a stop first.
+    /// A live running record must match this digest. A gate can publish a
+    /// new record after revoking the old grant and validating the new route.
     pub fn fingerprint(&self) -> String {
         let mut normalized = self.clone();
         // F-BIND（0.9.2 全链验证发现）：exit_policy 是纯宿主侧政策——
@@ -186,10 +234,9 @@ impl Config {
         // 政策变化的安全性由 daemon 的 revision 复检 + 关闸机制保证，
         // 不需要运行记录锁这把钝刀。
         normalized.exit_policy = crate::exit_policy::Policy::default();
-        // 同理 proxy_revision：select 节点是 workbench 的常规运行时
-        // 操作，revision 每次 select 都变。节点变更的安全性由 daemon
-        // 的 proxy-revision 同步机制保证（adopted 即关闸重检，F-036），
-        // guest 本身不感知 revision——锁运行环境纯属误伤正常流。
+        // Keep proxy_revision in the running digest. A consistent store
+        // and config can precede adoption by the daemon, even when both
+        // routes use the same endpoint. Older records use this same digest.
         // 名称是业主给环境起的名字：客体感知不到，改名不该锁住运行中的环境。
         normalized.name.clear();
         let b = serde_json::to_vec(&normalized).expect("config serializes");
@@ -213,12 +260,21 @@ impl Config {
     }
 }
 
-/// Atomically writes a validated configuration as a private file.
-pub fn write_private_config(path: &str, config: &Config) -> Result<(), String> {
+/// Preflight exactly the bytes a configuration writer will publish.
+pub fn encode(config: &Config) -> Result<Vec<u8>, String> {
     config.validate()?;
     let mut bytes = serde_json::to_vec_pretty(config).map_err(|e| e.to_string())?;
     bytes.push(b'\n');
-    crate::write_private_atomic(path, &bytes)
+    if bytes.len() as u64 > MAX_CONFIG_SIZE {
+        return Err("配置文件超过大小上限，已保留原配置。".into());
+    }
+    Ok(bytes)
+}
+
+/// Atomically writes a validated configuration as a private file.
+pub fn write_private_config(path: &str, config: &Config) -> Result<(), String> {
+    require_proxy_settled(config_parent(path))?;
+    crate::write_private_atomic(path, &encode(config)?)
 }
 
 /// 审批通道凭据必须成对出现；token 形如 `123456:ABC…`（BotFather 发放），
@@ -316,8 +372,36 @@ fn is_alpha_group(s: &str) -> bool {
 mod tests {
     use super::*;
 
+    #[test]
+    fn interrupted_switch_does_not_select_an_unrelated_default_profile() {
+        let home = std::env::temp_dir().join(format!("home-{}", crate::token()));
+        let current = home.join(".creance");
+        let legacy = home.join(".claude-cage");
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::write(legacy.join("config.json"), b"legacy").unwrap();
+        let selected = || std::path::PathBuf::from(default_path(home.to_str().unwrap()));
+        assert_eq!(selected(), legacy.join("config.json"));
+        std::fs::create_dir_all(current.join("state/identity-switch/previous")).unwrap();
+        assert_eq!(selected(), current.join("config.json"));
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
     fn good() -> Config {
         default_config()
+    }
+
+    #[test]
+    fn writers_never_publish_more_than_the_reader_accepts() {
+        let dir = std::env::temp_dir().join(crate::token());
+        let path = dir.join("config.json");
+        let name = path.to_str().unwrap();
+        let mut cfg = default_config();
+        write_private_config(name, &cfg).unwrap();
+        let original = std::fs::read(name).unwrap();
+        cfg.proxy_revision = "x".repeat(MAX_CONFIG_SIZE as usize);
+        assert!(write_private_config(name, &cfg).is_err());
+        assert_eq!(std::fs::read(name).unwrap(), original);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -465,6 +549,42 @@ mod tests {
             load(path.to_str().unwrap()).unwrap().fingerprint()
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn running_fingerprint_guards_each_setting_even_when_the_guest_stamp_matches() {
+        let mut base = default_config();
+        base.proxy_revision = "initial".into();
+        base.control_transport = crate::control::ControlTransport::Vsock;
+        base.approval_bot_token = "keychain:test-approval".into();
+        base.approval_chat_id = "123".into();
+        base.validate().unwrap();
+        let check = |guest_changes: bool, change: fn(&mut Config)| {
+            let mut updated = base.clone();
+            change(&mut updated);
+            updated.validate().unwrap();
+            assert_ne!(updated.fingerprint(), base.fingerprint());
+            assert_eq!(
+                updated.guest_fingerprint() != base.guest_fingerprint(),
+                guest_changes
+            );
+        };
+        check(false, |c| c.proxy_revision = "changed".into());
+        check(false, |c| c.proxy_url = "socks5://127.0.0.1:28701".into());
+        check(false, |c| c.dns_url = "https://1.0.0.1/dns-query".into());
+        check(false, |c| {
+            c.runtime_network = crate::runtime::RuntimeNetworkMode::None
+        });
+        check(false, |c| {
+            c.control_transport = crate::control::ControlTransport::Ip
+        });
+        check(false, |c| {
+            c.approval_bot_token = "keychain:test-other".into()
+        });
+        check(false, |c| c.approval_chat_id = "456".into());
+        check(true, |c| c.timezone = "auto".into());
+        check(true, |c| c.locale = "de_DE.UTF-8".into());
+        check(true, |c| c.browser_language = "de-DE".into());
     }
 
     #[test]

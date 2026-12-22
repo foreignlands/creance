@@ -9,8 +9,7 @@
 //! 对齐客体实况（F-153）：安装脚本把命令放在会话用户的主目录下
 //! （`~/.local/bin`、`~/.opencode/bin`），而客体里没有哪种 shell 的 PATH
 //! 带这些目录。检测和启动都先把它们放到 PATH 前面，否则装完了面板照样
-//! 说「未安装」。客体里也没有 npm、pip、pipx，靠它们安装的几条不提供安装，
-//! 如实写着为什么。
+//! 说「未安装」。新增条目也不依赖来宾预装 npm 或 pip。
 
 use serde::Serialize;
 
@@ -67,17 +66,50 @@ impl AgentEntry {
         }
     }
 
+    /// One guest-side critical section across clients and SSH timeouts.
+    /// Keep the directory descriptor open until the installer has returned.
+    /// A successful exit without a command on the launch PATH is a failure.
+    pub(crate) fn install_script(&self) -> String {
+        format!(
+            r#"{}set -eo pipefail
+umask 077
+mkdir -p "$HOME/.cache/creance"
+exec 9<"$HOME/.cache/creance"
+flock -n 9 || {{ echo 'creance: 安装忙或无法加锁，稍后重新检查' >&2; exit 1; }}
+if ( {} ) >/dev/null; then exit 0; fi
+work="$(mktemp -d "$HOME/.cache/creance/work.XXXXXXXX")"
+trap 'rm -rf -- "$work"' EXIT
+(
+cd "$work"
+{}
+) </dev/null
+( {} ) >/dev/null || {{ echo 'creance: 安装后找不到可执行命令，请检查安装目录' >&2; exit 1; }}
+"#,
+            creance_vm::toolchain::TRUSTED_PATH_PREAMBLE,
+            self.detect_script(),
+            self.install,
+            self.detect_script()
+        )
+    }
+
     /// 工作台终端最后执行的那一段（sh 源码）：在同一条 PATH 上找到命令，
     /// 然后 `exec`——shell 被替换掉，关掉终端就是结束它，后面不留东西。
     pub fn start(&self) -> String {
-        match self.path_assignment() {
-            Some(path) => format!("{path}; exec {}", self.launch),
-            None => format!("exec {}", self.launch),
-        }
+        // Official, per-process preferences. Do not change the user's
+        // settings, managed policy, security checks or update channel.
+        let privacy = if self.id == "claude-code" {
+            "export DISABLE_TELEMETRY=1 DISABLE_ERROR_REPORTING=1 DISABLE_FEEDBACK_COMMAND=1 CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1 CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1; "
+        } else {
+            ""
+        };
+        let path = self
+            .path_assignment()
+            .map_or_else(String::new, |p| format!("{p}; "));
+        format!("{path}{privacy}exec {}", self.launch)
     }
 }
 
-/// An installer is fetched before it runs, and has to be a script before
+/// Vendor scripts are fetched before they run and checked for a shell header before
 /// bash sees it: on an intercepting network an installer URL answered with
 /// a web page, which the old `curl … | bash` ran word for word (S1). Each
 /// install downloads into a file of its own and takes it away however it
@@ -92,41 +124,46 @@ impl AgentEntry {
 /// the session user choose which network error it was shown. What the
 /// installer script runs inside itself is that script's own business and
 /// cannot be sealed from here.
-macro_rules! installer {
+macro_rules! download {
     ($url:literal) => {
         concat!(
             "mkdir -p \"$HOME/.cache/creance\" && ",
             "f=\"$(mktemp \"$HOME/.cache/creance/install.XXXXXXXX\")\" && ",
             "trap 'rm -f \"$f\"' EXIT && ",
-            "curl -q --noproxy '*' -fsSL --connect-timeout 30 -m 120 -o \"$f\" ", $url, " && ",
-            "{ head -n 1 \"$f\" | grep -q \"^#!\" || ",
-            "{ echo \"creance: 安装地址返回的不是脚本，已拒绝执行\" >&2; false; }; } && ",
-            "bash \"$f\""
+            "curl -q --noproxy '*' -fsSL --proto '=https' --proto-redir '=https' ",
+            "--max-filesize 67108864 --connect-timeout 30 -m 120 -o \"$f\" ",
+            $url
         )
     };
 }
 
-/// Stands in front of an installer whose package needs something the
-/// guest may not have, on the architectures where its package is built
-/// that way: says what is missing and stops, instead of letting the
-/// installer fail further down in words that read like a network problem
-/// (F-163).
-macro_rules! needs_on {
-    ($what:literal, $architectures:literal, $said:literal, $install:expr) => {
+macro_rules! shell_installer {
+    ($url:literal) => {
         concat!(
-            "case \"$(uname -m)\" in ",
-            $architectures,
-            ") ",
-            "command -v ",
-            $what,
-            " >/dev/null 2>&1 || ",
-            "{ echo \"creance: ",
-            $said,
-            "\" >&2; exit 1; } ;; esac && ",
-            $install,
+            download!($url),
+            r#" && { head -n 1 "$f" | grep -Eq '^#![[:blank:]]*(/bin/(ba)?sh|/usr/bin/env (ba)?sh)[[:space:]]*$' ||
+{ echo 'creance: 安装地址返回的不是 shell 脚本，已拒绝执行' >&2; false; }; } && bash "$f""#
         )
     };
 }
+
+// Official npm bundle, including its JS chunks. No package manager or
+// postinstall hooks. Publish one link only after verifying the entire tarball.
+// The destination may be a personal install, even a dangling link.
+const GEMINI_INSTALL: &str = concat!(
+    r#"node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 20 ? 0 : 1)' ||
+{ echo 'creance: Gemini CLI 需要 Node.js 20 或更高版本' >&2; exit 1; }
+"#,
+    download!("https://registry.npmjs.org/@google/gemini-cli/-/gemini-cli-0.74.1.tgz"),
+    r#" && printf '%s  %s\n' 12d15ca4ec5e94022ef7a82ea18328beb3c785d3cdb5fc1c42504f84bf2ae412 "$f" | sha256sum -c - ||
+{ echo 'creance: Gemini 下载或校验失败，已拒绝执行' >&2; exit 1; }
+mkdir -p "$HOME/.local/bin" "$HOME/.local/share/creance"
+d="$(mktemp -d "$HOME/.local/share/creance/gemini.XXXXXXXX")"
+if tar --no-same-owner -xzf "$f" -C "$d" && test -x "$d/package/bundle/gemini.js" &&
+   ln -sT "$d/package/bundle/gemini.js" "$HOME/.local/bin/gemini"; then exit 0; fi
+rm -rf -- "$d"
+exit 1"#
+);
 
 /// 首期内置注册表。核实口径（2026-11-27 联网核实）：
 /// 全部开源或有官方 Linux 渠道；star 数为那时值。
@@ -136,9 +173,9 @@ pub const REGISTRY: &[AgentEntry] = &[
         name: "Claude Code",
         kind: "cli",
         detect: "which claude",
-        install: installer!("https://claude.ai/install.sh"),
+        install: shell_installer!("https://claude.ai/install.sh"),
         launch: "claude",
-        note: "官方 CLI；OAuth 授权走内置浏览器通道",
+        note: "面板启动默认关闭可选遥测、错误报告与反馈。模型请求仍会外发。",
         home_bins: LOCAL_BIN,
     },
     AgentEntry {
@@ -146,10 +183,9 @@ pub const REGISTRY: &[AgentEntry] = &[
         name: "Codex CLI",
         kind: "cli",
         detect: "which codex",
-        // The guest has node but no npm: this command could only fail.
-        install: "",
+        install: shell_installer!("https://chatgpt.com/codex/install.sh"),
         launch: "codex",
-        note: "开源（openai/codex）。环境里没有 npm，面板装不了",
+        note: "OpenAI 官方独立安装器，无需 npm",
         home_bins: LOCAL_BIN,
     },
     AgentEntry {
@@ -157,7 +193,10 @@ pub const REGISTRY: &[AgentEntry] = &[
         name: "opencode",
         kind: "cli",
         detect: "which opencode",
-        install: installer!("https://opencode.ai/install"),
+        install: concat!(
+            shell_installer!("https://opencode.ai/install"),
+            " --no-modify-path"
+        ),
         launch: "opencode",
         note: "开源（sst/opencode）",
         home_bins: &[OPENCODE_BIN, creance_vm::toolchain::AGENT_HOME_BIN],
@@ -167,9 +206,9 @@ pub const REGISTRY: &[AgentEntry] = &[
         name: "Gemini CLI",
         kind: "cli",
         detect: "which gemini",
-        install: "",
+        install: GEMINI_INSTALL,
         launch: "gemini",
-        note: "开源（google-gemini/gemini-cli）。只经 npm 发行，环境里没有 npm——装不了",
+        note: "Google 官方 CLI 0.74.1，校验下载摘要。需要 Node.js 20+，不含可选原生扩展。",
         home_bins: LOCAL_BIN,
     },
     AgentEntry {
@@ -177,10 +216,12 @@ pub const REGISTRY: &[AgentEntry] = &[
         name: "aider",
         kind: "cli",
         detect: "which aider",
-        // Neither pip nor pipx is in the guest.
-        install: "",
+        install: concat!(
+            r#"export UV_UNMANAGED_INSTALL="$HOME/.local/share/creance/aider-uv" UV_TOOL_DIR="$HOME/.local/share/creance/aider-tools" UV_TOOL_BIN_DIR="$HOME/.local/bin"; "#,
+            shell_installer!("https://aider.chat/install.sh")
+        ),
         launch: "aider",
-        note: "开源（paul-gauthier/aider）。要 pip 或 pipx，环境里都没有——装不了",
+        note: "Aider 官方安装器，使用独立 uv 目录按需下载 Python 3.12",
         home_bins: LOCAL_BIN,
     },
     AgentEntry {
@@ -188,21 +229,15 @@ pub const REGISTRY: &[AgentEntry] = &[
         name: "goose",
         kind: "cli",
         detect: "which goose",
-        // The repository moved, and its releases no longer carry
-        // install.sh (2026-12-14: a 404 where the panel pointed). Its
-        // Linux arm64 package is a .tar.bz2 and the guest has no bzip2
-        // (2026-12-14, on a real guest): said before the installer
-        // starts, naming what is missing.
-        install: needs_on!(
-            "bzip2",
-            "aarch64|arm64",
-            "goose 的 arm64 安装包是 .tar.bz2，解包要 bzip2，这个环境里没有——装不了",
-            installer!(
+        install: concat!(
+            "command -v bzip2 >/dev/null || { echo 'creance: Goose 的 Linux 安装包需要 bzip2' >&2; exit 1; }; ",
+            "export CONFIGURE=false; ",
+            shell_installer!(
                 "https://github.com/aaif-goose/goose/releases/latest/download/download_cli.sh"
             )
         ),
         launch: "goose",
-        note: "开源（aaif-goose/goose，原 block/goose）。arm64 的环境里没有 bzip2 就装不了",
+        note: "Linux 需要 bzip2。安装后首次启动时再配置。",
         home_bins: LOCAL_BIN,
     },
     AgentEntry {
@@ -244,7 +279,10 @@ pub const REGISTRY: &[AgentEntry] = &[
         name: "Kiro CLI",
         kind: "cli",
         detect: "which kiro-cli",
-        install: installer!("https://cli.kiro.dev/install"),
+        install: concat!(
+            shell_installer!("https://cli.kiro.dev/install"),
+            " --no-modify-path"
+        ),
         launch: "kiro-cli",
         note: "亚马逊官方 CLI；Linux glibc 2.34+ / musl 有官方安装器（2026-12 核实）",
         home_bins: LOCAL_BIN,
@@ -327,6 +365,143 @@ mod tests {
     }
 
     #[test]
+    fn panel_can_install_seven_clis_without_an_existing_package_manager() {
+        for id in [
+            "claude-code",
+            "codex",
+            "opencode",
+            "gemini-cli",
+            "aider",
+            "goose",
+            "kiro",
+        ] {
+            let a = find(id).unwrap();
+            assert!(a.install.contains("https://"), "{id} is unavailable");
+        }
+    }
+
+    #[test]
+    fn claude_panel_launch_reduces_optional_reporting_only_for_claude() {
+        let home = scratch_home("privacy");
+        let bin = home.join(".local/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        for id in ["claude-code", "codex"] {
+            let agent = find(id).unwrap();
+            executable(&bin.join(agent.launch), "#!/bin/sh\n/usr/bin/env\n");
+            let out = std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(agent.start())
+                .env_clear()
+                .env("HOME", &home)
+                .env("PATH", "/usr/bin:/bin")
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            let vars = said(&out);
+            for opt in [
+                "DISABLE_TELEMETRY",
+                "DISABLE_ERROR_REPORTING",
+                "DISABLE_FEEDBACK_COMMAND",
+                "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY",
+                "CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL",
+            ] {
+                assert_eq!(
+                    vars.lines().any(|s| s == format!("{opt}=1")),
+                    id == "claude-code",
+                    "{id}: {opt}"
+                );
+            }
+            assert!(!vars.contains("DISABLE_AUTOUPDATER"));
+        }
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn agent_install_requires_a_real_command_and_preserves_personal_installs() {
+        let home = scratch("postcondition");
+        let agent = find("claude-code").unwrap();
+        let script = agent.install_script().replace(
+            creance_vm::toolchain::TRUSTED_PATH_PREAMBLE,
+            "export PATH=\"$HOME/bin:/usr/bin:/bin\"\n",
+        );
+        let run = |payload: &str| {
+            start_install(&home, payload, &script)
+                .wait_with_output()
+                .unwrap()
+        };
+        let empty = run("#!/bin/sh\nexit 0");
+        assert!(!empty.status.success(), "no installed command");
+        let ok = run(
+            "#!/bin/sh\nmkdir -p \"$HOME/.local/bin\"\ntouch \"$HOME/.local/bin/claude\"\nchmod +x \"$HOME/.local/bin/claude\"",
+        );
+        assert!(
+            ok.status.success(),
+            "{:?}",
+            String::from_utf8_lossy(&ok.stderr)
+        );
+        assert!(run("FAIL").status.success(), "must skip a second download");
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn agent_install_lock_survives_another_panel_and_gemini_publishes_only_a_verified_bundle() {
+        use sha2::Digest;
+        let home = scratch("gemini-bundle");
+        let package = home.join("package/bundle");
+        std::fs::create_dir_all(&package).unwrap();
+        executable(&package.join("gemini.js"), "#!/bin/sh\necho fixture\n");
+        let archive = home.join("fixture.tgz");
+        assert!(
+            std::process::Command::new("tar")
+                .current_dir(&home)
+                .args(["-czf", "fixture.tgz", "package"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let sha = hex::encode(sha2::Sha256::digest(std::fs::read(archive).unwrap()));
+        let agent = find("gemini-cli").unwrap();
+        let script = agent.install_script();
+        assert!(script.starts_with(creance_vm::toolchain::TRUSTED_PATH_PREAMBLE));
+        let script = script.replace(
+            creance_vm::toolchain::TRUSTED_PATH_PREAMBLE,
+            "export PATH=\"$HOME/bin:/usr/bin:/bin\"\n",
+        );
+        executable(
+            &home.join("bin/curl"),
+            "#!/bin/sh\nwhile [ $# -gt 0 ] && [ \"$1\" != -o ]; do shift; done\ncp \"$HOME/fixture.tgz\" \"$2\"\n",
+        );
+        std::fs::remove_file(home.join("bin/flock")).unwrap();
+        let run = |s: &str| start_install(&home, "", s).wait_with_output().unwrap();
+        let link = home.join(".local/bin/gemini");
+        let pin = script
+            .split_whitespace()
+            .find(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+            .unwrap();
+        let valid = script.replace(pin, &sha);
+        assert!(!run(&script).status.success());
+        assert!(!link.exists());
+        let lock = std::fs::File::open(home.join(".cache/creance")).unwrap();
+        fs4::FileExt::try_lock(&lock).unwrap();
+        assert!(!run(&valid).status.success());
+        assert!(!link.exists());
+        drop(lock);
+        let ok = run(&valid);
+        assert!(
+            ok.status.success(),
+            "{}",
+            String::from_utf8_lossy(&ok.stderr)
+        );
+        assert_eq!(
+            std::fs::read_to_string(&link).unwrap(),
+            "#!/bin/sh\necho fixture\n"
+        );
+        assert!(leftovers(&home).is_empty());
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
     fn nothing_the_guest_cannot_install_is_offered_for_install() {
         // F-153: the guest has node but no npm, and no pip, pipx or uv
         // (2026-12-14, on a real guest), and after provisioning there is no
@@ -340,11 +515,6 @@ mod tests {
                     a.id
                 );
             }
-        }
-        for not_installable in ["codex", "gemini-cli", "aider"] {
-            let a = find(not_installable).unwrap();
-            assert!(a.install.is_empty(), "{}", a.id);
-            assert!(a.note.contains("装不了"), "{}: {}", a.id, a.note);
         }
     }
 
@@ -522,6 +692,9 @@ mod tests {
         // found in the test above and still missed in the guest.
         let installers: &[(&str, &str)] = &[
             ("claude-code", ".local/bin"),
+            ("codex", ".local/bin"),
+            ("gemini-cli", ".local/bin"),
+            ("aider", ".local/bin"),
             ("opencode", ".opencode/bin"),
             ("goose", ".local/bin"),
             ("kiro", ".local/bin"),
@@ -594,66 +767,39 @@ mod tests {
     }
 
     #[test]
-    fn an_installer_that_needs_what_is_missing_says_so_before_it_starts() {
-        // F-163, executed. goose's Linux arm64 package is a .tar.bz2; on
-        // a real guest without bzip2 the installer died inside tar and the
-        // panel blamed the network. The guard stands in for any such
-        // installer: on the architectures named, with the tool missing, it
-        // says what is missing and nothing runs; otherwise it steps aside.
-        let dir = scratch("needs-on");
-        let bin = dir.join("bin");
-        std::fs::create_dir_all(&bin).unwrap();
-        let stand_in = |name: &str, body: &str| {
-            use std::os::unix::fs::PermissionsExt as _;
-            let path = bin.join(name);
-            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        };
-        let run = |arch: &str, bzip2: bool| {
-            stand_in("uname", &format!("echo {arch}"));
-            let _ = std::fs::remove_file(bin.join("bzip2"));
-            if bzip2 {
-                stand_in("bzip2", "exit 0");
-            }
-            let guarded = needs_on!("bzip2", "aarch64|arm64", "缺 bzip2", "echo ran");
-            // Under bash, the way the workbench runs an install: `pipefail`
-            // is bash's, and `/bin/sh` on the Linux runner is dash.
-            std::process::Command::new("/bin/bash")
-                .args(["-c", &format!("set -eo pipefail; {guarded}")])
-                .env("PATH", &bin)
-                .output()
-                .unwrap()
-        };
-        // Only the stand-ins are on the PATH: the machine running the test
-        // has no say in whether bzip2 is there.
-        let said = run("aarch64", false);
-        assert!(!said.status.success(), "ran without bzip2");
-        assert_eq!(String::from_utf8_lossy(&said.stderr), "creance: 缺 bzip2\n");
-        assert!(said.stdout.is_empty(), "the installer ran");
-        let said = run("arm64", false);
-        assert!(!said.status.success(), "ran without bzip2");
-        let aside = run("aarch64", true);
-        assert!(aside.status.success(), "{:?}", aside.stderr);
-        assert_eq!(String::from_utf8_lossy(&aside.stdout), "ran\n");
-        let aside = run("x86_64", false);
-        assert!(aside.status.success(), "{:?}", aside.stderr);
-        assert_eq!(String::from_utf8_lossy(&aside.stdout), "ran\n");
-        let _ = std::fs::remove_dir_all(&dir);
+    fn goose_requires_bzip2_before_downloading_on_all_linux_guests() {
+        let goose = find("goose").unwrap();
+        let dir = scratch_home("no-bzip2");
+        let out = asked(goose.install, &dir, dir.as_os_str());
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("bzip2"));
+        assert!(goose.note.contains("bzip2"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
-    fn goose_is_guarded_where_its_package_needs_bzip2() {
-        // F-163. On a real arm64 guest (2026-12-14) goose's installer
-        // died inside tar for want of bzip2, and the entry did not say so.
-        let goose = find("goose").expect("goose");
-        assert!(
-            goose
-                .install
-                .starts_with("case \"$(uname -m)\" in aarch64|arm64) command -v bzip2 "),
-            "{}",
-            goose.install
+    fn goose_uses_an_isolated_noninteractive_linux_installer() {
+        let home = scratch("goose-env");
+        let agent = find("goose").unwrap();
+        let script = agent.install_script().replace(
+            creance_vm::toolchain::TRUSTED_PATH_PREAMBLE,
+            "export PATH=\"$HOME/bin:/usr/bin:/bin\"\n",
         );
-        assert!(goose.note.contains("bzip2"), "{}", goose.note);
+        let out = start_install(
+            &home,
+            r#"#!/bin/sh
+test "$CONFIGURE" = false || exit 2
+case "$PWD" in "$HOME/.cache/creance/"*) ;; *) exit 3;; esac
+mkdir -p "$HOME/.local/bin"
+touch "$HOME/.local/bin/goose"
+chmod +x "$HOME/.local/bin/goose""#,
+            &script,
+        )
+        .wait_with_output()
+        .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert!(leftovers(&home).is_empty());
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]
@@ -685,6 +831,8 @@ mod tests {
         let bzip2 = dir.join("bin/bzip2");
         std::fs::write(&bzip2, "#!/bin/sh\nexit 0\n").unwrap();
         std::fs::set_permissions(&bzip2, std::fs::Permissions::from_mode(0o755)).unwrap();
+        executable(&dir.join("bin/node"), "#!/bin/sh\nexit 0\n");
+        executable(&dir.join("bin/flock"), "#!/bin/sh\nexit 0\n");
         let curl = dir.join("bin/curl");
         std::fs::write(
             &curl,
@@ -761,7 +909,7 @@ mod tests {
             .iter()
             .filter(|a| a.install.contains("curl"))
             .collect();
-        assert_eq!(fetched_installers.len(), 4, "one per fetched installer");
+        assert_eq!(fetched_installers.len(), 7, "one per fetched installer");
         for agent in fetched_installers {
             let command = format!("set -eo pipefail; {}", agent.install);
             let run = |payload: &str| {
@@ -789,6 +937,16 @@ mod tests {
                 page.stderr
             );
             assert!(!marker.exists(), "{} ran what it was handed", agent.id);
+            // Only a pinned archive can install Gemini. Even a shell script
+            // must fail and must not leave a download or a command behind.
+            if agent.id == "gemini-cli" {
+                let bad = run(&format!("#!/bin/sh\ntouch '{}'", marker.display()));
+                assert!(!bad.status.success() && !marker.exists());
+                assert!(leftovers(&dir).is_empty());
+                assert!(!dir.join(".local/bin/gemini").exists());
+                continue;
+            }
+            assert!(!run("#!/usr/bin/python3\nexit 0").status.success());
             // A script runs...
             let script = run(&format!("#!/bin/sh\ntouch '{}'\n", marker.display()));
             assert!(
@@ -883,12 +1041,12 @@ mod tests {
             .iter()
             .filter(|a| a.install.contains("curl"))
             .collect();
-        assert_eq!(fetched.len(), 4, "one per fetched installer");
+        assert_eq!(fetched.len(), 7, "one per fetched installer");
         for agent in fetched {
             assert_eq!(agent.install.matches("curl ").count(), 1, "{}", agent.id);
             assert!(
                 agent.install.contains(
-                    "&& curl -q --noproxy '*' -fsSL --connect-timeout 30 -m 120 -o \"$f\" "
+                    "&& curl -q --noproxy '*' -fsSL --proto '=https' --proto-redir '=https' --max-filesize 67108864 --connect-timeout 30 -m 120 -o \"$f\" "
                 ),
                 "{}: {}",
                 agent.id,
@@ -977,7 +1135,8 @@ mod tests {
         .unwrap();
         let out = dir.join("downloaded");
         let run = |line: &str| {
-            let line = line.replace(
+            // A plain HTTP stand-in is allowed only in this test.
+            let line = line.replace("--proto '=https'", "--proto '=http'").replace(
                 "https://claude.ai/install.sh",
                 &format!("http://127.0.0.1:{port}/install.sh"),
             );

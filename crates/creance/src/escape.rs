@@ -59,14 +59,22 @@ pub fn host_probes(profile: &str, config_path: &str) -> Vec<Probe> {
                 .iter()
                 .map(|(k, _)| k.as_str())
                 .filter(|k| {
-                    matches!(
-                        *k,
-                        "HTTP_PROXY"
-                            | "HTTPS_PROXY"
-                            | "ALL_PROXY"
-                            | "ANTHROPIC_API_KEY"
-                            | "CLAUDE_CODE_OAUTH_TOKEN"
-                    )
+                    k.ends_with("_API_KEY")
+                        || k.starts_with("OTEL_")
+                        || matches!(
+                            *k,
+                            "ANTHROPIC_AUTH_TOKEN"
+                                | "GOOGLE_APPLICATION_CREDENTIALS"
+                                | "SSH_AUTH_SOCK"
+                                | "AWS_SECRET_ACCESS_KEY"
+                                | "GITHUB_TOKEN"
+                                | "GH_TOKEN"
+                                | "HTTP_PROXY"
+                                | "HTTPS_PROXY"
+                                | "ALL_PROXY"
+                                | "ANTHROPIC_API_KEY"
+                                | "CLAUDE_CODE_OAUTH_TOKEN"
+                        )
                 })
                 .collect();
             if leaks.is_empty() {
@@ -116,11 +124,11 @@ pub fn host_probes(profile: &str, config_path: &str) -> Vec<Probe> {
             match creance_vm::private::check_private_file(&gate_json) {
                 Err(e) => Outcome::Escaped(e.to_string()),
                 Ok(()) => {
-                    match creance_gate::gate::GateClient::open(&instance_dir)
-                        .and_then(|client| client.status())
-                    {
-                        Ok(_) => Outcome::Contained,
-                        Err(_) => Outcome::Escaped("gate record without a live daemon".to_owned()),
+                    match creance_gate::gate::active_daemon(profile, config_path, &instance_dir) {
+                        Ok(Some(_)) => Outcome::Contained,
+                        _ => Outcome::Escaped(
+                            "gate record without a verified live daemon".to_owned(),
+                        ),
                     }
                 }
             }

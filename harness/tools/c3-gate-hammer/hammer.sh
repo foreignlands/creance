@@ -37,7 +37,7 @@ FAILS=0
 r=0
 while [ "$r" -lt "$ROUNDS" ]; do
   r=$((r+1))
-  # 1) double-parallel raise (spawn_daemon race), then burst immediately
+  # 1) double-parallel raise (concurrent launch), then burst immediately
   "$CREANCE" up >/dev/null 2>&1 &
   U1=$!
   "$CREANCE" up >/dev/null 2>&1 &

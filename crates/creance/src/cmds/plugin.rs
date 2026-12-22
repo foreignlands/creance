@@ -14,12 +14,16 @@ pub fn cmd_plugin_list(profile: String) -> i32 {
     }
 }
 
-pub fn cmd_plugin_call(profile: String, name: String, args: Vec<String>) -> i32 {
-    let _ = profile; // 插件按全局 gate 记录定位
-    let instance_dir = gate_instance_dir();
-    let client = match creance_gate::gate::GateClient::open(&instance_dir) {
-        Ok(c) => c,
-        Err(e) => return fail(format!("gate 未运行：{e}")),
+pub fn cmd_plugin_call(name: String, args: Vec<String>) -> i32 {
+    let env = Environment::current();
+    if let Err(e) = require_settled(env.profile()) {
+        return fail(e);
+    }
+    let dir = crate::serve::gate_instance_dir(env.profile());
+    let client = match creance_gate::gate::active_daemon(env.profile(), env.config_path(), &dir) {
+        Ok(Some(client)) => client,
+        Ok(None) => return fail("请先启动当前环境。".into()),
+        Err(e) => return fail(e),
     };
     match client.plugin_call(&name, &args) {
         Ok(v) => {

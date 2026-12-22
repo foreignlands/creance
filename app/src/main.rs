@@ -1,29 +1,24 @@
 //! creance desktop shell — a thin Tauri window over `creance::serve`.
 //!
 //! 壳不重新发明 UI：进程内起 workbench 的 127.0.0.1 服务，窗口指过去；
-//! 托盘轮询 /api/status 呈现存活态并给出真正的动作菜单；IPC 命令直调
-//! creance-vm 的 `i32` 面（与 CLI 同一条代码路径，不做第二条逻辑线）。
+//! 托盘轮询 /api/status，环境启停与 CLI 和内嵌服务共享生命周期操作。
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod lifecycle;
+
+use creance::api::StatusResponse;
+use creance::cmds::profile;
+use creance::lifecycle::{Environment, Operation};
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::path::Path;
+use std::net::TcpStream;
 use std::time::Duration;
 
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
-fn profile() -> String {
-    let path = creance_vm::config::config_path();
-    Path::new(&path)
-        .parent()
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|| ".".to_owned())
-}
-
-fn status_get(port: u16) -> Option<serde_json::Value> {
+fn status_get(port: u16) -> Option<StatusResponse> {
     let mut s = TcpStream::connect(("127.0.0.1", port)).ok()?;
     s.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
     s.write_all(b"GET /api/status HTTP/1.0\r\n\r\n").ok()?;
@@ -34,52 +29,37 @@ fn status_get(port: u16) -> Option<serde_json::Value> {
     serde_json::from_str(body).ok()
 }
 
-fn start_core() {
-    let profile = profile();
-    if let Err(e) = creance_proxy::start_managed(&profile, &creance_vm::config::config_path()) {
-        eprintln!("creance: {e}");
-    }
+fn start_core(environment: &Environment) -> i32 {
+    lifecycle::exit_code(environment.execute(Operation::ProxyStart))
 }
 
-fn stop_core() {
-    let profile = profile();
-    let _ = creance_gate::gate::close_gates(&profile);
-    let _ = creance_proxy::service::stop(&profile);
+// The tray stops networking only. It must leave the running VM alone.
+fn stop_core(environment: &Environment) {
+    lifecycle::exit_code(environment.execute(Operation::ProxyStop));
 }
 
 #[tauri::command]
-fn creance_up() -> i32 {
-    // Keep the desktop shell on the exact CLI orchestration path: lifecycle
-    // locking, egress proof, seal/reboot and gate startup are not optional
-    // backend details.
-    creance::cmds::cmd_up()
+fn creance_up(environment: tauri::State<'_, Environment>) -> i32 {
+    lifecycle::up(|operation| environment.execute(operation))
 }
 
 #[tauri::command]
-fn creance_stop() -> i32 {
-    let profile = profile();
-    let instance =
-        creance_vm::vm::instance_name(&profile, &creance_vm::vm::environment_dir(&profile));
-    creance_vm::vm::stop_vm(&profile, &instance)
+fn creance_stop(environment: tauri::State<'_, Environment>) -> i32 {
+    lifecycle::stop(|operation| environment.execute(operation))
 }
 
 #[tauri::command]
-fn proxy_start() -> i32 {
-    let profile = profile();
-    match creance_proxy::start_managed(&profile, &creance_vm::config::config_path()) {
-        Ok(()) => 0,
-        Err(e) => {
-            eprintln!("creance: {e}");
-            1
-        }
-    }
+fn proxy_start(environment: tauri::State<'_, Environment>) -> i32 {
+    start_core(environment.inner())
 }
 
 fn main() {
-    // The same executable may be used as an ssh ProxyCommand helper when
-    // ssh-over-vsock is explicitly enabled. Handle that before touching the
-    // desktop environment or starting any Tauri machinery.
+    // Supervisors and ssh may re-exec this binary. Dispatch their commands
+    // before touching the desktop environment or starting any Tauri machinery.
     let args: Vec<String> = std::env::args().collect();
+    if let Some(code) = lifecycle::gate_daemon(&args, creance_gate::gate::run_daemon) {
+        std::process::exit(code);
+    }
     // The proxy supervisor launches a copy of this executable as its relay.
     // Dispatch before the desktop single-instance lock or window setup.
     if args.get(1).map(String::as_str) == Some("log-relay") {
@@ -116,57 +96,31 @@ fn main() {
         }
         unsafe { std::env::set_var("PATH", &paths) };
     }
-    let profile = profile();
-    let config_path = creance_vm::config::config_path();
-    // D5 single instance: hold an exclusive lock in the profile for the
-    // process lifetime. A second launch exits instead of starting another
-    // serve/VM control plane. (The Tauri plugin needs a registry fetch that
-    // this sandbox blocks; a std file lock is equivalent for dogfood.)
-    let lock_path = std::path::Path::new(&config_path)
-        .parent()
-        .map(|p| p.join("app.lock"))
-        .unwrap_or_else(|| std::path::PathBuf::from("app.lock"));
-    let _instance_lock = match std::fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .open(&lock_path)
-    {
-        Ok(file) => match file.try_lock() {
-            Ok(()) => Some(file),
-            Err(_) => {
-                eprintln!("creance is already running");
-                return;
-            }
-        },
-        Err(_) => None,
+    let environment = Environment::current();
+    let _instance_lock = match environment.desktop_lock() {
+        Ok(lock) => lock,
+        Err(e) => std::process::exit(lifecycle::exit_code(Err(e))),
     };
-
-    // 进程内起 workbench（端口=系统分配的空闲口），窗口再指过去。
-    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
-    let port = listener.local_addr().unwrap().port();
-    drop(listener); // serve 重新绑定同一端口
-
-    // D3/dev: a WKWebView window can point at the Vite design server so the
-    // design gate is reviewed in the shipping renderer. Production keeps the
-    // embedded serve URL.
-    // D5: the serve root decides between first-run (next shell) and the
-    // legacy workbench from the profile state.
-    let web_url =
-        std::env::var("CREANCE_WEB_URL").unwrap_or_else(|_| format!("http://127.0.0.1:{port}"));
-    {
-        let (profile, config_path) = (profile.clone(), config_path.clone());
-        std::thread::spawn(move || {
-            if let Err(e) = creance::serve::serve(&profile, &config_path, port) {
-                eprintln!("creance serve stopped: {e}");
-            }
-        });
-    }
-
-    // The window must not navigate before the serve listener accepts; the
-    // earlier "blank WKWebView" was this race, not the page.
-    wait_for_serve(port);
+    let server = match creance::serve::Workbench::bind(environment.clone(), 0) {
+        Ok(server) => server,
+        Err(e) => {
+            eprintln!("creance: {e}");
+            std::process::exit(1);
+        }
+    };
+    let port = server.port();
+    let web_url = format!("http://127.0.0.1:{port}");
+    // A local Vite override is a development-only feature.
+    #[cfg(debug_assertions)]
+    let web_url = std::env::var("CREANCE_WEB_URL").unwrap_or(web_url);
+    std::thread::spawn(move || {
+        if let Err(e) = server.run() {
+            eprintln!("creance serve stopped: {e}");
+        }
+    });
 
     tauri::Builder::default()
+        .manage(environment)
         .setup(move |app| {
             let url: tauri::Url = web_url.parse().unwrap();
             eprintln!("creance window url: {url}");
@@ -181,19 +135,6 @@ fn main() {
                 .title_bar_style(tauri::TitleBarStyle::Overlay)
                 .hidden_title(true);
             let window = builder.build()?;
-
-            // Dev-only dogfood aid: TCC blocks synthetic clicks, so when
-            // explicitly asked, drive the first-run button from inside the
-            // webview itself (still the real UI path).
-            if std::env::var("CREANCE_AUTOCLICK").is_ok() {
-                let w = window.clone();
-                std::thread::spawn(move || {
-                    for _ in 0..14 {
-                        std::thread::sleep(Duration::from_secs(5));
-                        let _ = w.eval("document.querySelector('.fr__btn--primary')?.click()");
-                    }
-                });
-            }
 
             // 关窗≠退出：workbench 收到后台托盘，与菜单栏工具的惯例一致。
             let w = window.clone();
@@ -222,8 +163,10 @@ fn main() {
                             let _ = w.set_focus();
                         }
                     }
-                    "start" => start_core(),
-                    "stop" => stop_core(),
+                    "start" => {
+                        start_core(app.state::<Environment>().inner());
+                    }
+                    "stop" => stop_core(app.state::<Environment>().inner()),
                     "quit" => app.exit(0),
                     _ => {}
                 })
@@ -231,17 +174,13 @@ fn main() {
             // 托盘巡检：每 5s 采一次 /api/status。
             std::thread::spawn(move || loop {
                 let tip = match status_get(port) {
-                    Some(v) => {
-                        let core = v["core_running"].as_bool().unwrap_or(false);
-                        let nodes = v["nodes"].as_u64().unwrap_or(0);
-                        format!(
-                            "creance — 核心{} · 节点 {} · {}",
-                            if core { "运行" } else { "停止" },
-                            nodes,
-                            v["instance"].as_str().unwrap_or("?")
-                        )
-                    }
-                    None => "creance — serve 不可达".to_owned(),
+                    Some(status) => lifecycle::tray_tip(
+                        status.core_state,
+                        status.store_state,
+                        status.nodes,
+                        &status.instance,
+                    ),
+                    None => "creance — 暂无法读取状态".to_owned(),
                 };
                 let _ = tray.set_tooltip(Some(&tip));
                 std::thread::sleep(Duration::from_secs(5));
@@ -255,15 +194,4 @@ fn main() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running creance desktop");
-}
-
-fn wait_for_serve(port: u16) {
-    let addr = SocketAddr::from(([127, 0, 0, 1], port));
-    for _ in 0..200 {
-        if TcpStream::connect_timeout(&addr, Duration::from_millis(100)).is_ok() {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(25));
-    }
-    eprintln!("creance serve did not bind on {port}");
 }

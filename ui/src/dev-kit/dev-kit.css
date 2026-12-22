@@ -21,5 +21,3 @@
   padding-top: 8px; font-family: var(--font-mono);
 }
 .kit-cells { display: flex; gap: var(--sp-3); flex-wrap: wrap; align-items: center; }
-.c-spin { animation: c-rotate 1s linear infinite; }
-@keyframes c-rotate { to { transform: rotate(360deg); } }

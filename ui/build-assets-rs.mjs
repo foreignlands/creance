@@ -6,8 +6,11 @@ import { readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const dist = fileURLToPath(new URL('./dist/', import.meta.url));
-const out = fileURLToPath(new URL('../crates/creance/src/ui_assets.rs', import.meta.url));
+// The freshness check builds a separate dist and manifest under one temp root.
+const scratch = process.argv[2];
+const dist = scratch ? join(scratch, 'dist') : fileURLToPath(new URL('./dist/', import.meta.url));
+const out = scratch ? join(scratch, 'ui_assets.rs')
+  : fileURLToPath(new URL('../crates/creance/src/ui_assets.rs', import.meta.url));
 
 function mime(p) {
   const ext = p.split('.').pop();

@@ -1,4 +1,4 @@
-import { apiGet } from '../api/client';
+import { readStatus, readNodes } from '../api/status';
 import type { NodeInfo, StatusResponse } from '../api/types.gen';
 
 type RefreshView = {
@@ -9,18 +9,13 @@ type RefreshView = {
 /** Keep service status independent from the optional node list. */
 export function createWorkbenchRefresh(view: RefreshView) {
   let requested = 0;
-  let displayed = 0;
   return async function refresh() {
     const turn = ++requested;
-    const status = await apiGet<StatusResponse>('/api/status').catch(() => null);
-    if (turn < displayed) return;
-    displayed = turn;
-    if (!status || typeof status.applied !== 'boolean' || typeof status.core_running !== 'boolean') {
-      view.status(null);
-      return;
-    }
+    const status = await readStatus();
+    if (turn !== requested) return;
     view.status(status);
-    const nodes = await apiGet<NodeInfo[]>('/api/nodes').catch(() => null);
-    if (turn === displayed) view.nodes(status, Array.isArray(nodes) ? nodes : null);
+    if (!status) return;
+    const nodes = await readNodes();
+    if (turn === requested) view.nodes(status, nodes);
   };
 }

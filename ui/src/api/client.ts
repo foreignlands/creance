@@ -21,10 +21,27 @@ export async function apiGet<T>(path: string, signal?: AbortSignal): Promise<T> 
   return parse<T>(await (signal ? fetch(path, { signal }) : fetch(path)));
 }
 
-export async function apiPost<T, B = unknown>(path: string, body: B): Promise<T> {
-  return parse<T>(await fetch(path, {
+export class PageExpired extends Error {}
+
+export async function privateGet<T>(path: string, signal: AbortSignal): Promise<T> {
+  const response = await fetch(path, {
+    signal, cache: 'no-store', headers: { 'x-creance-token': mutationToken() },
+  });
+  if (response.status === 403) throw new PageExpired();
+  if (response.status !== 200) throw new Error(`HTTP ${response.status}`);
+  return parse<T>(response);
+}
+
+/** Some operations need to distinguish acceptance from a refusal before parsing the body. */
+export function postJson(path: string, body: unknown, signal?: AbortSignal) {
+  return fetch(path, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-creance-token': mutationToken() },
     body: JSON.stringify(body),
-  }));
+    signal,
+  });
+}
+
+export async function apiPost<T, B = unknown>(path: string, body: B): Promise<T> {
+  return parse<T>(await postJson(path, body));
 }

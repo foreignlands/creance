@@ -1,11 +1,12 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { Boxes, Check, ExternalLink, ShieldCheck } from '../ui/icons';
-import type { AcceptedResponse, ConfigResetResponse, DoctorCheck, FirstRunView, ImportedResponse, NodeInfo, NetworkVerifyResponse, ScanLocalResponse, StatusResponse } from '../api/types.gen';
+import { Boxes, Check, ShieldCheck } from '../ui/icons';
+import type { ConfigResetResponse, DoctorCheck, FirstRunView, ImportedResponse, NodeInfo, NetworkVerifyResponse, ScanLocalResponse, StatusResponse } from '../api/types.gen';
 import { apiGet, apiPost } from '../api/client';
-import { requireAcceptedRunId, waitForAcceptedOperation } from '../api/operations';
+import { dismissOperation, pendingOperation, provision, readWithTimeout, recentHistory, type HistoryView } from '../api/operations';
+import { readNodes, readStatus, readinessText } from '../api/status';
 
 type CheckResult = DoctorCheck;
-export type Step = 'welcome' | 'doctor' | 'setup' | 'proxy' | 'up' | 'done';
+export type Step = FirstRunView['resume_step' | 'after_proxy_step'] | 'doctor' | 'done';
 
 const STEPS = [
   { title: '检查与准备', desc: '确认这台电脑能把环境跑起来。' },
@@ -14,15 +15,19 @@ const STEPS = [
   { title: '启动', desc: '首次启动、自检，然后进入工作台。' },
 ];
 
-const STEP_INDEX: Record<Step, number> = { welcome: 1, doctor: 1, proxy: 2, setup: 3, up: 4, done: 4 };
+const STEP_INDEX: Record<Step, number | null> = {
+  welcome: 1, doctor: 1, proxy: 2, setup: 3, up: 4, done: 4,
+  recovery: null, creating: null,
+};
 
-const STEP_META: Record<Step, { title: string; desc: string }> = {
+const STEP_META: Record<Exclude<Step, 'done'>, { title: string; desc: string }> = {
   welcome: { title: '先确认这台电脑能跑起来', desc: '检查通过后创建环境；不通过的项目会给出修复动作。不会建议你关闭任何系统安全设置。' },
   doctor: { title: '前置检查', desc: '逐项确认运行条件；不通过的项目会给出修复动作。' },
-  setup: { title: '创建环境', desc: '给这台机器分配内存和 CPU；创建后可以在设置里调整。' },
+  setup: { title: '创建环境', desc: '为环境分配内存和 CPU。请为主机上的其他应用留出资源。' },
+  recovery: { title: '请先检查已有环境', desc: '暂时无法确认环境状态。请保留已有文件，等待其他操作结束后重新检查。' },
+  creating: { title: '正在创建环境', desc: '已有创建任务在运行。请等待任务完成，再点“重新检查”查看结果。' },
   proxy: { title: '接入代理节点', desc: '粘贴订阅链接即可导入；首次配置还没有代理时，可以勾选通过主机网络下载订阅文本。' },
   up: { title: '启动环境', desc: '首次启动会下载镜像并初始化，可能需要 10–20 分钟。' },
-  done: { title: '环境已就绪', desc: '进入工作台，选择项目，写下第一件事。' },
 };
 
 function Stepper({ current }: { current: number }) {
@@ -51,14 +56,12 @@ function setupPhaseLabel(phase: string): string {
     idle: '等待创建开始…',
     validating: '检查配置与身份…',
     preparing: '准备工作目录…',
-    rebuilding: '清理旧环境磁盘…',
     creating: '创建虚拟磁盘…',
     'downloading-image': '下载 Ubuntu 镜像（仅首次）…',
     'creating-disk': '写入虚拟磁盘与 cloud-init…',
     finalizing: '写入环境指纹…',
-    done: '创建完成',
   };
-  return labels[phase] ?? `正在创建：${phase}`;
+  return Object.hasOwn(labels, phase) ? labels[phase] : '正在创建环境…';
 }
 
 export function ConfigRepair({ error }: { error: string }) {
@@ -131,15 +134,65 @@ export function ConfigRepair({ error }: { error: string }) {
   );
 }
 
-export function FirstRun({ view }: { view: FirstRunView }) {
+function showCurrentStatus() {
+  dismissOperation();
+  window.location.reload();
+}
+
+function History({ initial }: { initial: HistoryView }) {
+  const [history, setHistory] = useState(initial);
+  const [checking, setChecking] = useState(false);
+  async function refresh() {
+    if (history.expired) return window.location.reload();
+    setChecking(true);
+    setHistory(await recentHistory());
+    setChecking(false);
+  }
+  return (
+    <details className="fr__more">
+      <summary>{history.heading}</summary>
+      {history.entries.map((entry, i) => <p key={i} className="fr__hint">{entry}</p>)}
+      <button type="button" className="fr__btn" disabled={checking} onClick={refresh}>
+        {history.expired ? '刷新页面' : '重新读取记录'}
+      </button>
+    </details>
+  );
+}
+
+export function OperationReview({ summary, recent }: { summary: string; recent: HistoryView }) {
+  return (
+    <main className="fr">
+      <section className="fr__right">
+        <div className="fr__scroll">
+          <div className="fr__col">
+            <h1 className="fr__title">核对上次操作</h1>
+            <p className="fr__desc" role="status">{summary}</p>
+            <p className="fr__hint">重新检查只会读取记录。查看当前状态会退出记录核对，不会取消或重复提交操作。</p>
+            <History initial={recent} />
+          </div>
+        </div>
+        <div className="fr__bar">
+          <div className="fr__barinner">
+            <div className="fr__barspacer" />
+            <button className="fr__btn" type="button" onClick={showCurrentStatus}>查看当前状态</button>
+            <button className="fr__btn fr__btn--primary" type="button" onClick={() => window.location.reload()}>重新检查</button>
+          </div>
+        </div>
+      </section>
+    </main>
+  );
+}
+
+export function FirstRun({ view, recent }: { view: FirstRunView; recent?: HistoryView }) {
   const [step, setStep] = useState<Step>(view.resume_step);
   const [checks, setChecks] = useState<CheckResult[]>([]);
   const [memory, setMemory] = useState(8);
   const [cpus, setCpus] = useState(4);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [feed, setFeed] = useState<Array<{ action: string; ok: boolean; at: number }>>([]);
-  const [nodes, setNodes] = useState<NodeInfo[]>([]);
+  const [nodes, setNodes] = useState<NodeInfo[] | null>();
+  const [completed, setCompleted] = useState<StatusResponse['readiness'] | null>(null);
+  const proxyRead = useRef<AbortController | null>(null);
   const [selectedNode, setSelectedNode] = useState('');
   const proxyNodeGroup = useId();
   const [subName, setSubName] = useState('我的订阅');
@@ -178,58 +231,58 @@ export function FirstRun({ view }: { view: FirstRunView }) {
     setBusy(true);
     setError('');
     if (action === 'setup') setSetupPhase('starting');
-    const label = action === 'setup' ? '创建' : '启动';
     try {
-      const accepted = await apiPost<AcceptedResponse>(
-        action === 'setup' ? '/api/setup' : '/api/up',
-        action === 'setup' ? { memory, cpus } : {},
-      );
-      if (controller.signal.aborted) return;
-      const result = await waitForAcceptedOperation(action, requireAcceptedRunId(accepted), {
-        signal: controller.signal, onEvents: setFeed, onSetupPhase: setSetupPhase,
+      const failure = await provision(action === 'setup' ? { memory, cpus } : 'up', {
+        signal: controller.signal, onSetupPhase: setSetupPhase,
       });
-      if (controller.signal.aborted || result.kind === 'disposed') return;
-      if (result.kind === 'terminal') {
-        if (!result.event.ok) throw new Error(`${label}环境失败；详情见 workbench 日志`);
-        setStep(action === 'setup' ? 'up' : 'done');
+      if (controller.signal.aborted) return;
+      if (failure) {
+        setError(failure);
+      } else if (action === 'setup') {
+        setStep('up');
       } else {
-        const lead = result.kind === 'timeout' ? '已等待 20 分钟，' : '';
-        throw new Error(`${lead}仍未能确认${label}结果；界面停止等待不会取消后台操作。请先查看环境状态和事件日志，不要重复操作。`);
+        const status = await readStatus(controller.signal);
+        if (controller.signal.aborted) return;
+        setCompleted(status?.readiness ?? null);
+        setStep('done');
       }
-    } catch (e) {
-      if (!controller.signal.aborted) setError(String(e));
     } finally {
       provisionWait.current = null;
       if (!controller.signal.aborted) setBusy(false);
     }
   }
 
-  useEffect(() => {
-    if (step !== 'proxy') return;
-    void refreshProxy();
-  }, [step]);
-
-  async function refreshProxy() {
-    try {
-      const [nodeList, status] = await Promise.all([
-        apiGet<NodeInfo[]>('/api/nodes').catch(() => []),
-        apiGet<StatusResponse>('/api/status').catch(() => ({}) as Partial<StatusResponse>),
-      ]);
-      setNodes(Array.isArray(nodeList) ? nodeList : []);
-      setSelectedNode((current) => current || status.selected || '');
-    } catch {
-      setNodes([]);
+  async function recheckCompletion() {
+    if (provisionWait.current) return;
+    const controller = new AbortController();
+    provisionWait.current = controller;
+    setBusy(true);
+    const status = await readStatus(controller.signal);
+    provisionWait.current = null;
+    if (!controller.signal.aborted) {
+      setCompleted(status?.readiness ?? null);
+      setBusy(false);
     }
   }
 
-  function importError(e: unknown, hostDownloadMode = false): string {
-    let msg = e instanceof Error ? e.message : String(e);
-    if (/代理|proxy|SOCKS|connect|timeout|timed out/i.test(msg)) {
-      msg += hostDownloadMode
-        ? '\n→ 主机网络也没有拿到订阅；检查链接是否过期，或改用粘贴/本机配置导入。'
-        : '\n→ 首次配置还没有可用代理；勾选「通过主机网络下载」只下载订阅文本，不会把流量改为直连。';
-    }
-    return msg;
+  useEffect(() => {
+    if (step !== 'proxy') return;
+    void refreshProxy();
+    return () => proxyRead.current?.abort();
+  }, [step]);
+
+  async function refreshProxy() {
+    proxyRead.current?.abort();
+    const controller = new AbortController();
+    proxyRead.current = controller;
+    setNodes(undefined);
+    const [list, status] = await Promise.all([readNodes(controller.signal), readStatus(controller.signal)]);
+    if (controller.signal.aborted) return;
+    setNodes(list);
+    setSelectedNode(current => {
+      const choice = current || status?.selected || '';
+      return list?.some(n => n.id === choice) ? choice : '';
+    });
   }
 
   async function importSubscription() {
@@ -250,7 +303,10 @@ export function FirstRun({ view }: { view: FirstRunView }) {
       setProxyNotice(`导入成功，共 ${r.nodes} 个节点；请在下方选择一个出口。`);
       await refreshProxy();
     } catch (e) {
-      setError(importError(e, hostDownload));
+      const hint = hostDownload
+        ? '请检查链接，或改用粘贴或本机配置导入。'
+        : '请检查链接。首次配置还没有代理时，可以勾选「通过主机网络下载」。';
+      setError(`${e instanceof Error ? e.message : String(e)} ${hint}`);
     } finally {
       setBusy(false);
     }
@@ -309,19 +365,22 @@ export function FirstRun({ view }: { view: FirstRunView }) {
     }
   }
 
-  async function chooseNodeAndContinue() {
+  async function continueFromProxy(verify: boolean) {
     if (busy) return;
-    if (!selectedNode) {
+    if (verify && !selectedNode) {
       setError('请先点击选择一个出口节点');
       return;
     }
     setBusy(true);
     setError('');
-    setProxyNotice('正在启动代理核心、绑定出口地区并验证联网；可能需要 30 秒…');
+    setProxyNotice(verify ? '正在启动代理核心、绑定出口地区并验证联网；可能需要 30 秒…' : '');
     try {
-      await apiPost<NetworkVerifyResponse>('/api/network-verify', { node: selectedNode });
+      if (verify) await apiPost<NetworkVerifyResponse>('/api/network-verify', { node: selectedNode });
       setProxyNotice('');
-      setStep((await apiGet<StatusResponse>('/api/status')).first_run.after_proxy_step);
+      // Another window may have started setup since this page opened.
+      const first_run = (await readWithTimeout<StatusResponse>('/api/status'))?.first_run;
+      if (!first_run?.after_proxy_step) throw new Error('首启状态响应不完整');
+      setStep(first_run.after_proxy_step);
     } catch (e) {
       setProxyNotice('');
       setError(String(e));
@@ -330,8 +389,13 @@ export function FirstRun({ view }: { view: FirstRunView }) {
     }
   }
 
-  const idx = STEP_INDEX[step];
-  const meta = STEP_META[step];
+  // Re-read the backend decision before offering another write.
+  const provisionError = (step === 'setup' || step === 'up') && !!error;
+  const idx = provisionError ? null : STEP_INDEX[step];
+  const completion = readinessText(completed);
+  const meta = provisionError
+    ? { title: '请重新检查环境状态', desc: '重新检查只会读取当前状态，不会重复提交请求。' }
+    : step === 'done' ? completion : STEP_META[step];
   const hasBlockingCheck = checks.some((c) => c.status === 'fail');
 
   return (
@@ -341,7 +405,7 @@ export function FirstRun({ view }: { view: FirstRunView }) {
           <span className="fr__mark"><Boxes size={16} /></span>
           creance
         </div>
-        <Stepper current={idx} />
+        {idx !== null && <Stepper current={idx} />}
         <div className="fr__foot">
           <div className="fr__assure">
             <span className="fr__assureicon"><ShieldCheck size={16} /></span>
@@ -350,15 +414,22 @@ export function FirstRun({ view }: { view: FirstRunView }) {
               <span className="fr__assuretext">不改系统安全设置，不碰主机上的钥匙。</span>
             </span>
           </div>
-          <button className="fr__help" type="button">设置遇到问题？查看指南 <ExternalLink size={14} /></button>
+          {idx !== null && (
+            <details className="fr__help">
+              <summary>设置遇到问题？查看指南</summary>
+              <p>请先处理检查中未通过的项目。还没有代理节点时，可选择“稍后配置”。</p>
+              <p>创建或启动中断后，保留已有磁盘和工作区，查看近期操作记录并核对状态，避免重复提交。</p>
+            </details>
+          )}
         </div>
       </aside>
       <div className="fr__right">
         <div className="fr__scroll">
           <div className="fr__col">
-            <span className="fr__eyebrow">第 {idx} 步，共 4 步</span>
+            <span className="fr__eyebrow">{idx === null ? '环境状态' : `第 ${idx} 步，共 4 步`}</span>
             <h1 className="fr__title">{meta.title}</h1>
             <p className="fr__desc">{meta.desc}</p>
+            {recent && step === view.resume_step && <History initial={recent} />}
             <div className="fr__body">
               {step === 'welcome' && (
                 <p className="fr__hint">需要约 10–20 分钟；环境磁盘约 25 GB，不会立刻占满。</p>
@@ -380,12 +451,19 @@ export function FirstRun({ view }: { view: FirstRunView }) {
                   ))}
                 </div>
               )}
-              {step === 'setup' && (
+              {step === 'recovery' && (
+                <p className="fr__hint">请先检查环境目录，备份虚拟磁盘和工作文件。不要删除或覆盖原文件，也不要手动补写创建标记。</p>
+              )}
+              {step === 'creating' && (
+                <p className="fr__hint">重新检查只会读取当前状态，不会中断或重复创建。</p>
+              )}
+              {provisionError && <p className="fr__error" role="alert">{error}</p>}
+              {step === 'setup' && !provisionError && (
                 busy ? (
                   <div className="fr__panel" aria-live="polite">
                     <div className="fr__paneltitle">正在创建环境</div>
                     <div className="fr__progressrow"><span className="fr__dot" />{setupPhaseLabel(setupPhase)}</div>
-                    <p className="fr__hint">首次创建需要下载 Ubuntu 镜像并写入虚拟磁盘；镜像缓存后，重建会快很多。</p>
+                    <p className="fr__hint">首次创建需要下载 Ubuntu 镜像并写入虚拟磁盘，请等待创建完成。</p>
                   </div>
                 ) : (
                   <div className="fr__row">
@@ -469,7 +547,11 @@ export function FirstRun({ view }: { view: FirstRunView }) {
                   {proxyNotice && <p className="fr__notice">{proxyNotice}</p>}
                   <section className="fr__panel">
                     <div className="fr__paneltitle">选择出口节点</div>
-                    {nodes.length === 0 ? (
+                    {nodes === undefined ? (
+                      <p className="fr__hint">正在读取节点列表…</p>
+                    ) : nodes === null ? (
+                      <button className="fr__btn" type="button" disabled={busy} onClick={refreshProxy}>暂无法读取节点，重新检查</button>
+                    ) : nodes.length === 0 ? (
                       <p className="fr__hint">还没有节点。导入订阅、粘贴配置，或从本机 Clash 配置迁移。</p>
                     ) : (
                       <div className="fr__nodes" role="radiogroup" aria-label="出口节点">
@@ -495,25 +577,18 @@ export function FirstRun({ view }: { view: FirstRunView }) {
                   </section>
                 </>
               )}
-              {step === 'up' && (
+              {step === 'up' && !provisionError && (
                 <div className="fr__feed" aria-live="polite">
-                  {feed.length === 0 && <div className="fr__feedrow"><span className="fr__dot" /><span className="fr__feedaction">等待启动…</span></div>}
-                  {feed.map((e, i) => (
-                    <div className="fr__feedrow" key={`${e.at}-${i}`}>
-                      <span className={`fr__dot ${e.ok ? '' : 'fr__dot--fail'}`} />
-                      <span className="fr__feedaction">{e.action}</span>
-                      <span className="fr__feedok">{e.ok ? 'ok' : 'failed'}</span>
-                    </div>
-                  ))}
+                  <div className="fr__feedrow"><span className="fr__dot" /><span className="fr__feedaction">{busy ? '正在等待启动结果…' : '等待启动…'}</span></div>
                 </div>
               )}
-              {step === 'done' && <p className="fr__hint">之后可以在工作台里切换项目、查看任务和日志。</p>}
+              {step === 'done' && completion.reminders.map(text => <p key={text} className="fr__hint">{text}</p>)}
             </div>
           </div>
         </div>
         <div className="fr__bar">
           <div className="fr__barinner">
-            {error && <span className="fr__error" role="alert">{error}</span>}
+            {error && !provisionError && <span className="fr__error" role="alert">{error}</span>}
             <div className="fr__barspacer" />
             {step === 'doctor' && (
               <button className="fr__btn" disabled={busy} onClick={start}>重新检查</button>
@@ -531,17 +606,26 @@ export function FirstRun({ view }: { view: FirstRunView }) {
                 继续
               </button>
             )}
-            {step === 'setup' && (
+            {provisionError && pendingOperation() && (
+              <button className="fr__btn" type="button" onClick={showCurrentStatus}>查看当前状态</button>
+            )}
+            {(step === 'recovery' || step === 'creating' || provisionError) && (
+              <button className="fr__btn fr__btn--primary" type="button" onClick={() => window.location.reload()}>重新检查</button>
+            )}
+            {step === 'setup' && !provisionError && (
               <button className="fr__btn fr__btn--primary" disabled={busy} onClick={() => void runProvision('setup')}>创建</button>
             )}
             {step === 'proxy' && (
               <>
-                <button className="fr__btn" disabled={busy} onClick={() => setStep(view.after_proxy_step)}>稍后配置</button>
-                <button className="fr__btn fr__btn--primary" disabled={busy || !selectedNode} onClick={chooseNodeAndContinue}>选择并验证</button>
+                <button className="fr__btn" disabled={busy} onClick={() => void continueFromProxy(false)}>稍后配置</button>
+                <button className="fr__btn fr__btn--primary" disabled={busy || !nodes || !selectedNode} onClick={() => void continueFromProxy(true)}>选择并验证</button>
               </>
             )}
-            {step === 'up' && (
+            {step === 'up' && !provisionError && (
               <button className="fr__btn fr__btn--primary" disabled={busy} onClick={() => void runProvision('up')}>启动</button>
+            )}
+            {step === 'done' && completion.action?.id === 'refresh_status' && (
+              <button className="fr__btn" disabled={busy} onClick={recheckCompletion}>{completion.action.label}</button>
             )}
             {step === 'done' && (
               <button className="fr__btn fr__btn--primary" onClick={() => window.location.reload()}>进入工作台</button>

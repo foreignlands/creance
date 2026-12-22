@@ -76,8 +76,9 @@ pub fn record_running(instance_dir: &str, config: &Config) -> Result<(), String>
     })
 }
 
-/// A live record whose fingerprint differs from `config` means a running VM
-/// still holds the old proxy or locale: stopping comes first. `instances`
+/// A live record must still match the requested configuration. A proxy
+/// revision change stays blocked until the gate publishes its replacement
+/// record. Other changes can require stopping the VM first. `instances`
 /// is the backend's instance root (`vm::instances_root`).
 pub fn check_running(instances: &str, config: &Config) -> Result<(), String> {
     let own_start_empty = process_start_token(std::process::id() as i32).is_empty();
@@ -140,6 +141,33 @@ mod tests {
         record_running(&instance, &config).unwrap();
         // Our own fingerprint with a live PID passes.
         check_running(&state, &config).unwrap();
+        std::fs::remove_dir_all(&state).unwrap();
+    }
+
+    #[test]
+    fn legacy_live_record_requires_the_applied_revision_until_adoption() {
+        let state = temp_state();
+        let instance = format!("{state}/test-vm");
+        std::fs::create_dir_all(&instance).unwrap();
+        // Frozen digest from a pre-upgrade default config with revision r1.
+        // Even records that predate the start token keep their original guard.
+        let path = format!("{instance}/{RECORD_FILE}");
+        let bytes = serde_json::to_vec(&serde_json::json!({
+            "pid": std::process::id(),
+            "fingerprint": "f9bb88380b5f625919cae42c2a6cdceac9da0b18019b97fb99b1a76ead181eea",
+        }))
+        .unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        let mut config = crate::config::default_config();
+        config.proxy_revision = "r1".into();
+        check_running(&state, &config).unwrap();
+        let guest = config.guest_fingerprint();
+        for next in ["r2", ""] {
+            config.proxy_revision = next.into();
+            assert!(check_running(&state, &config).is_err());
+            assert_eq!(config.guest_fingerprint(), guest);
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
         std::fs::remove_dir_all(&state).unwrap();
     }
 

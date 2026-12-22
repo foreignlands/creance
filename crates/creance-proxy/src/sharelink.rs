@@ -27,9 +27,8 @@ fn pct_decode(s: &str) -> String {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%'
-            && i + 2 < bytes.len() + 1
-            && i + 2 < bytes.len()
-            && let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16)
+            && let Some(pair) = s.get(i + 1..i + 3)
+            && let Ok(v) = u8::from_str_radix(pair, 16)
         {
             out.push(v);
             i += 3;
@@ -353,6 +352,12 @@ pub fn decode_share_list(data: &[u8]) -> Option<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn malformed_percent_escapes_next_to_unicode_stay_literal() {
+        let link = "trojan://sample@example.invalid:443#50%中文%2月%20%E6%B5%8B%";
+        assert_eq!(parse_share_link(link).unwrap()["name"], "50%中文%2月 测%");
+    }
 
     #[test]
     fn ss_sip002_parses() {

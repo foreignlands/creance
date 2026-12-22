@@ -1,13 +1,18 @@
 # Release plan
 
 SemVer during 0.x: breaking changes bump the minor, fixes bump the patch.
-Tags: `vX.Y.Z` on the workspace root. `cargo-release` is the intended tool
-(not yet wired); until then, manual: bump `[workspace.package].version`,
-update CHANGELOG, `git tag -s vX.Y.Z`.
+Before a stable release, align the workspace and app Cargo versions, both
+Cargo lockfiles, the Tauri configuration, the UI package and its lockfile.
+Update CHANGELOG and run `sh scripts/check-release-version.sh vX.Y.Z` with
+Node.js installed. Follow the manual installer workflow below.
+
+## Historical milestones
+
+This early plan predates the [0.10 documentation](docs/README.md).
 
 | Version | Theme | Exit criteria |
 |---|---|---|
-| 0.2 | Rename + containment probes (this release) | 114 tests, escape-test live |
+| 0.2 | Rename + containment probes | 114 tests, escape-test live |
 | 0.3 | VM network enforcement plane | **DONE 2026-11-19**: topology DROP + ssh -R single wire; three probes enforced live |
 | 0.4 | Guest profiles + per-session credentials | **DONE 2026-11-19**: gate-daemon owns the wire; generated identity; session-only secrets, hunted by probes |
 | 0.4.1 | night-05 hardening (R3 findings 019–026) | **DONE 2026-11-19**: guest privilege path removed (S2 escape closed, live-verified); gate records prove liveness; pid files start-time bound; orphan tunnels reaped |

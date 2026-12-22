@@ -1,118 +1,128 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { waitForAcceptedOperation } from '../operations';
+import { dismissOperation, pendingOperation, provision, waitForAcceptedOperation } from '../operations';
 
 const TIME_LIMIT = 20 * 60_000;
-const match = (action: 'up' | 'setup', ok = true) => ({ action, run_id: 18, ok, at: 1, error: null });
-
-function hang(signal: AbortSignal | null | undefined): Promise<Response> {
-  if (!signal) throw new Error('Expected an abortable observation request');
+const run = {
+  action: 'setup', run_id: 18, state: 'running', phase: 'creating-disk',
+  started_at: 1, next_step: '', retryable: false,
+};
+function hang(signal: AbortSignal): Promise<Response> {
   return new Promise((_, reject) => {
     if (signal.aborted) reject(signal.reason);
     else signal.addEventListener('abort', () => reject(signal.reason), { once: true });
   });
 }
-
 function listener() {
   const controller = new AbortController();
-  return { controller, signal: controller.signal, onEvents: vi.fn(), onSetupPhase: vi.fn() };
+  return { controller, signal: controller.signal, onSetupPhase: vi.fn() };
 }
 
-beforeEach(() => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] }));
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  vi.stubGlobal('document', { querySelector: () => ({ getAttribute: () => 'test' }) });
+  vi.stubGlobal('sessionStorage', { getItem: vi.fn(), setItem: vi.fn(), removeItem: vi.fn() });
+});
 afterEach(() => {
+  dismissOperation();
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
-describe('waiting on an acknowledged first-run operation', () => {
-  it('ends at 20 elapsed minutes even when the status and event reads keep stalling', async () => {
+describe('observing an accepted operation', () => {
+  it.each([409, 503])('keeps a numbered HTTP %i for read-only review, including when tab storage is full', async status => {
+    vi.mocked(sessionStorage.setItem).mockImplementation(() => { throw Error('full'); });
+    const failure = { stage: 'boot', category: 'internal', retryable: false, message: '启动失败。', next_step: '请检查。' };
+    const fetch = vi.fn(async () => Response.json({ error: 'PRIVATE', run_id: 25, failure }, { status }));
+    vi.stubGlobal('fetch', fetch);
+    const notice = await provision('up', listener());
+    expect(notice).toContain(status === 409 ? '启动失败' : '待核对');
+    expect(notice).not.toContain('PRIVATE');
+    expect(pendingOperation()).toEqual({ action: 'up', run_id: 25 });
+    await provision('up', listener());
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops after 20 elapsed minutes without cancelling or resubmitting the running operation', async () => {
     const options = listener();
-    const calls: Array<{ path: string; started: number; signal: AbortSignal }> = [];
-    vi.stubGlobal('fetch', vi.fn((path: string, init: RequestInit) => {
-      calls.push({ path, started: performance.now(), signal: init.signal! });
-      return hang(init.signal);
-    }));
-    const result = waitForAcceptedOperation('up', 18, options);
+    const fetch = vi.fn(async (path: string) => Response.json(path === '/api/operations/setup/18' ? run : {}));
+    vi.stubGlobal('fetch', fetch);
+    const result = waitForAcceptedOperation('setup', 18, options);
     let settled = false;
     void result.then(() => { settled = true; });
-
     await vi.advanceTimersByTimeAsync(TIME_LIMIT - 1);
     expect(settled).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
     expect(await result).toEqual({ kind: 'timeout' });
-    expect(calls.length).toBeGreaterThan(1);
-    expect(calls.every(({ path, started, signal }) =>
-      ['/api/status', '/api/events'].includes(path) && started < TIME_LIMIT && signal.aborted)).toBe(true);
-    expect(options.onEvents).not.toHaveBeenCalled();
+    expect(fetch.mock.calls.length).toBeGreaterThan(1);
+    expect(fetch.mock.calls.every(([path]) => path === '/api/operations/setup/18')).toBe(true);
     expect(vi.getTimerCount()).toBe(0);
-    const count = calls.length;
+    const count = fetch.mock.calls.length;
     await vi.advanceTimersByTimeAsync(10_000);
-    expect(calls).toHaveLength(count);
+    expect(fetch.mock.calls).toHaveLength(count);
   });
 
-  it('accepts the right terminal event without waiting for advisory setup progress', async () => {
+  it.each(['failed', 'succeeded'])('takes progress and the %s outcome only from this run', async state => {
     const options = listener();
-    const outcome = match('setup');
-    let progressSignal: AbortSignal | null | undefined;
-    vi.stubGlobal('fetch', vi.fn(async (path: string, request: RequestInit) => {
-      if (path === '/api/setup-progress') {
-        progressSignal = request.signal;
-        return hang(request.signal);
-      }
-      if (path === '/api/status') return Response.json({ setup_in_flight: false });
-      return Response.json({ events: [match('up'), outcome] });
-    }));
+    const terminal = { ...run, state, finished_at: 2 };
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json(run)).mockResolvedValueOnce(Response.json(terminal));
+    vi.stubGlobal('fetch', fetch);
     const result = waitForAcceptedOperation('setup', 18, options);
-
-    await vi.advanceTimersByTimeAsync(2_000);
-    expect(await result).toEqual({ kind: 'terminal', event: outcome });
-    expect(progressSignal?.aborted).toBe(true);
-    expect(options.onSetupPhase).not.toHaveBeenCalled();
-    expect(options.onEvents).toHaveBeenCalledWith([match('up'), outcome]);
-    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(options.onSetupPhase).toHaveBeenCalledWith('creating-disk');
+    expect(await result).toEqual({ kind: 'terminal', summary: terminal });
+    expect(fetch.mock.calls.map(([path]) => path)).toEqual(['/api/operations/setup/18', '/api/operations/setup/18']);
   });
 
-  it('recovers after a timed-out status read and a temporarily unavailable event feed', async () => {
+  it('stops watching a run marked unknown after restart without searching the event ring', async () => {
+    const fetch = vi.fn(async () => Response.json({ ...run, state: 'unknown', next_step: '请核对原盘。' }));
+    vi.stubGlobal('fetch', fetch);
+    const report = vi.fn();
+    void waitForAcceptedOperation('setup', 18, listener()).then(report);
+    await vi.advanceTimersByTimeAsync(2_100);
+    expect(report).toHaveBeenCalledWith(expect.objectContaining({ kind: 'unknown' }));
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([1_000, 2_500])('aborts observation and ignores late reads on unmount at %d ms', async leaveAt => {
     const options = listener();
-    const failure = match('up', false);
-    const fetch = vi.fn()
-      .mockImplementationOnce((_path: string, init: RequestInit) => hang(init.signal))
-      .mockResolvedValueOnce(new Response(null, { status: 503 }))
-      .mockResolvedValueOnce(Response.json({ up_in_flight: false }))
-      .mockResolvedValueOnce(Response.json({ events: [failure] }));
+    const fetch = vi.fn((_path: string, init: RequestInit) => hang(init.signal!));
     vi.stubGlobal('fetch', fetch);
     const result = waitForAcceptedOperation('up', 18, options);
-
-    await vi.advanceTimersByTimeAsync(8_000);
-    expect(await result).toEqual({ kind: 'terminal', event: failure });
-    expect(fetch.mock.calls.map(([path]) => path)).toEqual(['/api/status', '/api/events', '/api/status', '/api/events']);
-    expect(options.onEvents).toHaveBeenCalledTimes(1);
-    expect(options.onEvents).toHaveBeenCalledWith([failure]);
-  });
-
-  it('treats a known stopped run without its result as unknown, not as success or timeout', async () => {
-    const options = listener();
-    vi.stubGlobal('fetch', vi.fn()
-      .mockResolvedValueOnce(Response.json({ up_in_flight: false }))
-      .mockResolvedValueOnce(Response.json({ events: [match('setup')] })));
-    const result = waitForAcceptedOperation('up', 18, options);
-
-    await vi.advanceTimersByTimeAsync(2_000);
-    expect(await result).toEqual({ kind: 'unknown' });
-    expect(vi.getTimerCount()).toBe(0);
-  });
-
-  it.each([1_000, 2_500])('stops without late reads or callbacks when the view leaves at %d ms', async (leaveAt) => {
-    const options = listener();
-    const fetch = vi.fn((_path: string, init: RequestInit) => hang(init.signal));
-    vi.stubGlobal('fetch', fetch);
-    const result = waitForAcceptedOperation('up', 18, options);
-
     await vi.advanceTimersByTimeAsync(leaveAt);
     options.controller.abort();
-    expect(await result).toEqual({ kind: 'disposed' });
     await vi.advanceTimersByTimeAsync(TIME_LIMIT);
-    expect(fetch.mock.calls.map(([path]) => path)).toEqual(leaveAt < 2_000 ? [] : ['/api/status']);
-    expect(options.onEvents).not.toHaveBeenCalled();
+    expect(await result).toEqual({ kind: 'disposed' });
+    expect(fetch.mock.calls.map(([path]) => path)).toEqual(leaveAt < 2_000 ? [] : ['/api/operations/up/18']);
+    expect(options.onSetupPhase).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('times out a POST with no acknowledgement and keeps no guessed run or credentials', async () => {
+    const fetch = vi.fn((_path: string, init: RequestInit) => hang(init.signal!));
+    vi.stubGlobal('fetch', fetch);
+    const report = vi.fn();
+    void provision('up', listener()).then(report);
+    await vi.advanceTimersByTimeAsync(10_100);
+    expect(report).toHaveBeenCalledWith(expect.stringContaining('重新检查'));
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch.mock.calls[0][1].signal?.aborted).toBe(true);
+    expect(sessionStorage.setItem).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(vi.mocked(sessionStorage.setItem).mock.calls[0][1])).toEqual({ action: 'up' });
+    expect(sessionStorage.removeItem).not.toHaveBeenCalled();
+  });
+
+  it('persists only the acknowledged action and ID before a GET timeout, then offers recheck', async () => {
+    const fetch = vi.fn((path: string, init: RequestInit) => path === '/api/setup'
+      ? Promise.resolve(Response.json({ accepted: true, run_id: 18 }, { status: 202 }))
+      : hang(init.signal!));
+    vi.stubGlobal('fetch', fetch);
+    const report = vi.fn();
+    void provision({ cpus: 4, memory: 8 }, listener()).then(report);
+    await vi.advanceTimersByTimeAsync(6_100);
+    expect(sessionStorage.setItem).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(vi.mocked(sessionStorage.setItem).mock.calls[1][1])).toEqual({ action: 'setup', run_id: 18 });
+    expect(sessionStorage.removeItem).not.toHaveBeenCalled();
+    expect(report).toHaveBeenCalledWith(expect.stringContaining('重新检查'));
+    expect(fetch.mock.calls.map(([path]) => path)).toEqual(['/api/setup', '/api/operations/setup/18']);
   });
 });

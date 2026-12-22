@@ -139,7 +139,7 @@ impl Gate {
             let Some(gate) = gate.upgrade() else {
                 return;
             };
-            let taken = guest.push_material(&script, PUSH_BUDGET).is_ok() && gate.still_owner();
+            let taken = guest.push_material(&script, PUSH_BUDGET).is_ok() && gate.binding_matches();
             if taken {
                 let _ = std::fs::write(&marker, &expected);
             }
@@ -158,6 +158,15 @@ impl Gate {
         instance: &str,
         proxy_port: u16,
     ) -> Result<GateHandle, String> {
+        let config_path = daemon::selected_config(profile_dir, config_path)?;
+        if proxy_port == 0 {
+            return Err("闸门代理端口无效".into());
+        }
+        let _lock = daemon::record_lock(instance_dir)?;
+        let record_path = Path::new(instance_dir).join("cage-gate.json");
+        if record_path.try_exists().map_err(|e| e.to_string())? {
+            return Err("闸门记录已存在，拒绝覆盖".into());
+        }
         let token = creance_proxy::token();
         let run_id = creance_proxy::token()[..32].to_owned();
         let sock_dir =
@@ -178,21 +187,17 @@ impl Gate {
             socket: socket.clone(),
             token: token.clone(),
             run_id: run_id.clone(),
+            config_id: daemon::config_id(&config_path),
             tcp_port,
             proxy_port,
         };
-        // Publish the record atomically; readers check it is private.
-        let bytes = serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?;
-        let record_path = Path::new(instance_dir).join("cage-gate.json");
-        let tmp = Path::new(instance_dir)
-            .join(format!(".gate-{}", creance_proxy::token()[..8].to_owned()));
-        std::fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
-        creance_vm::private::protect_file(tmp.to_string_lossy().as_ref())
-            .map_err(|e| e.to_string())?;
-        std::fs::rename(&tmp, &record_path).map_err(|e| {
-            let _ = std::fs::remove_file(&tmp);
-            e.to_string()
-        })?;
+        // A second startup, including a directly invoked daemon, cannot
+        // replace a live record even between the initial check and publish.
+        let recorded = daemon::publish(profile_dir, instance_dir, &config_path, &record)
+            .inspect_err(|_| {
+                let _ = std::fs::remove_file(&socket);
+                let _ = std::fs::remove_dir(&sock_dir);
+            })?;
 
         // 0.9.4 路线修正：ssh -R 恢复为唯一默认数据面。vsock 的
         // bind/listen 成功不等于 guest→host 传输可用（嵌套虚拟化与
@@ -220,10 +225,10 @@ impl Gate {
                 report: None,
                 check_id: String::new(),
                 counts: std::collections::BTreeMap::new(),
-                recorded: config::load(config_path).ok(),
+                recorded,
             }),
             shutdown: AtomicBool::new(false),
-            config_path: config_path.to_owned(),
+            config_path,
             record_path: record_path.to_string_lossy().into_owned(),
             socket_path: socket.clone(),
             listener: Mutex::new(Some(listener)),
@@ -288,7 +293,8 @@ impl Gate {
                 let closed = inner.state == GateState::Closed;
                 let open = inner.state == GateState::Open;
                 drop(inner);
-                if !watchdog.still_owner() {
+                if !watchdog.binding_matches() {
+                    watchdog.cut_unverified_wire();
                     continue;
                 }
                 // Guest 认证桥不是 egress——daemon 活着就转发（gate
@@ -672,14 +678,21 @@ impl Gate {
                         // it, and it leaves the streak alone.
                         match sampled.outcome {
                             Ok((cfg, sample, corroborated)) if sampled.epoch == inner.epoch => {
+                                // A successful sample from a different applied
+                                // route cannot extend this authorization.
+                                let authorized = &inner.recorded;
+                                if cfg.proxy_revision != authorized.proxy_revision
+                                    || cfg.proxy_url != authorized.proxy_url
+                                {
+                                    inner.close("代理节点已变更，等待重新检查");
+                                    continue;
+                                }
                                 // Policy for renewal is the AUTHORIZED snapshot,
                                 // not whatever the config file says now; a
                                 // widened config must not widen an open gate.
-                                if let Some(reason) = evidence_verdict(
-                                    inner.recorded.as_ref().unwrap_or(&cfg),
-                                    inner.report.as_ref(),
-                                    &sample,
-                                ) {
+                                if let Some(reason) =
+                                    evidence_verdict(authorized, inner.report.as_ref(), &sample)
+                                {
                                     inner.close(&reason);
                                 } else {
                                     // 续约是挣来的：连续两个样本通过完整
@@ -907,14 +920,41 @@ impl Gate {
         self.attach_wire(status)
     }
 
-    /// Whether the published record still names THIS gate (F-028). A daemon
-    /// renamed over by a successor must not touch the wire; when in doubt
-    /// (unreadable record), it also holds back — the main loop decides.
-    pub(crate) fn still_owner(&self) -> bool {
-        std::fs::read(&self.record_path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<GateRecord>(&bytes).ok())
-            .is_some_and(|record| record.run_id == self.run_id)
+    /// Revoke locally even when ownership is uncertain. Under the same
+    /// lock used to publish a successor, cut only a proven same-run wire
+    /// using startup values. A busy lock is retried on the next tick.
+    fn cut_unverified_wire(&self) {
+        self.close_locked("闸门记录无法核验，外网保持关闭");
+        let record = Path::new(&self.record_path);
+        if let Some(dir) = record.parent().and_then(Path::to_str)
+            && let Ok(_lock) = daemon::try_record_lock(dir)
+            && GateClient::names_run_for_cleanup(record, &self.run_id)
+        {
+            daemon::cut_wire(
+                &self.profile_dir,
+                &self.instance,
+                self.proxy_port,
+                self.tcp_port,
+            );
+            lock_or_recover(&self.vbridge).take();
+            lock_or_recover(&self.cbridge).take();
+        }
+    }
+
+    /// Host control must name the complete record this process published.
+    /// Keep wire ownership separate: a damaged field in our own run must
+    /// not stop the watchdog from cutting its tunnel.
+    pub(super) fn binding_matches(&self) -> bool {
+        daemon::selected_config(&self.profile_dir, &self.config_path)
+            .is_ok_and(|p| p == self.config_path)
+            && GateClient::read_record(Path::new(&self.record_path)).is_ok_and(|record| {
+                record.run_id == self.run_id
+                    && record.config_id == daemon::config_id(&self.config_path)
+                    && record.proxy_port == self.proxy_port
+                    && record.tcp_port == self.tcp_port
+                    && record.socket == self.socket_path
+                    && constant_time_eq(record.token.as_bytes(), self.token.as_bytes())
+            })
     }
 
     /// Serves one request. `guest` callers (the TCP bridge) may only
@@ -984,6 +1024,9 @@ impl Gate {
                 let status = status_json(&self.status());
                 (200, status)
             }
+            ("GET", "/binding") if !guest && self.binding_matches() => {
+                (200, status_json(&self.status()))
+            }
             ("POST", "/control") => self.control(&body),
             _ => (404, error_json("not found")),
         };
@@ -1000,21 +1043,36 @@ impl Gate {
     }
 
     fn control(&self, body: &[u8]) -> (u16, Vec<u8>) {
-        let mut command: GateCommand = match serde_json::from_slice(body) {
+        let command: GateCommand = match serde_json::from_slice(body) {
             Ok(c) => c,
             Err(e) => return (400, error_json(&format!("invalid command: {e}"))),
         };
-        // Every mutating action first re-validates the applied proxy.
-        let config = match config::load(&self.config_path) {
-            Ok(c) => c,
-            Err(_) => {
-                self.close_locked("配置读取失败，外网保持关闭");
-                return (409, error_json("配置读取失败，外网保持关闭"));
-            }
-        };
+        // F-BOOTSTRAP: revocation must work even while a writer holds the
+        // store lock, the config is unavailable or recovery is pending.
+        if command.action == "close" {
+            let mut inner = lock_or_recover(&self.inner);
+            self.close_with(
+                &mut inner,
+                if command.reason.is_empty() {
+                    "收到关闭指令，外网保持关闭"
+                } else {
+                    &command.reason
+                },
+            );
+            return (
+                200,
+                status_json(&self.attach_wire(inner.status(&self.run_id))),
+            );
+        }
+        if !self.binding_matches() {
+            return self.reject_control("守护进程记录不匹配，外网保持关闭");
+        }
         // 插件调用=微型 gate-open：白名单+批条纪律（plugin.rs），属宿主侧
         // 操作，不做出口动作——放在 applied-proxy 复检之前，也不触碰闸态。
         if command.action == "plugin" {
+            let Ok(config) = config::load(&self.config_path) else {
+                return self.reject_control("配置读取失败，外网保持关闭");
+            };
             let configured =
                 !(config.approval_bot_token.is_empty() && config.approval_chat_id.is_empty());
             return match crate::gate::plugin::call(
@@ -1030,26 +1088,44 @@ impl Gate {
                 Err(e) => (403, error_json(&e)),
             };
         }
-        // F-BOOTSTRAP（0.9.0 实测发现）：close 是安全方向的幂等动作——
-        // 首次使用还没 applied 节点时连 close 都被复检挡住，造成
-        // "首次 select 必 409"死锁。close 跳过 applied 复检（关闸
-        // 永远合法），其余动作维持原纪律。
-        if command.action != "close"
-            && let Err(e) = creance_proxy::applied(
-                Path::new(&self.config_path)
-                    .parent()
-                    .map(|p| p.to_string_lossy().into_owned())
-                    .unwrap_or_default()
-                    .as_str(),
-                &config.proxy_url,
-                &config.proxy_revision,
-            )
-        {
-            self.close_locked(&format!("代理节点未应用：{e}"));
-            return (409, error_json(&format!("代理节点未应用：{e}")));
+        // One applied snapshot from validation through admission. The
+        // caller may hold the gate record lock while a writer holding the
+        // store lock needs that record to revoke access. Never wait here.
+        creance_proxy::try_with_store_lock(&self.profile_dir, || {
+            if !self.binding_matches() {
+                return Err("守护进程记录不匹配，外网保持关闭".into());
+            }
+            let config =
+                config::load(&self.config_path).map_err(|_| "配置读取失败，外网保持关闭")?;
+            let endpoint = config
+                .resolved_proxy_url()
+                .map_err(|_| "代理地址不可用，外网保持关闭")?;
+            let store =
+                creance_proxy::applied(&self.profile_dir, &endpoint, &config.proxy_revision)
+                    .map_err(|_| "代理节点未应用，外网保持关闭")?;
+            if store.port != self.proxy_port {
+                return Err("代理端口已变化，需要重启环境，外网保持关闭".into());
+            }
+            Ok(self.applied_control(command, config))
+        })
+        .unwrap_or_else(|message| self.reject_control(&message))
+    }
+
+    fn reject_control(&self, message: &str) -> (u16, Vec<u8>) {
+        self.close_locked(message);
+        (409, error_json(message))
+    }
+
+    fn applied_control(&self, mut command: GateCommand, config: Config) -> (u16, Vec<u8>) {
+        let mut inner = lock_or_recover(&self.inner);
+        // A newly consistent pair on disk does not carry the old grant.
+        // Adoption closes a check window, so both ends of a grant must
+        // still match the same in-memory configuration.
+        if matches!(command.action.as_str(), "check" | "grant") && inner.recorded != config {
+            let reason = "代理或环境配置已变化，请重新同步并检查，外网保持关闭";
+            self.close_with(&mut inner, reason);
+            return (409, error_json(reason));
         }
-        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        inner.status(&self.run_id); // keep the counts shape warm
         match command.action.as_str() {
             "check" => {
                 inner.state = GateState::Checking;
@@ -1120,107 +1196,62 @@ impl Gate {
                     }
                 }
             }
-            "close" => {
-                self.close_with(
-                    &mut inner,
-                    if command.reason.is_empty() {
-                        "收到关闭指令，外网保持关闭"
-                    } else {
-                        &command.reason
-                    },
-                );
-                (
-                    200,
-                    status_json(&self.attach_wire(inner.status(&self.run_id))),
-                )
-            }
-            "proxy-revision" => match self.sync_proxy_revision_with(&mut inner) {
-                // F-036: only an ADOPTED change (or a rejected sync) closes
-                // the gate — an idempotent no-change sync keeps the state,
-                // so a routine `proxy-start` on an unchanged config no
-                // longer force-retires an open gate.
-                Ok(SyncOutcome::Adopted) => {
-                    self.close_with(&mut inner, "代理节点已变更，等待重新检查");
-                    (
-                        200,
-                        status_json(&self.attach_wire(inner.status(&self.run_id))),
-                    )
-                }
-                Ok(SyncOutcome::Unchanged) => (
+            "proxy-revision" => match self.adopt_applied_config(&mut inner, config) {
+                Ok(()) => (
                     200,
                     status_json(&self.attach_wire(inner.status(&self.run_id))),
                 ),
                 Err(message) => {
-                    self.close_with(&mut inner, &message);
-                    (409, error_json(&message))
+                    self.close_with(&mut inner, message);
+                    (409, error_json(message))
                 }
             },
             _ => (400, error_json("unknown action")),
         }
     }
 
-    /// Adopts a changed exit, comparing the freshly loaded config against
-    /// the snapshot this gate started with. A pure revision change — or a
-    /// first-time completion of the exit-policy binding under the same mode
-    /// and scope — is accepted and recorded; anything else requires a
-    /// restart. No change is an idempotent success.
-    fn sync_proxy_revision_with(&self, inner: &mut GateInner) -> Result<SyncOutcome, String> {
-        let new_config = config::load(&self.config_path)?;
-        let old_config = inner
-            .recorded
-            .clone()
-            .ok_or("出口地址或环境设置变化需要重启环境".to_owned())?;
-        let revision_changed = new_config.proxy_revision != old_config.proxy_revision
-            || new_config.proxy_url != old_config.proxy_url;
-        let binding_completed = old_config.exit_policy.needs_binding()
-            && new_config.exit_policy.normalized().mode == old_config.exit_policy.normalized().mode
-            && new_config.exit_policy.normalized().scope
-                == old_config.exit_policy.normalized().scope
-            && !new_config.exit_policy.needs_binding();
-        if !revision_changed && !binding_completed {
-            // Nothing to adopt: the gate keeps its state. F-041: the
-            // anchor is part of "nothing" — strip_config removes
-            // exit_policy, so an anchor change with a still revision
-            // used to sail through here as Unchanged while the open gate
-            // kept evidence judged against the OLD anchor. Only a
-            // bitwise-identical anchor counts as unchanged; anything
-            // else demands a restart.
-            if strip_config(&old_config) == strip_config(&new_config)
-                && old_config.exit_policy.normalized() == new_config.exit_policy.normalized()
-            {
-                return Ok(SyncOutcome::Unchanged);
-            }
-            return Err("出口地址或环境设置变化需要重启环境".to_owned());
+    /// F-036/F-041. A sync can rotate the applied revision and complete
+    /// an exit binding. Only the first selection can replace a placeholder
+    /// endpoint, and the applied port has already been checked above.
+    fn adopt_applied_config(
+        &self,
+        inner: &mut GateInner,
+        config: Config,
+    ) -> Result<(), &'static str> {
+        const RESTART: &str = "出口地址或环境设置变化需要重启环境";
+        let old = &inner.recorded;
+        if old == &config {
+            return Ok(());
         }
-        if strip_config(&old_config) != strip_config(&new_config) {
-            return Err("出口地址或环境设置变化需要重启环境".to_owned());
+        let binding_completed =
+            old.exit_policy.needs_binding() && !config.exit_policy.needs_binding();
+        if (old.proxy_revision == config.proxy_revision && !binding_completed)
+            || !exit_policy_only_completed(&old.exit_policy, &config.exit_policy)
+        {
+            return Err(RESTART);
         }
-        // FINDING-008: the exit policy may only be *completed*, never
-        // modified — Go's SyncProxyRevision allows each field to change
-        // only from unbound to a value. Any other change demands a restart.
-        if !exit_policy_only_completed(&old_config.exit_policy, &new_config.exit_policy) {
-            return Err("出口地址或环境设置变化需要重启环境".to_owned());
+        let mut allowed = old.clone();
+        if old.proxy_revision.is_empty() {
+            allowed.proxy_url.clone_from(&config.proxy_url);
         }
-        if new_config.proxy_revision.is_empty() {
-            return Err("出口地址或环境设置变化需要重启环境".to_owned());
+        allowed.proxy_revision.clone_from(&config.proxy_revision);
+        allowed.exit_policy.clone_from(&config.exit_policy);
+        if allowed != config {
+            return Err(RESTART);
         }
-        inner.recorded = Some(new_config.clone());
-        // Go refreshes the environment's running record so its fingerprint
-        // matches the adopted configuration.
-        let instance_dir = Path::new(&self.record_path)
-            .parent()
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let _ = creance_vm::running::record_running(&instance_dir, &new_config);
-        Ok(SyncOutcome::Adopted)
-    }
-}
 
-/// What a proxy-revision sync decided (F-036): an adopted change closes
-/// the gate for re-checking; an idempotent no-change keeps the state.
-enum SyncOutcome {
-    Adopted,
-    Unchanged,
+        // Revoke before publication. A failed write must leave the old
+        // snapshot in memory so a retry cannot succeed as a no-op.
+        self.close_with(inner, "代理节点已变更，等待重新检查");
+        let dir = Path::new(&self.record_path)
+            .parent()
+            .and_then(Path::to_str)
+            .ok_or(RESTART)?;
+        creance_vm::running::record_running(dir, &config)
+            .map_err(|_| "无法更新运行记录，外网保持关闭，请核对目录后重新同步")?;
+        inner.recorded = config;
+        Ok(())
+    }
 }
 
 /// True when `new` only fills fields `old` left empty (same mode/scope);
@@ -1239,14 +1270,4 @@ fn exit_policy_only_completed(
         && completed(&old.country_code, &new.country_code)
         && completed(&old.region, &new.region)
         && completed(&old.city, &new.city)
-}
-
-/// The fields a revision change may move: the exit endpoint/revision and the
-/// exit-policy binding. Everything else must match for a sync to be adopted.
-fn strip_config(c: &Config) -> Config {
-    let mut c = c.clone();
-    c.exit_policy = Default::default();
-    c.proxy_url = String::new();
-    c.proxy_revision = String::new();
-    c
 }

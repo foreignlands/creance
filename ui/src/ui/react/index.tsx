@@ -21,7 +21,7 @@ export function Button({
     className,
   ].filter(Boolean).join(' ');
   return (
-    <button className={cls} disabled={busy || rest.disabled} {...rest}>
+    <button {...rest} className={cls} disabled={busy || rest.disabled}>
       {busy && <LoaderCircle size={14} className="c-spin" />}
       {children}
     </button>
@@ -44,8 +44,9 @@ export function Field({ label, help, error, children }: { label: string; help?: 
   );
 }
 export function Input(props: InputHTMLAttributes<HTMLInputElement> & { large?: boolean }) {
-  const { large, ...rest } = props;
-  return <input className={`c-field__input ${large ? 'c-field__input--lg' : ''}`} {...rest} />;
+  const { large, className, ...rest } = props;
+  const classes = ['c-field__input', large && 'c-field__input--lg', className].filter(Boolean).join(' ');
+  return <input className={classes} {...rest} />;
 }
 export function Switch({ checked, onToggle }: { checked: boolean; onToggle?: () => void }) {
   return <button type="button" className="c-switch" role="switch" aria-checked={checked} onClick={onToggle} />;

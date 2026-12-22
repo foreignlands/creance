@@ -2,9 +2,19 @@
 //! `types.gen.ts` is generated from these structures and must never be edited
 //! by hand.
 
+use crate::lifecycle::{Category, OperationFailure, Stage};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use ts_rs::TS;
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct OperationError {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub run_id: Option<u64>,
+    pub error: String,
+    pub failure: OperationFailure,
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 pub struct ErrorResponse {
@@ -48,9 +58,53 @@ pub struct AcceptedResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub already_running: Option<bool>,
+    pub run_id: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "kebab-case")]
+pub enum OperationAction {
+    Setup,
+    Up,
+    Stop,
+    SecurityCheck,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+pub enum OperationState {
+    Running,
+    Succeeded,
+    Failed,
+    Unknown,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct OperationSummary {
+    pub action: OperationAction,
+    pub run_id: u64,
+    pub state: OperationState,
+    pub started_at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    pub run_id: Option<u64>,
+    pub finished_at: Option<u64>,
+    pub phase: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub failure: Option<OperationFailure>,
+    pub next_step: String,
+    pub retryable: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct RecentOperations {
+    pub operations: Vec<OperationSummary>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct StopResponse {
+    pub ok: bool,
+    pub run_id: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
@@ -60,6 +114,9 @@ pub struct Event {
     pub ok: bool,
     #[ts(type = "unknown")]
     pub error: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub failure: Option<OperationFailure>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub run_id: Option<u64>,
@@ -73,6 +130,7 @@ pub struct EventsResponse {
 #[derive(Clone, Debug, Serialize, Deserialize, TS, Copy, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum ApiGateState {
+    Unknown,
     Closed,
     Checking,
     Open,
@@ -171,6 +229,25 @@ pub enum VmState {
     Missing,
     Stopped,
     Running,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+pub enum StoreState {
+    Empty,
+    Loaded,
+    #[default]
+    Unknown,
+}
+
+/// A failed configuration check is not evidence that a process exited.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+pub enum CoreState {
+    Running,
+    #[default]
+    Unknown,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -307,8 +384,8 @@ pub struct EnvironmentResponse {
 #[serde(rename_all = "snake_case")]
 pub enum ReadinessState {
     Ok,
-    Unknown,
     Attention,
+    Unknown,
     /// The agent's core work — working online — is blocked.
     Down,
 }
@@ -317,6 +394,7 @@ pub enum ReadinessState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum ReadinessActionId {
+    RefreshStatus,
     StartSetup,
     CreateEnvironment,
     StartEnvironment,
@@ -393,6 +471,8 @@ pub enum FirstRunResumeStep {
     #[default]
     Welcome,
     Proxy,
+    Creating,
+    Recovery,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -401,6 +481,8 @@ pub enum FirstRunContinueStep {
     #[default]
     Setup,
     Up,
+    Creating,
+    Recovery,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -410,6 +492,15 @@ pub struct FirstRunView {
 }
 
 impl FirstRunView {
+    pub const CREATING: Self = Self {
+        resume_step: FirstRunResumeStep::Creating,
+        after_proxy_step: FirstRunContinueStep::Creating,
+    };
+    pub const RECOVERY: Self = Self {
+        resume_step: FirstRunResumeStep::Recovery,
+        after_proxy_step: FirstRunContinueStep::Recovery,
+    };
+
     pub fn for_profile(has_selection: bool, has_created_environment: bool) -> Self {
         // A choice is persisted before verification finishes. Restore the
         // proxy page, not a step that assumes that the check passed.
@@ -446,9 +537,16 @@ pub struct StatusResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub config_error: Option<String>,
+    /// Counts and selection are unavailable on an unknown store. Legacy
+    /// fields retain their old zero/empty fallbacks in that case.
+    #[serde(default)]
+    pub store_state: StoreState,
     pub sources: usize,
     pub nodes: usize,
     pub selected: String,
+    #[serde(default)]
+    pub core_state: CoreState,
+    /// Compatibility flag. Only true confirms a matching running service.
     pub core_running: bool,
     pub applied: bool,
     pub vm_running: bool,
@@ -715,6 +813,15 @@ pub fn typescript_declarations() -> String {
     decl::<SetupRequest>(&mut out, &cfg);
     decl::<SetupProgressResponse>(&mut out, &cfg);
     decl::<AcceptedResponse>(&mut out, &cfg);
+    decl::<Stage>(&mut out, &cfg);
+    decl::<Category>(&mut out, &cfg);
+    decl::<OperationFailure>(&mut out, &cfg);
+    decl::<OperationError>(&mut out, &cfg);
+    decl::<OperationAction>(&mut out, &cfg);
+    decl::<OperationState>(&mut out, &cfg);
+    decl::<OperationSummary>(&mut out, &cfg);
+    decl::<RecentOperations>(&mut out, &cfg);
+    decl::<StopResponse>(&mut out, &cfg);
     decl::<Event>(&mut out, &cfg);
     decl::<EventsResponse>(&mut out, &cfg);
     decl::<ApiGateState>(&mut out, &cfg);
@@ -724,6 +831,8 @@ pub fn typescript_declarations() -> String {
     decl::<ExitEvidenceResponse>(&mut out, &cfg);
     decl::<ExitPolicyStatus>(&mut out, &cfg);
     decl::<VmState>(&mut out, &cfg);
+    decl::<StoreState>(&mut out, &cfg);
+    decl::<CoreState>(&mut out, &cfg);
     decl::<SecurityOutcome>(&mut out, &cfg);
     decl::<SecurityCheckItem>(&mut out, &cfg);
     decl::<SecurityCheckReport>(&mut out, &cfg);
@@ -833,9 +942,11 @@ mod tests {
             up_in_flight: false,
             setup_in_flight: false,
             config_error: None,
+            store_state: StoreState::Empty,
             sources: 0,
             nodes: 0,
             selected: String::new(),
+            core_state: CoreState::Unknown,
             core_running: false,
             applied: false,
             vm_running: false,
@@ -894,6 +1005,8 @@ mod tests {
         assert_eq!(v["onboarding_complete"], false);
         assert_eq!(v["up_in_flight"], false);
         assert_eq!(v["vm_state"], "missing");
+        assert_eq!(v["store_state"], "empty");
+        assert_eq!(v["core_state"], "unknown");
         assert!(v.get("config_drift").is_none());
         for absent in ["timezone", "locale", "route", "exit_drift"] {
             assert!(v.get(absent).is_none(), "{absent} must be absent");
@@ -926,14 +1039,19 @@ mod tests {
             action: "up".into(),
             ok: true,
             error: serde_json::Value::Null,
+            failure: None,
             run_id: None,
         })
         .unwrap();
         assert!(event.get("run_id").is_none());
+        assert!(
+            serde_json::from_value::<AcceptedResponse>(serde_json::json!({"accepted":true}))
+                .is_err()
+        );
         let accepted = serde_json::to_value(AcceptedResponse {
             accepted: true,
             already_running: Some(true),
-            run_id: Some(7),
+            run_id: 7,
         })
         .unwrap();
         assert_eq!(accepted["run_id"], 7);

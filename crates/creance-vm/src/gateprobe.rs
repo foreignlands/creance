@@ -195,7 +195,7 @@ where
         Err(reason) => {
             stop(profile, instance);
             Err(format!(
-                "{reason}，VM 已停止；请 creance stop 后 creance setup 重建环境。探针原始输出：{out:?}"
+                "{reason}，VM 已停止。请保留原盘并核对工作区目录与挂载设置。探针原始输出：{out:?}"
             ))
         }
         // F-081/F-087/F-099: the marker sits behind the sealed token —

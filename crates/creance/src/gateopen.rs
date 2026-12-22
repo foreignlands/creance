@@ -9,43 +9,6 @@ use creance_vm::config;
 /// after it is asked to, and the next probe follows.
 const WIRE_WAIT: std::time::Duration = std::time::Duration::from_secs(25);
 
-/// How long a freshly spawned gate daemon gets to publish its record.
-/// Starting up takes tens of milliseconds; a loaded machine takes longer.
-const GATE_RECORD_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
-
-/// Polls `probe` until it answers, or `budget` runs out.
-pub fn wait_for<T>(mut probe: impl FnMut() -> Option<T>, budget: std::time::Duration) -> Option<T> {
-    let deadline = std::time::Instant::now() + budget;
-    loop {
-        if let Some(found) = probe() {
-            return Some(found);
-        }
-        if std::time::Instant::now() >= deadline {
-            return None;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-}
-
-/// Waits until the gate daemon answers over its record. `spawn_daemon`
-/// returns once the process exists; the record the control protocol reads is
-/// written a moment later by the daemon itself. The first gate-open with no
-/// daemon alive — after a boot, or after `close_and_remove` retired it — is
-/// exactly that case, and reading the record too early failed the whole flow
-/// with a bare "No such file or directory (os error 2)". `up` hides this by
-/// raising the daemon seconds before anything reads it.
-fn wait_for_gate_record(instance_dir: &str) -> bool {
-    wait_for(
-        || {
-            gate::GateClient::open(instance_dir)
-                .and_then(|c| c.status())
-                .ok()
-        },
-        GATE_RECORD_WAIT,
-    )
-    .is_some()
-}
-
 /// What a successful gate-open leaves behind: the gate's own line, and what
 /// the wire looked like once the guest had its say. The two are reported
 /// apart on purpose — an open gate means the HOST's evidence passed; whether
@@ -112,13 +75,21 @@ pub fn wait_for_wire(
 ///
 /// `Err` still means the gate is not open. `Ok` means it is; read
 /// [`GateOpened::wire`] before telling the user the environment works.
-pub fn gate_open_flow(profile: &str, instance: &str) -> Result<GateOpened, String> {
+pub fn gate_open_flow(
+    profile: &str,
+    config_path: &str,
+    instance: &str,
+) -> Result<GateOpened, String> {
+    crate::lifecycle::Environment::bound(profile, config_path).map_err(|e| e.to_string())?;
     let instance_dir = creance_vm::paths::join(&creance_vm::vm::instances_root(profile), instance);
     // 0.5: a grant needs live exit evidence. Observe the exit through
     // the configured proxy, evaluate it against the anchor (plus the
     // mandatory mainland deny list), and only a Passed verdict opens
     // the wire — anything else stays closed with the reason.
-    let cfg = config::load(&config::config_path())?;
+    let cfg = config::load(config_path)?;
+    // Do not sample or touch the guest for a different active configuration.
+    gate::active_daemon(profile, config_path, &instance_dir)?;
+    let endpoint = cfg.resolved_proxy_url()?;
     // F-042: the core's unix controller ignores the configured secret
     // (live-verified), so a flipped core (mode=direct, a MATCH,DIRECT
     // reload) would feed the evidence sample whatever the flipper
@@ -130,6 +101,7 @@ pub fn gate_open_flow(profile: &str, instance: &str) -> Result<GateOpened, Strin
     // no evidence.
     match creance_proxy::load(profile) {
         Ok(store) => {
+            store.check_applied(&endpoint, &cfg.proxy_revision)?;
             if let Err(e) = creance_proxy::service::check_running(profile, &store) {
                 return Err(format!(
                     "核心运行态已偏离配置（{e}），拒绝采样出口证据，外网保持关闭"
@@ -148,6 +120,7 @@ pub fn gate_open_flow(profile: &str, instance: &str) -> Result<GateOpened, Strin
     // this check.
     match creance_proxy::load(profile) {
         Ok(store) => {
+            store.check_applied(&endpoint, &cfg.proxy_revision)?;
             if let Err(e) = creance_proxy::service::check_running(profile, &store) {
                 return Err(format!(
                     "核心运行态已偏离配置（{e}），拒绝采样出口证据，外网保持关闭"
@@ -197,33 +170,15 @@ pub fn gate_open_flow(profile: &str, instance: &str) -> Result<GateOpened, Strin
     if !creance_vm::vm::instance_running(profile, instance) {
         return Err("环境未运行，无法开闸；请先 creance up".to_owned());
     }
-    let port = creance_proxy::load(profile)
-        .map(|store| store.port)
-        .unwrap_or(creance_proxy::DEFAULT_PORT);
-    gate::spawn_daemon(
-        profile,
-        instance,
-        &config::config_path(),
-        &instance_dir,
-        port,
-    )
-    .map_err(|e| format!("gate daemon 恢复失败：{e}"))?;
-    if !wait_for_gate_record(&instance_dir) {
-        return Err("闸门守护进程没有及时就绪，请重试；仍然不行请先执行 creance up".to_owned());
-    }
-    let s = gate::open(
-        &instance_dir,
+    let port = creance_proxy::applied(profile, &endpoint, &cfg.proxy_revision)?.port;
+    let daemon = gate::ensure_daemon(profile, instance, config_path, &instance_dir, port)
+        .map_err(|e| format!("gate daemon 恢复失败：{e}"))?;
+    let s = daemon.grant(
         &crate::evidence::grant_checks_with(&location, corroborated),
+        &cfg,
     )?;
-    // The gate is open; let the guest confirm its own route before saying so.
-    let wire = wait_for_wire(
-        || {
-            gate::GateClient::open(&instance_dir)
-                .and_then(|c| c.status())
-                .ok()
-        },
-        WIRE_WAIT,
-    );
+    // Only this run can confirm its route, even if another gate starts.
+    let wire = wait_for_wire(|| daemon.status().ok(), WIRE_WAIT);
     Ok(GateOpened {
         message: format!(
             "open (epoch {}，出口 {} {})",
@@ -334,6 +289,30 @@ mod tests {
     }
 
     #[test]
+    fn the_gate_samples_and_restarts_only_for_the_selected_config() {
+        let source = include_str!("gateopen.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
+        assert!(!source.contains("config::config_path()"));
+        let root = std::env::temp_dir().join(creance_vm::token());
+        let profile = root.join("b");
+        let other = root.join("a/custom.json");
+        assert!(
+            gate_open_flow(profile.to_str().unwrap(), other.to_str().unwrap(), "test").is_err()
+        );
+        assert!(!root.exists());
+        std::fs::create_dir_all(&profile).unwrap();
+        let custom = profile.join("chosen.json");
+        std::fs::write(&custom, b"invalid").unwrap();
+        let selected = custom.to_str().unwrap();
+        let expected = creance_vm::config::load(selected).unwrap_err();
+        let result = gate_open_flow(profile.to_str().unwrap(), selected, "test");
+        assert_eq!(result.err(), Some(expected));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn no_caller_reports_success_without_the_guest() {
         // F-144: `gate_open_flow` returning Ok only means the gate is open.
         // Every caller must look at the wire before telling the user the
@@ -362,54 +341,20 @@ mod tests {
             .split("#[cfg(test)]")
             .next()
             .unwrap();
-        assert!(flow.contains("let wire = wait_for_wire("));
-        assert!(flow.contains("gate::GateClient::open(&instance_dir)"));
-        assert!(flow.contains(".and_then(|c| c.status())"));
+        assert!(flow.contains("let wire = wait_for_wire(|| daemon.status().ok(), WIRE_WAIT)"));
     }
 
     #[test]
-    fn wait_for_returns_the_first_answer_and_gives_up_on_a_budget() {
-        assert_eq!(wait_for(|| Some(7), std::time::Duration::ZERO), Some(7));
-        // Polled again and again until the answer comes.
-        let mut polls = 0;
-        let found = wait_for(
-            || {
-                polls += 1;
-                (polls >= 3).then_some(polls)
-            },
-            std::time::Duration::from_secs(5),
-        );
-        assert_eq!(found, Some(3));
-        // Nothing comes: the budget ends it, and the budget is honoured.
-        let started = std::time::Instant::now();
-        assert_eq!(
-            wait_for(|| None::<u8>, std::time::Duration::from_millis(200)),
-            None
-        );
-        assert!(
-            started.elapsed() >= std::time::Duration::from_millis(200)
-                && started.elapsed() < std::time::Duration::from_secs(5),
-            "waited {:?}",
-            started.elapsed()
-        );
-    }
-
-    #[test]
-    fn the_flow_waits_for_the_daemons_record_before_reading_it() {
-        // A freshly spawned daemon publishes its record a moment after
-        // spawn_daemon returns; reading it before that was a bare ENOENT.
+    fn the_sample_and_grant_are_bound_to_the_selected_configuration() {
         let flow = include_str!("gateopen.rs")
             .split("#[cfg(test)]")
             .next()
             .unwrap();
-        let spawned = flow.find("gate::spawn_daemon(").unwrap();
-        let waited = flow
-            .find("if !wait_for_gate_record(&instance_dir) {")
-            .expect("the flow must wait for the record");
-        let opened = flow.rfind("let s = gate::open(").unwrap();
-        assert!(
-            spawned < waited && waited < opened,
-            "spawn, then wait for the record, then open"
-        );
+        let preflight = flow.find("gate::active_daemon(").unwrap();
+        let sampled = flow.find("crate::evidence::observe_full(&cfg)").unwrap();
+        let ready = flow.find("let daemon = gate::ensure_daemon(").unwrap();
+        let granted = flow.find("let s = daemon.grant(").unwrap();
+        assert!(preflight < sampled && sampled < ready && ready < granted);
+        assert!(flow[granted..].contains("&cfg,"));
     }
 }

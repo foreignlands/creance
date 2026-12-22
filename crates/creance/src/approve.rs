@@ -10,7 +10,6 @@ use std::time::{Duration, Instant};
 use creance_net::egress::{self, Egress};
 use creance_vm::config::Config;
 
-const GRANT_TTL_SECS: u64 = 600;
 const POLL_BUDGET: Duration = Duration::from_secs(600);
 
 fn api(eg: &Egress, token: &str, method: &str, body: &[u8]) -> Result<String, String> {
@@ -76,7 +75,9 @@ pub fn request_approval(profile: &str, cfg: &Config, action: &str) -> Result<(),
             }
             let text = msg["text"].as_str().unwrap_or_default();
             if text.contains(nonce) {
-                write_grant(profile, action)?;
+                creance_vm::approval::issue(profile, action).map_err(|e| {
+                    format!("无法保存审批记录，请核对本环境的私有审批目录和批条（{e}）。")
+                })?;
                 return Ok(());
             }
         }
@@ -84,58 +85,182 @@ pub fn request_approval(profile: &str, cfg: &Config, action: &str) -> Result<(),
     Err("审批超时（10 分钟无回执），操作未执行".to_owned())
 }
 
-fn grant_path(profile: &str, action: &str) -> String {
-    use sha2::Digest;
-    let key = hex::encode(sha2::Sha256::digest(action.as_bytes()));
-    creance_vm::paths::join(&format!("{profile}/.approvals"), &key[..16])
-}
-
-fn write_grant(profile: &str, action: &str) -> Result<(), String> {
-    let dir = format!("{profile}/.approvals");
-    creance_vm::private::ensure_private_dir(&dir).map_err(|e| e.to_string())?;
-    let expiry = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() + GRANT_TTL_SECS)
-        .unwrap_or(0);
-    creance_vm::write_private_atomic(&grant_path(profile, action), expiry.to_string().as_bytes())
-}
-
-/// 该操作是否持有效批条（未配置审批通道时默认放行——通道是加固项，
-/// 不是必须项；配置了才强制）。
+/// Approval is optional for CLI identity operations. A partial channel
+/// configuration must never be interpreted as a disabled channel.
 pub fn has_grant(profile: &str, cfg: &Config, action: &str) -> bool {
-    if cfg.approval_bot_token.is_empty() && cfg.approval_chat_id.is_empty() {
-        return true;
+    match (
+        cfg.approval_bot_token.is_empty(),
+        cfg.approval_chat_id.is_empty(),
+    ) {
+        (true, true) => true,
+        (false, false) => creance_vm::approval::valid(profile, action),
+        _ => false,
     }
-    prune_expired(profile);
-    let Ok(text) = std::fs::read_to_string(grant_path(profile, action)) else {
-        return false;
-    };
-    let Ok(expiry) = text.trim().parse::<u64>() else {
-        return false;
-    };
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(u64::MAX);
-    now < expiry
 }
 
-/// 清理过期批条，防止 .approvals/ 无限累积。
-fn prune_expired(profile: &str) {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let Ok(entries) = std::fs::read_dir(format!("{profile}/.approvals")) else {
-        return;
-    };
-    for e in entries.flatten() {
-        let expired = std::fs::read_to_string(e.path())
-            .ok()
-            .and_then(|t| t.trim().parse::<u64>().ok())
-            .is_some_and(|exp| now >= exp);
-        if expired {
-            let _ = std::fs::remove_file(e.path());
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sha2::Digest;
+    use std::fs;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+    use std::path::{Path, PathBuf};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn legacy_file(profile: &str, action: &str) -> PathBuf {
+        let key = hex::encode(sha2::Sha256::digest(action.as_bytes()));
+        Path::new(profile).join(".approvals").join(&key[..16])
+    }
+
+    fn fixture(check: impl FnOnce(&str, &Config, &Path, u64)) {
+        let root = std::env::temp_dir().join(format!("creance-approval-{}", creance_vm::token()));
+        let profile = root.to_str().unwrap();
+        creance_vm::private::ensure_private_dir(profile).unwrap();
+        let cfg = Config {
+            approval_bot_token: "keychain:fixture".to_owned(),
+            approval_chat_id: "1234".to_owned(),
+            ..creance_vm::config::default_config()
+        };
+        let path = legacy_file(profile, "apply");
+        let dir = path.parent().unwrap();
+        creance_vm::private::ensure_private_dir(dir.to_str().unwrap()).unwrap();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        creance_vm::private::write_new_file(&path, (now + 300).to_string().as_bytes()).unwrap();
+        check(profile, &cfg, &path, now);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn grants_preserve_legacy_expiry_scope_and_optional_channel() {
+        fixture(|profile, cfg, path, now| {
+            let other = Path::new(profile).join("other");
+            let other = other.to_str().unwrap();
+            assert!(has_grant(profile, cfg, "apply"));
+            assert!(!has_grant(profile, cfg, "identity-reset"));
+            assert!(!has_grant(other, cfg, "apply"));
+            assert!(has_grant(other, &Config::default(), "apply"));
+            assert!(!Path::new(other).exists());
+            creance_vm::private::ensure_private_dir(other).unwrap();
+            creance_vm::approval::issue(other, "apply").unwrap();
+            assert!(has_grant(other, cfg, "apply"));
+            fs::write(path, now.to_string()).unwrap();
+            assert!(!has_grant(profile, cfg, "apply"));
+            assert!(has_grant(other, cfg, "apply"));
+            creance_vm::approval::issue(profile, "apply").unwrap();
+            assert!(has_grant(profile, cfg, "apply"));
+            assert_eq!(fs::metadata(path).unwrap().mode() & 0o777, 0o600);
+            creance_vm::approval::issue(profile, "identity-reset").unwrap();
+            assert!(has_grant(profile, cfg, "identity-reset"));
+        });
+    }
+
+    #[test]
+    fn grant_rejects_partial_channel_and_linked_profile() {
+        fixture(|profile, cfg, _, _| {
+            let alias = Path::new(profile).join("alias");
+            symlink(profile, &alias).unwrap();
+            let alias = alias.to_str().unwrap();
+            assert!(!has_grant(alias, cfg, "apply"));
+            assert!(creance_vm::approval::issue(alias, "apply").is_err());
+            let mut partial = cfg.clone();
+            partial.approval_chat_id.clear();
+            assert!(!has_grant(profile, &partial, "apply"));
+            assert!(has_grant(profile, cfg, "apply"));
+        });
+    }
+
+    #[test]
+    fn grant_check_never_sweeps_other_files_or_follows_directory_links() {
+        fixture(|profile, cfg, path, _| {
+            let dir = path.parent().unwrap();
+            let notes = dir.join("notes");
+            let alias = dir.join("alias");
+            fs::write(&notes, b"1").unwrap();
+            symlink(&notes, &alias).unwrap();
+            assert!(has_grant(profile, cfg, "apply"));
+            assert_eq!(fs::read(&notes).unwrap(), b"1");
+            assert_eq!(fs::read_link(&alias).unwrap(), notes);
+            let other = Path::new(profile).join("other");
+            creance_vm::private::ensure_private_dir(other.to_str().unwrap()).unwrap();
+            symlink(dir, other.join(".approvals")).unwrap();
+            assert!(!has_grant(other.to_str().unwrap(), cfg, "apply"));
+            assert!(creance_vm::approval::issue(other.to_str().unwrap(), "apply").is_err());
+            assert_eq!(fs::read(&notes).unwrap(), b"1");
+        });
+    }
+
+    #[test]
+    fn grant_refuses_file_links_without_replacing_them() {
+        for soft in [false, true] {
+            fixture(|profile, cfg, path, _| {
+                let sibling = path.with_extension("original");
+                fs::rename(path, &sibling).unwrap();
+                if soft {
+                    symlink(&sibling, path).unwrap();
+                } else {
+                    fs::hard_link(&sibling, path).unwrap();
+                }
+                let original = path.symlink_metadata().unwrap();
+                assert!(!has_grant(profile, cfg, "apply"));
+                assert!(creance_vm::approval::issue(profile, "apply").is_err());
+                assert_eq!(path.symlink_metadata().unwrap().ino(), original.ino());
+                fs::write(&sibling, b"1").unwrap();
+                assert!(!has_grant(profile, cfg, "apply"));
+                assert_eq!(path.symlink_metadata().unwrap().ino(), original.ino());
+            });
         }
+    }
+
+    #[test]
+    fn grant_refuses_non_private_records_without_chmod() {
+        for directory in [false, true] {
+            fixture(|profile, cfg, path, _| {
+                let (target, mode) = if directory {
+                    (path.parent().unwrap(), 0o750)
+                } else {
+                    (path, 0o640)
+                };
+                fs::set_permissions(target, fs::Permissions::from_mode(mode)).unwrap();
+                assert!(!has_grant(profile, cfg, "apply"));
+                assert!(creance_vm::approval::issue(profile, "apply").is_err());
+                assert_eq!(target.metadata().unwrap().mode() & 0o777, mode);
+            });
+        }
+    }
+
+    #[test]
+    fn time_passing_cannot_turn_an_overlong_grant_into_a_valid_one() {
+        fixture(|profile, cfg, path, now| {
+            let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+            file.set_modified(UNIX_EPOCH + Duration::from_secs(now - 3600))
+                .unwrap();
+            assert!(!has_grant(profile, cfg, "apply"));
+            assert!(creance_vm::approval::issue(profile, "apply").is_err());
+            assert_eq!(fs::read(path).unwrap(), (now + 300).to_string().as_bytes());
+        });
+    }
+
+    #[test]
+    fn grant_refuses_damaged_or_unbounded_expiries_in_place() {
+        fixture(|profile, cfg, path, now| {
+            for invalid in [
+                u64::MAX.to_string(),
+                (now + 1200).to_string(),
+                format!("+{}", now + 60),
+                format!("0{}", now + 60),
+                format!("{}\n", now + 60),
+                "1".repeat(4096),
+                "bad".to_owned(),
+                String::new(),
+            ] {
+                fs::write(path, &invalid).unwrap();
+                assert!(!has_grant(profile, cfg, "apply"));
+                assert!(creance_vm::approval::issue(profile, "apply").is_err());
+                assert_eq!(fs::read(path).unwrap(), invalid.as_bytes());
+            }
+        });
     }
 }

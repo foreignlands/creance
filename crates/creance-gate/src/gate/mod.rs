@@ -2,10 +2,11 @@
 //! external networking.
 //!
 //! One gate per running instance, identified by a `cage-gate.json` record in
-//! the instance directory (the private unix socket path, a bearer token, and
-//! this run's id). The control protocol is HTTP over that socket:
+//! the instance directory (the private unix socket path, a bearer token, the run id
+//! and an identifier for the selected configuration). The control protocol is HTTP over that socket:
 //!
 //! - `GET /status` → the current [`GateStatus`]
+//! - `GET /binding` → status only for the matching, current record (host only)
 //! - `POST /control` → one [`GateCommand`], authenticated with
 //!   `Authorization: Bearer <token>` and `Host: gate`; anything else is 403
 //!
@@ -97,11 +98,15 @@ pub use client::*;
 pub use daemon::*;
 use probe::{GuestExec, ProbeState};
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GateRecord {
     pub socket: String,
     pub token: String,
     pub run_id: String,
+    /// Digest of the canonical profile directory plus the selected filename.
+    /// Missing on old records: usable for shutdown only, never for reuse.
+    #[serde(default)]
+    pub config_id: String,
     /// Loopback TCP port the control plane also serves — the guest's
     /// authenticated plugin bridge rides an `ssh -R` forward to it
     /// (0 = bridge disabled).
@@ -259,7 +264,7 @@ struct GateInner {
     counts: std::collections::BTreeMap<String, u64>,
     /// The configuration snapshot this gate started with; `proxy-revision`
     /// compares the freshly loaded config against it.
-    recorded: Option<Config>,
+    recorded: Config,
 }
 
 impl GateInner {
@@ -524,9 +529,12 @@ impl GateHandle {
 impl Drop for GateHandle {
     fn drop(&mut self) {
         self.gate.shutdown();
-        if self.owns_record.load(Ordering::Relaxed) {
-            let record = Path::new(&self.instance_dir).join("cage-gate.json");
-            let _ = std::fs::remove_file(record);
+        if self.owns_record.load(Ordering::Relaxed)
+            && let Ok(_lock) = daemon::record_lock(&self.instance_dir)
+            && let Ok(client) = GateClient::open(&self.instance_dir)
+            && client.record == self.record
+        {
+            let _ = client.remove_current(&self.instance_dir);
         }
     }
 }

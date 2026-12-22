@@ -34,12 +34,20 @@ pub fn resolve(value: &str) -> Result<String, String> {
     if !is_reference(value) {
         return Ok(value.to_owned());
     }
-    let entry = &value[PREFIX.len()..];
-    let handle =
-        keyring::Entry::new(SERVICE, entry).map_err(|e| format!("keychain 后端不可用：{e}"))?;
-    handle
-        .get_password()
-        .map_err(|e| format!("keychain 条目 {entry} 读取失败：{e}"))
+    lookup(&value[PREFIX.len()..])?.ok_or_else(|| "keychain 条目不存在".to_owned())
+}
+
+/// Only an explicit NoEntry permits migration to create a credential.
+pub fn lookup(entry: &str) -> Result<Option<String>, String> {
+    if entry.is_empty() || !entry_name_ok(entry) {
+        return Err("keychain 条目名非法".into());
+    }
+    let handle = keyring::Entry::new(SERVICE, entry).map_err(|_| "keychain 后端不可用")?;
+    match handle.get_password() {
+        Ok(value) => Ok(Some(value)),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(_) => Err("keychain 条目读取失败".into()),
+    }
 }
 
 /// Writes `value` under `entry` in the OS keychain.

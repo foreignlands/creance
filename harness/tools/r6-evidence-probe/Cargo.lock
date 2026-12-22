@@ -511,10 +511,6 @@ name = "r6-evidence-probe"
 version = "0.0.0"
 dependencies = [
  "creance",
- "creance-gate",
- "creance-proxy",
- "creance-vm",
- "serde_json",
 ]
 
 [[package]]

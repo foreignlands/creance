@@ -364,8 +364,21 @@ fn core_socket_alive(profile: &str) -> bool {
     std::os::unix::net::UnixStream::connect(socket(profile)).is_ok()
 }
 
+// Check before acquiring the store lock, which may create profile files.
+pub(crate) fn validate_profile_config(profile: &str, config_path: &str) -> Result<(), String> {
+    let path = Path::new(config_path);
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    if path.file_name().is_none() || Path::new(profile) != parent {
+        return Err("环境目录与配置路径不一致。".into());
+    }
+    Ok(())
+}
+
 /// Starts (or refreshes) the managed core for this profile's applied node.
-pub fn start(profile: &str, store: &Store) -> Result<(), String> {
+pub(crate) fn start(profile: &str, config_path: &str, store: &Store) -> Result<(), String> {
     let name = physical_interface()?;
     let path = Path::new(&dir(profile))
         .join("config.yaml")
@@ -404,11 +417,7 @@ pub fn start(profile: &str, store: &Store) -> Result<(), String> {
     let core = core_path()?;
     let core_copy = Path::new(&dir(profile)).join("mihomo");
     copy_executable_if_changed(&core, core_copy.to_string_lossy().as_ref())?;
-    // The relay must read the same configuration this process resolved —
-    // CONFIG_ENV alone misses CREANCE_CONFIG (precedence lives in
-    // config::config_path).
-    let config_path = creance_vm::config::config_path();
-    launch_supervised(profile, &relay_bin.to_string_lossy(), &config_path)?;
+    launch_supervised(profile, &relay_bin.to_string_lossy(), config_path)?;
     let deadline = Instant::now() + START_BUDGET;
     while Instant::now() < deadline {
         if running(profile, store) {
@@ -909,6 +918,23 @@ fn select_physical_interface(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn proxy_start_rejects_a_foreign_config_before_creating_the_profile() {
+        let root = std::env::temp_dir().join(format!("config-binding-{}", creance_vm::token()));
+        let profile = root.join("b");
+        let other = root.join("a/custom.json");
+        let result = crate::start_with_revocation(
+            profile.to_str().unwrap(),
+            other.to_str().unwrap(),
+            |_| panic!("foreign config"),
+        );
+        assert!(result.is_err());
+        assert!(
+            !root.exists(),
+            "a mismatched profile must not acquire a store lock"
+        );
+    }
 
     #[cfg(target_os = "macos")]
     #[test]

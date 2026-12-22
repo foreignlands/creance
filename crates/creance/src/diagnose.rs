@@ -316,7 +316,7 @@ pub fn diagnose(profile: &str, config_path: &str) -> Vec<Check> {
                         out.push(Check {
                             status: Status::Warn,
                             name: "runtime migration",
-                            detail: "该磁盘缺少 generation>=2 的 boot-time sshwire/vsock 条件；如要实验 no-NIC，请备份工作区后 `creance stop && creance setup` 重建".to_owned(),
+                            detail: "该磁盘缺少 generation>=2 的 boot-time sshwire/vsock 条件；请保留原盘，备份工作区后在新环境中验证 no-NIC".to_owned(),
                         });
                     } else if sealed_relevant && running && live.is_none() {
                         out.push(Check {
@@ -333,7 +333,7 @@ pub fn diagnose(profile: &str, config_path: &str) -> Vec<Check> {
                         out.push(Check {
                             status: Status::Warn,
                             name: "runtime hardening",
-                            detail: "该磁盘支持 sshwire/vsock，但缺少 needrestart override；自动升级可能杀死控制会话。建议备份工作区后 `creance stop && creance setup` 重建".to_owned(),
+                            detail: "该磁盘支持 sshwire/vsock，但缺少 needrestart override；自动升级可能杀死控制会话。建议备份磁盘和工作区后在新环境中验证".to_owned(),
                         });
                     }
                 }
