@@ -114,7 +114,9 @@ CLI、工作台和桌面使用启动时指定的配置。初始化请使用独�
 
 ### 从工作台安装 Agent
 
-启动环境并完成出口检查，等网络通路就绪。点左侧 Agent 名称，未安装时会在虚拟机内下载安装，显示“已装”后再点即可启动。已经能找到命令时直接启动。登录和授权仍由用户在来宾内完成。不要将宿主密钥目录放进共享工作区。
+左侧面板先列出[来宾原生桌面](#来宾原生桌面)，再列出命令行工具。下表中的七个 CLI 支持按需下载和更新。Kiro 仅提供 CLI。
+
+启动环境并完成出口检查，等网络通路就绪。点左侧 CLI 名称，未安装时会在虚拟机内下载安装，显示“已装”后再点即可启动。已经能找到命令时直接启动。登录和授权仍由用户在来宾内完成。不要将宿主密钥目录放进共享工作区。
 
 | Agent | 安装来源与限制 |
 |---|---|
@@ -130,13 +132,30 @@ CLI、工作台和桌面使用启动时指定的配置。初始化请使用独�
 
 首段下载只允许 HTTPS 和 HTTPS 重定向。除 Gemini 外，安装器取自各厂商的动态脚本，脚本头检查只能拦截明显不合格式的响应，不能证明脚本的发布者或约束它继续下载的内容。选择安装意味着信任对应厂商及其依赖。安装器可能修改来宾用户的 shell 配置，例如 Codex 可能添加 PATH。首次建机时的系统组件下载走另一条路径，详见[首启限制](OPEN-ITEMS-2026-12-13.md)。
 
-**更新：** 点击 CLI 旁的“更新”按钮，先复核当前安装及出口，再在原来宾内执行厂商更新命令。工作台显示操作前后的版本；版本未变不代表实际升级，也不保证已是最新版。安装与更新共享串行锁，仅允许用户目录内的命令，未安装时不自动安装。更新前请退出该 Agent 会话（工作台会挡住正在连接的对应终端），更新失败请重新检查状态，不删除已有命令。Goose 的 bzip2 由新环境首启准备；旧磁盘若缺少该依赖，不会自动获取管理员权限。
+点击 CLI 旁的**更新**按钮，先复核当前安装及出口，再在原来宾内执行厂商更新命令。工作台显示操作前后的版本。版本未变时仍需核对厂商发布信息。安装与更新共享串行锁。只有用户目录中的 CLI 能通过面板更新。未安装时点击更新不会触发安装。更新前请退出该 Agent 会话（工作台会挡住正在连接的对应终端），更新失败请重新检查状态，不删除已有命令。Goose 的 bzip2 由新环境首启准备；旧磁盘若缺少该依赖，不会自动获取管理员权限。
 
 Gemini 首装仍使用固定 SHA-256。显式更新读取官方 npm HTTPS registry 的 latest 元数据，仅接受固定包名、正式数字版本、精确官方 tarball 地址和 SHA-512 integrity；先验证整个包和新版本运行，再原子切换 Creance 管理的入口，保留旧包，不覆盖个人安装、不降级、不运行 npm 生命周期脚本。这一更新的信任根是 npm registry 的 HTTPS 元数据，而非新版本的独立代码内固定摘要。
 
+### 来宾原生桌面
+
+在工作台点击桌面入口，Creance 会检查 Linux 来宾里的客户端，再打开来宾桌面并发送启动请求。登录操作在来宾内完成。桌面通道也可能打开一个空白浏览器窗口，请确认目标应用窗口实际出现。若回执缺失，先查看已有窗口，避免重复启动。
+
+| 面板入口 | 来宾内的识别条件与限制 |
+|---|---|
+| [Claude Desktop](https://code.claude.com/docs/en/desktop-linux) | Linux 测试版，核对官方 deb 的 `/usr/bin/claude-desktop`、目标程序和桌面文件。Cowork 有额外的虚拟化要求。下方 CLI 隐私设置不覆盖桌面应用。 |
+| [ChatGPT (Codex)](https://learn.chatgpt.com/docs/linux/linux-app) | 含 Codex 的 Linux 预览版，通过官方 deb 的 `/usr/bin/chatgpt` 启动器打开。打开后在客户端内选择 Codex。 |
+| [OpenCode Desktop](https://opencode.ai/product) | 按[稳定版 deb 的打包方式](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/desktop/apps/desktop/scripts/package-linux.sh)核对桌面文件与 `/usr/bin/opencode`。CLI 可并存于 `~/.opencode/bin`。来宾图形支持待实机确认。 |
+| [Antigravity](https://antigravity.google/docs/getting-started/) | 在来宾中准备可执行的 `antigravity` 入口。官方压缩包里的程序名为 `Antigravity`，区分大小写。可以在来宾 `~/.local/bin` 中为它建立小写同名链接，保留已有文件。 |
+
+桌面入口只启动已准备好的原生应用。默认来宾会话没有管理员权限，面板不会修改系统软件源、自动安装桌面包或调用宿主客户端。缺少应用时可以继续使用已支持的 CLI，无需重建来宾。登录、窗口显示和真实任务仍需分别核对。
+
+浏览器和这些应用共用一张来宾桌面。同一工作台内一次只接受一个桌面操作。正在打开或关闭时，请等当前请求结束后再点。**结束共享桌面会话**会关闭桌面里的所有窗口，包括其他工作台打开的窗口。请先保存工作。关闭回执不明时请检查实际状态。
+
+`creance oauth` 使用本地回环端口转发到同一张来宾桌面，可用原生 VNC 客户端连接。回车或输入结束只关闭本次转发，桌面及其中的登录会话可能仍然存在。完成授权后请按需退出账户，在工作台打开“浏览器”并确认结束共享桌面。
+
 ### Claude Code 隐私边界
 
-面板启动的 Claude Code 进程默认设置 `DISABLE_TELEMETRY=1`、`DISABLE_ERROR_REPORTING=1`、`DISABLE_FEEDBACK_COMMAND=1`、`CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1` 和 `CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1`。这些设置减少可选指标、错误报告、反馈和自动安装。其他 Agent 与手动打开的终端不继承这组启动参数。Creance 保留安全预检和自动更新，不改已有设置文件。项目设置和组织策略可能影响最终行为，参见[厂商数据说明](https://code.claude.com/docs/en/data-usage)和[配置优先级](https://code.claude.com/docs/en/settings)。
+面板启动的 Claude Code CLI 进程默认设置 `DISABLE_TELEMETRY=1`、`DISABLE_ERROR_REPORTING=1`、`DISABLE_FEEDBACK_COMMAND=1`、`CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1` 和 `CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1`。这些设置减少可选指标、错误报告、反馈和自动安装。其他 Agent 与手动打开的终端不继承这组启动参数。Creance 保留安全预检和自动更新，不改已有设置文件。项目设置和组织策略可能影响最终行为，参见[厂商数据说明](https://code.claude.com/docs/en/data-usage)和[配置优先级](https://code.claude.com/docs/en/settings)。
 
 | 关切 | 可核实的边界与建议 |
 |---|---|

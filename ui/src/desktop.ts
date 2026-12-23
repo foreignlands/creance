@@ -2,6 +2,7 @@
 // 浏览器 WebSocket → serve 的 Rust 桥 → ssh -W → guest Xvnc:5900。
 // guest 不再有 websockify/Python 面。
 import RFB from '@novnc/novnc/lib/rfb.js';
+import './desktop.css';
 
 function token(): string {
   return document.querySelector('meta[name="creance-token"]')?.getAttribute('content') ?? '';

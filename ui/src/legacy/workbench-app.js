@@ -361,6 +361,8 @@ $('node-list').addEventListener('click', e => {
 const KIND_COLOR = {cli:'#34c759', desktop:'#af52de', web:'#0071e3'};
 let agentsCache = [];
 const pendingAgents = new Set();
+// Desktop applications and the browser share one X session.
+const sharedDesktop = Symbol('desktop');
 async function refreshAgents() {
   try {
     agentsCache = await j('/api/agents');
@@ -374,39 +376,35 @@ $('agent-list').addEventListener('click', async e => {
   const row = e.target.closest('.side-item');
   if (!row || !row.dataset.id) return;
   const a = agentsCache.find(x => x.id === row.dataset.id);
-  if (!a || pendingAgents.has(a.id)) return;
+  if (!a) return;
+  const key = a.kind === 'cli' ? a.id : sharedDesktop;
+  if (pendingAgents.has(key)) {
+    if (key === sharedDesktop) log('来宾桌面正在处理另一项操作，请稍后再试');
+    return;
+  }
   const updating = Boolean(e.target.closest('[data-update]')?.dataset?.update);
   if (updating && !a.updatable) return;
   if (updating && activeTerminal?.agentId === a.id && activeTerminal.socket.readyState < 2) {
     log(a.name + ' 正在终端中运行，请先结束会话再更新。', true);
     return;
   }
-  pendingAgents.add(a.id);
+  pendingAgents.add(key);
   row.classList.add('busy');
   try {
     // 懒安装逻辑：先检测；未装→安装；已装→启动
     const d = await j('/api/agents/detect', {id: a.id});
     if (typeof d.installed !== 'boolean') throw Error('无法确认安装状态，请重新检查');
-    if (updating) {
-      if (!d.installed) { log(a.name + ' 尚未安装，请先点击 Agent 名称安装。', true); return; }
-      $('ast-' + a.id).textContent = '更新中';
-      const result = await j('/api/agents/update', {id: a.id});
-      if (result.ok !== true || typeof result.before !== 'string' || typeof result.after !== 'string' || typeof result.changed !== 'boolean') {
-        throw Error('尚未确认更新结果，请重新检查');
-      }
-      $('ast-' + a.id).textContent = '已装';
-      $('ast-' + a.id).classList.add('inst');
-      log(a.name + (result.changed ? ' 版本变化：' + result.before + ' → ' + result.after : ' 更新检查完成，版本未变：' + result.after));
-      return;
-    }
     if (!d.installed) {
       $('ast-' + a.id).textContent = '';
       $('ast-' + a.id).classList.remove('inst');
+      if (updating) {
+        log(a.name + ' 尚未安装，请先点击 Agent 名称安装。', true);
+        return;
+      }
       if (!a.installable) {
-        const infra = a.kind !== 'cli';
-        log(a.name + (infra
-          ? ' 的桌面通道不可用——若环境是旧版 provision 请重建（creance up 全新实例）。' + a.note
-          : ' 需要手工安装——' + a.note), true);
+        log(a.name + (a.kind === 'web'
+          ? ' 的桌面通道不可用，请检查来宾桌面组件。'
+          : ' 需在来宾中预装或手工安装。' + a.note), true);
         return;
       }
       log('正在安装 ' + a.name + '（guest 内执行，可能需要几分钟）…');
@@ -416,13 +414,22 @@ $('agent-list').addEventListener('click', async e => {
       log(a.name + ' 安装完成——再次点击启动');
       $('ast-' + a.id).textContent = '已装';
       $('ast-' + a.id).classList.add('inst');
+    } else if (updating) {
+      $('ast-' + a.id).textContent = '更新中';
+      const result = await j('/api/agents/update', {id: a.id});
+      if (result.ok !== true || typeof result.before !== 'string' || typeof result.after !== 'string' || typeof result.changed !== 'boolean') {
+        throw Error('尚未确认更新结果，请重新检查');
+      }
+      $('ast-' + a.id).textContent = '已装';
+      $('ast-' + a.id).classList.add('inst');
+      log(a.name + (result.changed ? ' 版本变化：' + result.before + ' → ' + result.after : ' 更新检查完成，版本未变：' + result.after));
     } else {
       $('ast-' + a.id).textContent = '已装';
       $('ast-' + a.id).classList.add('inst');
       if (a.kind === 'cli') {
         openTerm(a);
       } else {
-        openDesk(a);
+        await openDesk(a);
       }
     }
   } catch (e2) {
@@ -438,7 +445,7 @@ $('agent-list').addEventListener('click', async e => {
       } catch (_) { /* do not report stale installation state */ }
     }
   } finally {
-    pendingAgents.delete(a.id);
+    pendingAgents.delete(key);
     row.classList.remove('busy');
   }
 });
@@ -506,26 +513,46 @@ async function openDesk(a) {
   try {
     log('正在打开桌面通道（guest X 桌面经 noVNC 串流）…');
     const r = await j('/api/desktop/open', {});
+    if (r.ok !== true) throw Error('未确认桌面通道已打开');
     $('desk-card').style.display = '';
     $('desk-title').textContent = (a ? a.name : '桌面') + ' · guest 桌面';
     // noVNC 宿主内嵌（STRICT-REVIEW §5.3）：同源 desktop.html，
     // 令牌经 meta 注入，WS 桥接由 serve 完成——不再有转发端口。
     $('desk-frame').src = 'desktop.html';
-    log('桌面通道已开——' + (a ? a.name + ' 在桌面中' : ''));
     $('desk-card').scrollIntoView({behavior:'smooth'});
-    // desktop/web 类 agent：通道开了之后在 X 会话里启动应用
-    if (a && a.kind === 'desktop' && a.id !== 'browser') {
-      try { await j('/api/agents/launch-desktop', {id: a.id}); log(a.name + ' 已在 guest 桌面启动'); }
-      catch (e) { log(a.name + ' 启动失败: ' + e.message, true); }
-    }
+    log('来宾桌面通道已打开');
   } catch (e) {
-    log('桌面通道失败: ' + e.message + ' → 确认环境已启动（creance up）', true);
+    log('桌面通道打开失败，' + e.message, true);
+    return;
+  }
+  if (a?.kind === 'desktop') {
+    try {
+      const result = await j('/api/agents/launch-desktop', {id: a.id});
+      if (result.ok !== true) throw Error('未确认启动');
+      log(a.name + ' 启动请求已发送，请在来宾桌面确认窗口');
+    } catch (e) {
+      log(a.name + ' 启动结果未确认，请先查看来宾桌面。' + e.message, true);
+    }
   }
 }
 async function closeDesk() {
-  $('desk-frame').src = 'about:blank';
-  $('desk-card').style.display = 'none';
-  try { await j('/api/desktop/close', {}); log('桌面通道已关闭'); } catch (_) {}
+  if (pendingAgents.has(sharedDesktop)) {
+    log('来宾桌面正在处理另一项操作，请稍后再试');
+    return;
+  }
+  if (!window.confirm('所有应用共用这张来宾桌面。结束会话会关闭所有窗口，未保存的工作可能丢失。确认已保存并结束吗？')) return;
+  pendingAgents.add(sharedDesktop);
+  try {
+    const result = await j('/api/desktop/close', {});
+    if (result.ok !== true) throw Error('未确认关闭');
+    $('desk-frame').src = 'about:blank';
+    $('desk-card').style.display = 'none';
+    log('来宾桌面会话已结束');
+  } catch (e) {
+    log('未确认关闭来宾桌面，请先检查窗口。' + e.message, true);
+  } finally {
+    pendingAgents.delete(sharedDesktop);
+  }
 }
 function closeTerm() {
   const previous = activeTerminal;

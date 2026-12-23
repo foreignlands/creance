@@ -528,7 +528,10 @@ fn parts(names: &[String]) -> String {
 fn agents(ids: &[String]) -> String {
     ids.iter()
         .map(|id| {
-            crate::agents::find(id)
+            // Guest audit rows contain command names, while the panel uses IDs.
+            crate::agents::REGISTRY
+                .iter()
+                .find(|agent| agent.kind == "cli" && (agent.launch == id || agent.id == id))
                 .map(|agent| agent.name)
                 .unwrap_or(id.as_str())
                 .to_owned()
@@ -633,12 +636,14 @@ mod tests {
     #[test]
     fn a_missing_agent_cli_is_a_reminder() {
         let verdict = judge(&with(&ready(), |f| {
-            f.toolchain = Some(missing(&[], &["claude-code", "codex"]));
+            f.toolchain = Some(creance_vm::toolchain::classify(
+                "missing claude\nmissing codex\n",
+            ));
         }));
         assert_eq!(verdict.shield, ReadinessState::Attention);
         assert_eq!(verdict.label, "可用，1 项提醒");
         assert!(
-            verdict.reason.contains("Claude Code、Codex CLI"),
+            verdict.reason.contains("Claude Code CLI、Codex CLI"),
             "{}",
             verdict.reason
         );

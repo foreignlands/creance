@@ -88,10 +88,9 @@ SESSENV
 # pre-fix guests converge on their next boot instead of needing a
 # rebuild.
 sed -i -E '/^(http|https|ftp|all|no)_proxy=/Id' /etc/environment 2>/dev/null || true
-# The on-demand OAuth/verify channel (0.7.x): an ephemeral X display,
-# the guest browser and noVNC on loopback — started by `creance oauth`,
-# killed when it ends. Bound to 127.0.0.1; the host reaches it over the
-# ssh forward, never over the net.
+# Shared guest X session for native clients, OAuth and the workbench.
+# Xvnc is loopback-only. Closing the CLI forward leaves the desktop running.
+# The workbench stops the session after explicit confirmation.
 cat > /usr/local/bin/creance-oauth <<'OAUTHCHAN'
 #!/bin/sh
 TL="${{HOME:-/tmp}}/creance-oauth.log"

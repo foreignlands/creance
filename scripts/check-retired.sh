@@ -67,6 +67,13 @@ absent 'set -eo pipefail; \{\}", agent\.install|\(_, WireState::Ready\) => Netwo
 absent "^[[:space:]]+await j\\('/api/agents/install'" ui/src/legacy/workbench-app.js
 absent 'needs_on!|macro_rules! needs_on|arm64 的环境里没有 bzip2' crates/creance/src/agents.rs
 absent 'let _ = crate::toolchain::refresh|crate::toolchain::forget\(' crates/creance/src/cmds/vm.rs crates/creance/src/serve.rs
+# Native clients must not be mistaken for a directory or an unconfirmed dispatch.
+absent 'test -d /opt/antigravity|& echo launched|which (chatgpt|claude-desktop)|status\.trim\(\)\.ends_with\("up"\)|^[[:space:]]*desktop_close\(ctx\);' crates/creance/src
+absent "a\.kind !== 'cli'|if \(!d\.installed\) \{ log\(a\.name| 在桌面中|已在 guest 桌面启动|^[[:space:]]*openDesk\(a\);" ui/src/legacy/workbench-app.js
+absent 'oauth channel torn down|X 桌面、浏览器全部回收|creance-oauth[[:space:]]+stop|oauth_started_desktop' crates/creance/src/cmds/vm.rs
+absent 'let mut stdin_open = true|stdin_open = false' crates/creance/src/desktop.rs
+absent 'pendingAgents\.has\(a\.id\)|pendingAgents\.add\(a\.id\)' ui/src/legacy/workbench-app.js
+absent 'crate::agents::find\(id\)' crates/creance/src/readiness.rs
 for old in harness/tools/r5-race-probe/main.rs harness/tools/r5-race-probe/README.md ui/src/xterm-globals.ts docs/NIGHT-AUDIT-BRIEF-2026-12-13.md \
     docs/NIGHT-AUDIT-BRIEF-2026-12-13-R[56].md docs/NIGHT-AUDIT-BRIEF-2026-12-14-R[78].md \
     docs/NIGHT-AUDIT-BRIEF-2026-12-15-R9.md docs/NIGHT-AUDIT-BRIEF-2026-12-15-R1[0-3].md \

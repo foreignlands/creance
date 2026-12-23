@@ -225,7 +225,7 @@ enum Commands {
     },
     /// Run Claude Code in the environment VM.
     Claude,
-    /// On-demand OAuth/verify channel: noVNC over ssh forward, torn down on exit.
+    /// Forward the shared guest desktop to a local VNC client for OAuth. Enter closes only this forward.
     Oauth,
     /// Rotate guest credentials and build a fresh disk. Stop first. Linux
     /// keeps the old instance in state/identity-backups. Existing Lima

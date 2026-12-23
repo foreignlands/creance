@@ -831,8 +831,7 @@ pub fn cmd_oauth() -> i32 {
     let profile = profile();
     let instance = instance();
     // The channel is an ssh -L forward into the guest's loopback Xvnc
-    // plus the ephemeral display stack `creance-oauth` runs. Everything
-    // tears down when this command exits — nothing outlives the session.
+    // and can borrow a desktop already in use by the workbench.
     // STRICT-REVIEW §5.3: websockify/noVNC web 面已移除——CLI 路径用裸
     // RFB 转发，配原生 VNC 客户端（macOS: open vnc://…）；浏览器内嵌
     // 桌面走 serve 的 Rust WS 桥。
@@ -871,23 +870,21 @@ pub fn cmd_oauth() -> i32 {
         Ok(None) => {}
         Err(e) => return fail(format!("ssh forward: {e}")),
     }
-    if let Err(e) =
-        creance_vm::vm::guest_script(&profile, &instance, "sh /usr/local/bin/creance-oauth start")
-    {
+    if let Err(e) = crate::desktop::open_session(&profile, &instance) {
         let _ = child.kill();
+        let _ = child.wait();
         return fail(e);
     }
     println!(
         "OAuth 通道已开：用 VNC 客户端连接 vnc://127.0.0.1:{local_port}（macOS 可直接 open vnc://127.0.0.1:{local_port}）；浏览器内嵌桌面请用 creance serve 的工作台"
     );
-    println!("完成验证后回车，通道即销毁（X 桌面、浏览器全部回收）");
+    // A workbench may have joined or replaced this desktop while we waited.
+    println!("回车仅关闭本次转发。来宾桌面会继续运行，请在工作台确认保存后结束共享桌面会话。");
     let mut line = String::new();
     let _ = std::io::stdin().read_line(&mut line);
-    let _ =
-        creance_vm::vm::guest_script(&profile, &instance, "sh /usr/local/bin/creance-oauth stop");
     let _ = child.kill();
     let _ = child.wait();
-    println!("oauth channel torn down");
+    println!("OAuth 转发已关闭");
     0
 }
 
@@ -909,6 +906,20 @@ pub fn cmd_shell(command: Vec<String>) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oauth_returns_only_the_forward_even_if_a_desktop_was_replaced() {
+        let code = include_str!("vm.rs")
+            .split("pub fn cmd_oauth()")
+            .nth(1)
+            .unwrap();
+        let oauth = code.split("pub fn cmd_shell(").next().unwrap();
+        assert!(!oauth.contains(" stop "));
+        assert!(oauth.contains("desktop::open_session("));
+        assert!(!oauth.contains("close_session("));
+        let finish = oauth.split("read_line(").nth(1).unwrap();
+        assert!(finish.contains("child.kill()") && finish.contains("child.wait()"));
+    }
 
     #[test]
     fn runtime_mode_writers_lock_before_reading_but_readers_need_no_permit() {

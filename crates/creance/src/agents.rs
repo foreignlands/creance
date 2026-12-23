@@ -1,7 +1,7 @@
 //! 声明式 agent 注册表（0.8.5 工作台）：左侧面板的数据源。
 //! 设计原则（PRODUCT-DEEP-0.8）：接入点是数据不是逐 agent 工程——
 //! cli 类 = 安装命令 + 启动命令；desktop 类 = Xvnc 应用通道；
-//! web 类 = 内置浏览器。懒安装：点图标=装，再点=开。
+//! web 类 = 内置浏览器。七个 CLI 可按需安装与更新，桌面应用需预装。
 //!
 //! 安全纪律：install/launch 命令在 guest 内执行（经 ssh 通道），
 //! 永远不在 host 执行；命令模板是编译期常量不是用户输入，无注入面。
@@ -127,6 +127,27 @@ printf '%s\n%s\n' "$before" "$after"
         )
     }
 
+    /// The guest alone owns the display. A launcher may hand off to a running
+    /// instance and exit cleanly. A receipt never asserts window visibility.
+    pub(crate) fn desktop_script(&self) -> Option<String> {
+        if self.kind != "desktop" {
+            return None;
+        }
+        Some(format!(
+            r#"{}[ "$(sh /usr/local/bin/creance-oauth status)" = up ] || exit 1
+{{ {}; }} >/dev/null || exit 1
+DISPLAY=:99 /usr/bin/setsid {} </dev/null >/dev/null 2>&1 &
+pid=$!
+/bin/sleep 1 || exit 1
+kill -0 "$pid" 2>/dev/null || wait "$pid" || exit 1
+echo dispatched
+"#,
+            creance_vm::toolchain::TRUSTED_PATH_PREAMBLE,
+            self.detect_script(),
+            self.launch,
+        ))
+    }
+
     /// 工作台终端最后执行的那一段（sh 源码）：在同一条 PATH 上找到命令，
     /// 然后 `exec`——shell 被替换掉，关掉终端就是结束它，后面不留东西。
     pub fn start(&self) -> String {
@@ -137,10 +158,12 @@ printf '%s\n%s\n' "$before" "$after"
         } else {
             ""
         };
-        let path = self
-            .path_assignment()
-            .map_or_else(String::new, |p| format!("{p}; "));
-        format!("{path}{privacy}exec {}", self.launch)
+        // Recheck at exec time too. The system OpenCode may be the GUI.
+        format!(
+            "{{ {}; }} >/dev/null || exit 1; {privacy}exec {}",
+            self.detect_script(),
+            self.launch
+        )
     }
 }
 
@@ -216,12 +239,58 @@ const GEMINI_UPDATE: &str = concat!(
     "\nCREANCE_GEMINI_UPDATE\n"
 );
 
-/// 首期内置注册表。核实口径（2026-11-27 联网核实）：
-/// 全部开源或有官方 Linux 渠道；star 数为那时值。
+/// Native apps run in the existing guest desktop. No host launcher, new
+/// provisioning packages, or implicit conversion between CLI and desktop IDs.
 pub const REGISTRY: &[AgentEntry] = &[
     AgentEntry {
+        // Match the native DEB launchers, not a namesake CLI on PATH.
+        id: "claude-desktop",
+        name: "Claude Desktop",
+        kind: "desktop",
+        detect: r#"test -f "/usr/bin/claude-desktop" && test -x "/usr/bin/claude-desktop" && test "/usr/bin/claude-desktop" -ef "/usr/lib/claude-desktop/claude-desktop" && test -f "/usr/share/applications/com.anthropic.Claude.desktop""#,
+        install: "",
+        update: "",
+        launch: "/usr/bin/claude-desktop",
+        note: "来宾需已安装 Claude Desktop Linux 测试版（claude-desktop）。CLI 的隐私设置不适用于桌面版。",
+        home_bins: &[],
+    },
+    AgentEntry {
+        id: "chatgpt",
+        name: "ChatGPT (Codex)",
+        kind: "desktop",
+        detect: r#"test -f "/usr/bin/chatgpt" && test -x "/usr/bin/chatgpt" && test "/usr/bin/chatgpt" -ef "/usr/lib/chatgpt/codex-launcher" && test -f "/usr/share/applications/chatgpt.desktop""#,
+        install: "",
+        update: "",
+        launch: "/usr/bin/chatgpt",
+        note: "来宾需已安装含 Codex 的 ChatGPT Linux 预览版（chatgpt）。",
+        home_bins: &[],
+    },
+    AgentEntry {
+        id: "opencode-desktop",
+        name: "OpenCode Desktop",
+        kind: "desktop",
+        // The official stable DEB shares its command name with the CLI.
+        detect: r#"test -f "/usr/bin/opencode" && test -x "/usr/bin/opencode" && test -f "/usr/share/applications/ai.opencode.desktop" && grep -Fxq 'Exec=/usr/bin/opencode %u' "/usr/share/applications/ai.opencode.desktop""#,
+        install: "",
+        update: "",
+        launch: "/usr/bin/opencode",
+        note: "来宾需已安装 OpenCode 官方 Linux 稳定版 deb，并支持所需图形功能。",
+        home_bins: &[],
+    },
+    AgentEntry {
+        id: "antigravity",
+        name: "Antigravity",
+        kind: "desktop",
+        detect: "which antigravity",
+        install: "",
+        update: "",
+        launch: "antigravity",
+        note: "来宾需有可执行的 antigravity 桌面入口，可放在 ~/.local/bin。",
+        home_bins: LOCAL_BIN,
+    },
+    AgentEntry {
         id: "claude-code",
-        name: "Claude Code",
+        name: "Claude Code CLI",
         kind: "cli",
         detect: "which claude",
         install: shell_installer!("https://claude.ai/install.sh"),
@@ -243,16 +312,16 @@ pub const REGISTRY: &[AgentEntry] = &[
     },
     AgentEntry {
         id: "opencode",
-        name: "opencode",
+        name: "OpenCode CLI",
         kind: "cli",
-        detect: "which opencode",
+        detect: r#"which opencode && { test ! -f "/usr/share/applications/ai.opencode.desktop" || ! test "$(command -v opencode)" -ef "/usr/bin/opencode"; }"#,
         install: concat!(
             shell_installer!("https://opencode.ai/install"),
             " --no-modify-path"
         ),
         update: "opencode upgrade",
         launch: "opencode",
-        note: "开源（sst/opencode）",
+        note: "官方 CLI 安装器，优先使用 ~/.opencode/bin。",
         home_bins: &[OPENCODE_BIN, creance_vm::toolchain::AGENT_HOME_BIN],
     },
     AgentEntry {
@@ -268,7 +337,7 @@ pub const REGISTRY: &[AgentEntry] = &[
     },
     AgentEntry {
         id: "aider",
-        name: "aider",
+        name: "Aider CLI",
         kind: "cli",
         detect: "which aider",
         install: concat!(
@@ -282,7 +351,7 @@ pub const REGISTRY: &[AgentEntry] = &[
     },
     AgentEntry {
         id: "goose",
-        name: "goose",
+        name: "Goose CLI",
         kind: "cli",
         detect: "which goose",
         install: concat!(
@@ -298,22 +367,24 @@ pub const REGISTRY: &[AgentEntry] = &[
         home_bins: LOCAL_BIN,
     },
     AgentEntry {
-        id: "antigravity",
-        name: "Antigravity",
-        kind: "desktop",
-        detect: "test -d /opt/antigravity || which antigravity",
-        install: "",
-        update: "",
-        launch: "antigravity",
-        note: "官方 Linux 桌面版；需手工装一次。若提示未装而实际已装，可能是老 provision 缺桌面资产——重建环境",
-        home_bins: &[],
+        id: "kiro",
+        name: "Kiro CLI",
+        kind: "cli",
+        detect: "which kiro-cli",
+        install: concat!(
+            shell_installer!("https://cli.kiro.dev/install"),
+            " --no-modify-path"
+        ),
+        update: "kiro-cli update",
+        launch: "kiro-cli",
+        note: "亚马逊官方 CLI；Linux glibc 2.34+ / musl 有官方安装器（2026-12 核实）",
+        home_bins: LOCAL_BIN,
     },
     AgentEntry {
         id: "browser",
         name: "浏览器",
         kind: "web",
-        // web/desktop 类检测的是串流基础设施而非应用二进制——
-        // 缺基础设施=老 provision，错误文案指向重建环境而非手工安装
+        // web 类检测的是串流基础设施而非应用二进制。
         // -f 而非 -x：调用永远经 `sh <script>` 不需要执行位
         // （0.8.9 实测：旧 provision chmod 漏了它，-x 误杀所有老 guest）
         detect: "test -f /usr/local/bin/creance-oauth",
@@ -333,20 +404,6 @@ pub const REGISTRY: &[AgentEntry] = &[
         launch: "bash",
         note: "guest 内的裸 shell",
         home_bins: EVERY_HOME_BIN,
-    },
-    AgentEntry {
-        id: "kiro",
-        name: "Kiro CLI",
-        kind: "cli",
-        detect: "which kiro-cli",
-        install: concat!(
-            shell_installer!("https://cli.kiro.dev/install"),
-            " --no-modify-path"
-        ),
-        update: "kiro-cli update",
-        launch: "kiro-cli",
-        note: "亚马逊官方 CLI；Linux glibc 2.34+ / musl 有官方安装器（2026-12 核实）",
-        home_bins: LOCAL_BIN,
     },
 ];
 
@@ -517,20 +574,167 @@ esac
         );
     }
 
+    const INSTALLABLE: &[&str] = &[
+        "claude-code",
+        "codex",
+        "opencode",
+        "gemini-cli",
+        "aider",
+        "goose",
+        "kiro",
+    ];
+
     #[test]
-    fn panel_can_install_seven_clis_without_an_existing_package_manager() {
-        for id in [
-            "claude-code",
-            "codex",
-            "opencode",
-            "gemini-cli",
-            "aider",
-            "goose",
-            "kiro",
-        ] {
+    fn panel_only_installs_the_supported_clis() {
+        let ids: Vec<_> = REGISTRY
+            .iter()
+            .filter(|a| !a.install.is_empty())
+            .map(|a| a.id)
+            .collect();
+        assert_eq!(ids, INSTALLABLE);
+        for id in INSTALLABLE {
             let a = find(id).unwrap();
+            assert!(!a.update.is_empty(), "{id} cannot update");
             assert!(a.install.contains("https://"), "{id} is unavailable");
         }
+    }
+
+    #[test]
+    fn desktop_entries_are_native_and_separate_from_the_clis() {
+        let desktop: Vec<_> = REGISTRY
+            .iter()
+            .filter(|a| a.kind == "desktop")
+            .map(|a| (a.id, a.launch))
+            .collect();
+        assert_eq!(
+            desktop,
+            [
+                ("claude-desktop", "/usr/bin/claude-desktop"),
+                ("chatgpt", "/usr/bin/chatgpt"),
+                ("opencode-desktop", "/usr/bin/opencode"),
+                ("antigravity", "antigravity"),
+            ]
+        );
+        for (id, _) in desktop {
+            let a = find(id).unwrap();
+            assert!(a.install.is_empty() && a.update.is_empty());
+            assert!(a.detect.contains(a.launch));
+        }
+        assert_eq!(find("kiro").unwrap().kind, "cli");
+    }
+
+    #[test]
+    fn native_clients_require_their_packaged_launcher_and_desktop_file() {
+        let home = scratch_home("native clients");
+        for (id, binary, entry) in [
+            (
+                "claude-desktop",
+                "claude-desktop/claude-desktop",
+                "com.anthropic.Claude.desktop",
+            ),
+            ("chatgpt", "chatgpt/codex-launcher", "chatgpt.desktop"),
+        ] {
+            let agent = find(id).unwrap();
+            let cli = home.join(".local/bin").join(id);
+            let link = home.join("usr/bin").join(id);
+            let target = home.join("usr/lib").join(binary);
+            let marker = home.join("usr/share/applications").join(entry);
+            for path in [&cli, &link, &target, &marker] {
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            }
+            let script = agent.detect_script().replace("/usr/", "$HOME/usr/");
+            let found = || {
+                asked(&script, &home, &a_path_with_no_agent_on_it())
+                    .status
+                    .success()
+            };
+            executable(&cli, "#!/bin/sh\nexit 0\n");
+            assert!(!found(), "shadow command {id}");
+            executable(&target, "#!/bin/sh\nexit 0\n");
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            assert!(!found(), "no native desktop entry {id}");
+            std::fs::write(&marker, "fixture").unwrap();
+            assert!(found(), "missing packaged client {id}");
+            std::fs::remove_file(&link).unwrap();
+            executable(&link, "#!/bin/sh\nexit 0\n");
+            assert!(!found(), "unrelated system command {id}");
+        }
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn opencode_system_desktop_cannot_impersonate_the_cli_or_vice_versa() {
+        let home = scratch_home("opencode channels");
+        let bin = home.join("usr/bin");
+        let apps = home.join("usr/share/applications");
+        let user = home.join(".opencode/bin");
+        for dir in [&bin, &apps, &user] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let path = std::env::join_paths([
+            bin.as_path(),
+            std::path::Path::new("/usr/bin"),
+            std::path::Path::new("/bin"),
+        ])
+        .unwrap();
+        let local = |s: String| s.replace("\"/usr/", "\"$HOME/usr/");
+        let gui = find("opencode-desktop").unwrap();
+        let cli = find("opencode").unwrap();
+        let desktop = local(gui.detect_script());
+        let terminal = local(cli.detect_script());
+        let start = local(cli.start());
+        executable(&bin.join("opencode"), "#!/bin/sh\necho system\n");
+        assert!(!asked(&desktop, &home, &path).status.success());
+        assert!(asked(&terminal, &home, &path).status.success());
+        std::fs::write(
+            apps.join("ai.opencode.desktop"),
+            "Exec=/usr/bin/opencode %u\n",
+        )
+        .unwrap();
+        assert!(asked(&desktop, &home, &path).status.success());
+        assert!(!asked(&terminal, &home, &path).status.success());
+        assert!(!started(&start, &home, &path, "").status.success());
+        executable(&user.join("opencode"), "#!/bin/sh\necho CLI\n");
+        assert_eq!(said(&started(&start, &home, &path, "")).trim(), "CLI");
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn desktop_dispatch_checks_display_executable_and_early_failure() {
+        let home = scratch_home("desktop dispatch");
+        let bin = home.join(".local/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let agent = find("antigravity").unwrap();
+        let channel = home.join("channel");
+        let program = bin.join("fixture-creance-desktop");
+        let launcher = home.join("setsid");
+        executable(&launcher, "#!/bin/sh\nexec \"$@\"\n");
+        let script = agent
+            .desktop_script()
+            .unwrap()
+            .replace("antigravity", "fixture-creance-desktop")
+            .replace("/usr/local/bin/creance-oauth", r#""$HOME/channel""#)
+            .replace("/usr/bin/setsid", r#""$HOME/setsid""#)
+            .replace("sleep 1", "sleep 0.2");
+        let run = || asked(&script, &home, home.as_os_str());
+        executable(&channel, "#!/bin/sh\necho up\n");
+        std::fs::write(&program, "not executable").unwrap();
+        assert!(!run().status.success());
+        executable(&program, "#!/bin/sh\nexit 17\n");
+        assert!(!run().status.success());
+        executable(&program, "#!/bin/sh\necho \"$DISPLAY\" > \"$HOME/seen\"\n");
+        executable(&channel, "#!/bin/sh\necho down\n");
+        assert!(!run().status.success());
+        assert!(!home.join("seen").exists());
+        executable(&channel, "#!/bin/sh\necho up\n");
+        let receipt = run();
+        assert!(receipt.status.success(), "{receipt:?}");
+        assert_eq!(said(&receipt).trim(), "dispatched");
+        assert_eq!(std::fs::read_to_string(home.join("seen")).unwrap(), ":99\n");
+        for a in REGISTRY {
+            assert_eq!(a.desktop_script().is_some(), a.kind == "desktop");
+        }
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]
@@ -678,6 +882,8 @@ esac
         let production = |source: &str| source.split("#[cfg(test)]").next().unwrap().to_owned();
         let serve = production(include_str!("serve.rs"));
         assert!(serve.contains("launch: agent.start(),"));
+        assert!(serve.contains("&& agent.kind == \"cli\""));
+        assert!(serve.contains("agent.desktop_script()"));
         assert!(!serve.contains("agent.launch.to_owned()"));
         assert!(serve.contains("guest_exec(ctx, &agent.detect_script(), GUEST_EXEC_BUDGET, None)"));
         assert!(!serve.contains("guest_exec(ctx, agent.detect,"));
@@ -782,13 +988,9 @@ esac
         };
         let entries: Vec<&AgentEntry> = REGISTRY
             .iter()
-            .filter(|a| !a.home_bins.is_empty())
+            .filter(|a| a.kind == "cli" && !a.home_bins.is_empty())
             .collect();
-        assert!(
-            entries.len() >= 8,
-            "{} entries have directories of their own",
-            entries.len()
-        );
+        assert_eq!(entries.len(), INSTALLABLE.len() + 1); // bare terminal
         for a in &entries {
             // Nothing anywhere: an agent is not found and has nothing to
             // run. (The bare terminal always has a shell to start.)
@@ -1062,7 +1264,11 @@ chmod +x "$HOME/.local/bin/goose""#,
             .iter()
             .filter(|a| a.install.contains("curl"))
             .collect();
-        assert_eq!(fetched_installers.len(), 7, "one per fetched installer");
+        assert_eq!(
+            fetched_installers.len(),
+            INSTALLABLE.len(),
+            "one per fetched installer"
+        );
         for agent in fetched_installers {
             let command = format!("set -eo pipefail; {}", agent.install);
             let run = |payload: &str| {
@@ -1194,7 +1400,11 @@ chmod +x "$HOME/.local/bin/goose""#,
             .iter()
             .filter(|a| a.install.contains("curl"))
             .collect();
-        assert_eq!(fetched.len(), 7, "one per fetched installer");
+        assert_eq!(
+            fetched.len(),
+            INSTALLABLE.len(),
+            "one per fetched installer"
+        );
         for agent in fetched {
             assert_eq!(agent.install.matches("curl ").count(), 1, "{}", agent.id);
             assert!(

@@ -1,0 +1,36 @@
+@import './ui/tokens.css';
+
+body {
+  margin: 0;
+  overflow: hidden;
+  background: var(--bg-window);
+  color: var(--text-2);
+  font: var(--text-sm) / var(--text-sm-lh) var(--font-ui);
+}
+
+#desktop-root {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  height: 100dvh;
+}
+
+#desktop-status {
+  flex: none;
+  box-sizing: border-box;
+  height: var(--h-row);
+  padding: 0 var(--sp-4);
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-bar);
+  line-height: var(--h-row);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* noVNC 按宿主的可用尺寸缩放。窗口缩小时允许宿主小于上一帧的画布。 */
+#desktop-screen {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}

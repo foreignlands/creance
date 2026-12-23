@@ -341,6 +341,7 @@ fn handle(mut stream: std::net::TcpStream, ctx: ServeCtx) {
         if ws_gate(&ctx, host, &origin, query)
             && let Some(key) = crate::term::handshake_key(&fields)
             && let Some(agent) = query_param(query, "agent").and_then(|id| crate::agents::find(&id))
+            && agent.kind == "cli"
         {
             let num = |name: &str, def: u16, max: u16| {
                 query_param(query, name)
@@ -612,53 +613,19 @@ fn take(rx: &std::sync::mpsc::Receiver<Vec<u8>>, kept: &mut Vec<u8>) -> bool {
     }
 }
 
-/// desktop 通道（0.8.8）：serve 进程级单例——ssh -L 转发到 guest
-/// noVNC + creance-oauth 的 Xvnc/openbox 栈。open 幂等（已开则复用
-/// 端口）；close 杀转发+guest stop；serve 退出即子进程孤死（ssh 本身
-/// 随父退出，无清理债务）。
-// 桌面栈打开标记（STRICT-REVIEW §5.3 第二层后不再持有 ssh -L 子进程——
-// 桥接按需建立）。标记语义是"本会话 open 过且未 close"；guest 死亡造成
-// 的漂移由桥接失败自然呈现，status 不作健康断言。
+// Last confirmed request only. The bridge detects a later loss of the guest.
+// All native applications and the browser share this single guest X session.
 static DESKTOP_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-fn desktop_open(ctx: &ServeCtx) -> Result<u16, String> {
+fn set_desktop(ctx: &ServeCtx, open: bool) -> Result<(), String> {
     let instance = running_instance(&ctx.profile)?;
-    // guest 侧 X 栈拉起（幂等——已开直接返回）。
-    // 诚实验证（0.8.8 实测）：guest_script 不看远端退出码——脚本缺失
-    // 时 stdout 为空也算"成功"。start 后必须 status 验证确实 up，
-    // 老 provision guest 无此资产时给出可行动文案而非假成功。
-    creance_vm::vm::guest_script(
-        &ctx.profile,
-        &instance,
-        "sh /usr/local/bin/creance-oauth start",
-    )?;
-    let status = creance_vm::vm::guest_script(
-        &ctx.profile,
-        &instance,
-        "sh /usr/local/bin/creance-oauth status 2>/dev/null || echo missing",
-    )
-    .unwrap_or_else(|_| "missing".to_owned());
-    if !status.trim().ends_with("up") {
-        return Err(
-            "guest 缺少桌面串流资产（creance-oauth/Xvnc）——该环境是旧版 provision，请重建环境（creance up 全新实例）后重试"
-                .to_owned(),
-        );
+    if open {
+        crate::desktop::open_session(&ctx.profile, &instance)?;
+    } else {
+        crate::desktop::close_session(&ctx.profile, &instance)?;
     }
-    DESKTOP_OPEN.store(true, std::sync::atomic::Ordering::Relaxed);
-    // 返回伪端口 0：不再有 ssh -L 监听端口——桌面经 /api/desktop-ws 桥接，
-    // 调用方只需要知道"栈已 up"。返回值保持数字形态兼容现有调用点。
-    Ok(0)
-}
-
-fn desktop_close(ctx: &ServeCtx) {
-    DESKTOP_OPEN.store(false, std::sync::atomic::Ordering::Relaxed);
-    if let Ok(instance) = running_instance(&ctx.profile) {
-        let _ = creance_vm::vm::guest_script(
-            &ctx.profile,
-            &instance,
-            "sh /usr/local/bin/creance-oauth stop",
-        );
-    }
+    DESKTOP_OPEN.store(open, std::sync::atomic::Ordering::Relaxed);
+    Ok(())
 }
 
 pub(crate) fn running_instance(profile: &str) -> Result<String, String> {
@@ -971,8 +938,12 @@ fn route(
             }
         }),
         ("POST", "/api/desktop/open") => {
-            typed_action::<serde_json::Value>(body, |_v| match desktop_open(ctx) {
-                Ok(port) => (200, api::json(&api::DesktopOpenResponse { ok: true, port })),
+            typed_action::<serde_json::Value>(body, |_v| match set_desktop(ctx, true) {
+                // The same-origin bridge needs no host forwarding port.
+                Ok(()) => (
+                    200,
+                    api::json(&api::DesktopOpenResponse { ok: true, port: 0 }),
+                ),
                 Err(e) => (409, api::error_json(e)),
             })
         }
@@ -980,22 +951,26 @@ fn route(
             let Some(agent) = crate::agents::find(&v.id) else {
                 return (404, api::error_json("unknown agent"));
             };
-            // launch 模板是注册表常量；setsid 脱离 ssh 会话存活，DISPLAY 与
-            // creance-oauth 栈同值
-            let script = format!(
-                "setsid env DISPLAY=:99 {} >/dev/null 2>&1 & echo launched",
-                agent.launch
-            );
+            let Some(script) = agent.desktop_script() else {
+                return (400, api::error_json("此入口不是桌面应用"));
+            };
             match guest_exec(ctx, &script, GUEST_EXEC_BUDGET, None) {
-                Ok(out) if out.status.success() => (200, api::json(&api::OkResponse { ok: true })),
-                Ok(_) => (409, api::error_json("启动失败——应用已安装吗？")),
+                Ok(out) if out.status.success() && out.stdout == b"dispatched\n" => {
+                    (200, api::json(&api::OkResponse { ok: true }))
+                }
+                Ok(_) => (
+                    409,
+                    api::error_json("未确认启动，请检查来宾桌面、应用及图形依赖"),
+                ),
                 Err(e) => (409, api::error_json(e)),
             }
         }),
-        ("POST", "/api/desktop/close") => typed_action::<serde_json::Value>(body, |_v| {
-            desktop_close(ctx);
-            (200, api::json(&api::OkResponse { ok: true }))
-        }),
+        ("POST", "/api/desktop/close") => {
+            typed_action::<serde_json::Value>(body, |_v| match set_desktop(ctx, false) {
+                Ok(()) => (200, api::json(&api::OkResponse { ok: true })),
+                Err(e) => (409, api::error_json(e)),
+            })
+        }
         ("GET", "/api/desktop/status") => api_bytes(
             200,
             &api::DesktopStatusResponse {
@@ -3969,6 +3944,60 @@ mod tests {
                 && !text.contains("secret"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn closing_an_unavailable_guest_cannot_acknowledge_shutdown() {
+        let (profile, ctx) = own_ctx("desktop-close");
+        let (code, result) = posted(&ctx, "/api/desktop/close", "{}");
+        assert_eq!(code, 409);
+        assert_ne!(result["ok"], true);
+        std::fs::remove_dir_all(profile).unwrap();
+    }
+
+    #[test]
+    fn desktop_launch_rejects_other_channels_before_touching_the_guest() {
+        let (profile, ctx) = own_ctx("agent-channels");
+        let path = "/api/agents/launch-desktop";
+        for id in ["terminal", "kiro", "browser", "opencode", "aider", "goose"] {
+            let body = serde_json::json!({"id": id}).to_string();
+            assert_eq!(posted(&ctx, path, &body).0, 400, "{id}");
+        }
+        assert_eq!(posted(&ctx, path, r#"{"id":"unknown"}"#).0, 404);
+        for id in [
+            "claude-desktop",
+            "chatgpt",
+            "opencode-desktop",
+            "antigravity",
+        ] {
+            let body = serde_json::json!({"id": id}).to_string();
+            assert_eq!(posted(&ctx, path, &body).0, 409, "{id}");
+            let (code, result) = posted(&ctx, "/api/agents/install", &body);
+            assert_eq!(code, 409);
+            assert!(result["error"].as_str().unwrap().contains("手工安装"));
+            let (code, result) = posted(&ctx, "/api/agents/update", &body);
+            assert_eq!(code, 409);
+            assert!(result["error"].as_str().unwrap().contains("不支持"));
+        }
+        std::fs::remove_dir_all(profile).unwrap();
+    }
+
+    #[test]
+    fn desktop_and_update_capabilities_are_distinct_in_the_http_catalog() {
+        let (profile, ctx) = own_ctx("desktop-catalog");
+        let (status, _, body) = route(&ctx, "GET", "/api/agents", &[], None);
+        assert_eq!(status, 200);
+        let rows: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(rows, crate::agents::registry_json());
+        let rows = rows.as_array().unwrap();
+        assert_eq!(rows.iter().filter(|a| a["kind"] == "desktop").count(), 4);
+        assert_eq!(rows.iter().filter(|a| a["updatable"] == true).count(), 7);
+        for a in rows {
+            let cli = a["kind"] == "cli" && a["id"] != "terminal";
+            assert_eq!(a["installable"], cli);
+            assert_eq!(a["updatable"], cli);
+        }
+        std::fs::remove_dir_all(profile).unwrap();
     }
 
     #[test]

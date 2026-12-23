@@ -92,6 +92,7 @@ async function mount(status: () => Response, start?: () => Response, lookup?: ()
         { ...summary, action: 'stop', run_id: 87, state: 'unknown', started_at: 1700000000, finished_at: undefined },
       ] });
       case '/api/agents': return Response.json([{ id: 'test', kind: 'cli', name: 'Test', note: '', installable: true, updatable: true },
+        { id: 'web', kind: 'web', name: 'Browser', note: '', installable: false },
         { id: 'manual', kind: 'desktop', name: 'Manual', note: '', installable: false }]);
       case '/api/agents/detect': return Response.json({ installed: true });
       case '/api/nodes': return Response.json([]);
@@ -110,6 +111,93 @@ afterEach(() => {
 });
 
 describe('workbench readiness', () => {
+  function messages(get: Awaited<ReturnType<typeof mount>>['get']) {
+    return get('log').prepend.mock.calls.map(([line]) => line.append.mock.calls[0][1]).join('\n');
+  }
+
+  it('waits for desktop dispatch, coalesces clicks and requires a launch receipt', async () => {
+    const { get, fetch } = await mount(() => Response.json(stopped));
+    const click = get('agent-list').addEventListener.mock.calls[0][1];
+    const row = { dataset: { id: 'manual' }, classList: get('agent-list').classList };
+    const event = { target: { closest: () => row } };
+    let release!: (response: Response) => void;
+    const pending = new Promise<Response>(resolve => { release = resolve; });
+    fetch.mockImplementation(async path => {
+      if (path.endsWith('/detect')) return Response.json({ installed: true });
+      if (path.endsWith('/open')) return Response.json({ ok: true, port: 0 });
+      return pending;
+    });
+    const first = click(event);
+    await vi.advanceTimersByTimeAsync(0);
+    const again = click(event);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetch.mock.calls.filter(([path]) => path.endsWith('/launch-desktop'))).toHaveLength(1);
+    expect(messages(get)).not.toContain('Manual');
+    release(Response.json({}));
+    await Promise.all([first, again]);
+    expect(messages(get)).toContain('未确认启动');
+    fetch.mockImplementation(async () => Response.json({ installed: true, ok: true }));
+    await click(event);
+    expect(messages(get)).toContain('请在来宾桌面确认窗口');
+  });
+
+  it('serializes browser and native launches with shared desktop shutdown', async () => {
+    const { get, fetch } = await mount(() => Response.json(stopped));
+    const click = get('agent-list').addEventListener.mock.calls[0][1];
+    const choose = (id: string) => click({
+      target: { closest: () => ({ dataset: { id }, classList: get('agent-list').classList }) },
+    });
+    const close = Reflect.get(window, 'closeDesk');
+    Object.assign(window, { confirm: () => true });
+    let release!: (response: Response) => void;
+    const pending = new Promise<Response>(resolve => { release = resolve; });
+    fetch.mockImplementation(async path => path.endsWith('/open')
+      ? pending : Response.json({ installed: true, ok: true }));
+    const first = choose('manual');
+    await vi.advanceTimersByTimeAsync(0);
+    const next = choose('web');
+    const shutdown = close();
+    await vi.advanceTimersByTimeAsync(0);
+    release(Response.json({ ok: true }));
+    await Promise.all([first, next, shutdown]);
+    expect(fetch.mock.calls.filter(([path]) => path.endsWith('/open'))).toHaveLength(1);
+    expect(fetch.mock.calls.filter(([path]) => path.endsWith('/close'))).toHaveLength(0);
+    await close();
+    expect(fetch.mock.calls.filter(([path]) => path.endsWith('/close'))).toHaveLength(1);
+    await choose('web');
+    expect(fetch.mock.calls.filter(([path]) => path.endsWith('/open'))).toHaveLength(2);
+    expect(fetch.mock.calls.filter(([path]) => path.endsWith('/launch-desktop'))).toHaveLength(1);
+  });
+
+  it('does not dispatch when desktop open was not confirmed', async () => {
+    const { get, fetch } = await mount(() => Response.json(stopped));
+    const row = { dataset: { id: 'manual' }, classList: get('agent-list').classList };
+    fetch.mockImplementation(async () => Response.json({ installed: true }));
+    await get('agent-list').addEventListener.mock.calls[0][1]({ target: { closest: () => row } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetch.mock.calls.some(([path]) => path.endsWith('/launch-desktop'))).toBe(false);
+    expect(get('desk-card').style.display).toBe('none');
+  });
+
+  it('confirms a shared desktop shutdown and keeps the frame until closure is verified', async () => {
+    const { get, fetch } = await mount(() => Response.json(stopped));
+    const close = Reflect.get(window, 'closeDesk');
+    const confirm = vi.fn(() => false);
+    Object.assign(window, { confirm });
+    get('desk-card').style.display = '';
+    fetch.mockImplementation(async () => Response.json({}));
+    await close();
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('未保存'));
+    expect(fetch.mock.calls.some(([path]) => path.endsWith('/close'))).toBe(false);
+    confirm.mockReturnValue(true);
+    await close();
+    expect(get('desk-card').style.display).toBe('');
+    expect(messages(get)).toContain('未确认关闭');
+    fetch.mockImplementation(async () => Response.json({ ok: true }));
+    await close();
+    expect(get('desk-card').style.display).toBe('none');
+  });
+
   it('clears a stale installed badge after a manual Agent disappears', async () => {
     const { get, fetch } = await mount(() => Response.json(stopped));
     const badge = get('ast-manual');
@@ -117,6 +205,8 @@ describe('workbench readiness', () => {
     const row = { dataset: { id: 'manual' }, classList: get('agent-list').classList };
     fetch.mockImplementation(async () => Response.json({ installed: false }));
     await get('agent-list').addEventListener.mock.calls[0][1]({ target: { closest: () => row } });
+    expect(messages(get)).toContain('手工安装');
+    expect(messages(get)).not.toContain('重建');
     expect(badge.textContent).toBe('');
     expect(badge.classList.remove).toHaveBeenCalledWith('inst');
     expect(fetch.mock.calls.some(([path]) => path.endsWith('/install'))).toBe(false);
@@ -157,8 +247,11 @@ describe('workbench readiness', () => {
     const {get, fetch} = await mount(() => Response.json(stopped));
     const row = {dataset: {id: 'test'}, classList: get('agent-list').classList};
     const click = get('agent-list').addEventListener.mock.calls[0][1];
+    get('ast-test').textContent = '已装';
     fetch.mockImplementation(async () => Response.json({installed: false}));
     await click({target: {closest: (selector: string) => selector === '[data-update]' ? {dataset: {update: '1'}} : row}});
+    expect(get('ast-test').textContent).toBe('');
+    expect(get('ast-test').classList.remove).toHaveBeenCalledWith('inst');
     expect(fetch.mock.calls.filter(([path]) => path.endsWith('/update') || path.endsWith('/install'))).toHaveLength(0);
   });
 
