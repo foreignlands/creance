@@ -1,6 +1,6 @@
 """One request per systemd activation, running as a separate unprivileged guest user."""
 import base64
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import ctypes
 import datetime
 import email.parser
@@ -13,10 +13,13 @@ from pathlib import Path
 import re
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
+import time
 from typing import NamedTuple
 
 
@@ -58,41 +61,131 @@ def architecture():
     return arch
 
 
-def download(url, path, limit, start=None):
-    # Never inherit a proxy, a curl config or a netrc from the session.
-    # Every retry starts in this transaction's private staging directory.
-    segment = [] if start is None else [
-        "--range", f"{start}-{start+limit-1}", "--retry-all-errors",
-    ]
-    result = subprocess.run([
-        "curl", "-q", "--noproxy", "*", "--proto", "=https", "--proto-redir", "=https",
-        "--location", "--max-redirs", "5", "--fail", "--silent", "--show-error",
-        "--connect-timeout", "20", "--max-time", "620", "--speed-time", "45",
-        "--speed-limit", "1024", "--max-filesize", str(limit), "--retry", "2",
-        *segment, "--output", path, url,
-    ], stderr=subprocess.DEVNULL, timeout=660)
-    require(result.returncode == 0 and 0 < path.stat().st_size <= limit, "下载失败或文件过大，请检查来宾网络")
+# Reserve time to verify and publish before systemd stops the worker at 840 s.
+DOWNLOAD_SECONDS = 720
+CHUNK = 2 * 1024 * 1024
+ATTEMPTS = 5
+INTERRUPTED = "下载中断或超时，再次点击可续传已保存的分段"
+CURL = (
+    "curl", "-q", "--noproxy", "*", "--proto", "=https", "--proto-redir", "=https",
+    "--location", "--max-redirs", "5", "--fail", "--silent", "--connect-timeout", "12",
+)
 
 
-def fetch_package(pkg, path, chunk=8 * 1024 * 1024):
-    # Large DEBs must fit the workbench deadline even if a transfer breaks.
-    # Retry only the affected range. All parts are private to one transaction.
-    if pkg.size <= chunk:
-        download(pkg.url, path, pkg.size)
-        return
+def run_curl(args, timeout):
+    result = subprocess.run([*CURL, *args], stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, timeout=timeout)
+    require(result.returncode != 23, "下载文件写入失败，请检查来宾磁盘空间和权限")
+    return result
 
-    def fetch(start):
-        target = path.with_suffix(f".part-{start}")
-        size = min(chunk, pkg.size - start)
-        download(pkg.url, target, size, start)
-        require(target.stat().st_size == size, "下载分段不完整")
-        return target
 
-    with ThreadPoolExecutor(max_workers=8) as pool, path.open("xb") as out:
-        for part in pool.map(fetch, range(0, pkg.size, chunk)):
-            with part.open("rb") as stream:
-                shutil.copyfileobj(stream, out, 256 * 1024)
-            part.unlink()
+def metadata_download(url, path, limit):
+    # Indexes and signatures are small and always fetched anew.
+    result = run_curl([
+        "--max-time", "30", "--max-filesize", str(limit), "--retry", "2",
+        "--output", path, url,
+    ], timeout=100)
+    require(result.returncode == 0 and 0 < path.stat().st_size <= limit,
+            "下载签名索引失败，请检查来宾网络后重试")
+
+
+def resume_directory(root, name, arch, pkg):
+    # The URL is the original registry URL, never a temporary redirect.
+    identity = json.dumps([arch, *pkg, CHUNK], separators=(",", ":")).encode()
+    prefix = f".resume-{name}-"
+    cache = root / (prefix + hashlib.sha256(identity).hexdigest())
+    for old in root.glob(prefix + "*"):
+        if old != cache and re.fullmatch("[a-f0-9]{64}", old.name[len(prefix):]):
+            require(old.is_dir() and not old.is_symlink(), "下载目录异常，已保留原文件")
+            shutil.rmtree(old)
+    cache.mkdir(mode=0o700, exist_ok=True)
+    st = cache.lstat()
+    require(stat.S_ISDIR(st.st_mode) and st.st_uid == os.geteuid() and not st.st_mode & 0o077,
+            "下载目录权限异常，已保留原文件")
+    return cache
+
+
+def download_range(pkg, target, start, end, deadline):
+    # A truncated response is useful only when the final server explicitly
+    # confirmed the exact interval. Never append a redirect, error page or a
+    # full HTTP 200 to an existing prefix. Never log redirected URLs.
+    remaining = deadline - time.monotonic()
+    require(remaining >= 1, INTERRUPTED)
+    limit = end - start + 1
+    seconds = min(60, int(remaining))
+    result = run_curl([
+        "--max-time", str(seconds), "--speed-time", "15", "--speed-limit", "16384",
+        "--max-filesize", str(limit), "--range", f"{start}-{end}",
+        "--header", "Accept-Encoding: identity",
+        "--write-out", "%{response_code}\\n%header{content-range}\\n%header{content-encoding}\\n",
+        "--output", target, pkg.url,
+    ], timeout=seconds + 5)
+    fields = result.stdout.splitlines()
+    if not fields or fields[0] != b"206":
+        require(not fields or fields[0] not in (b"200", b"416"),
+                "服务器未确认下载范围，请稍后重试")
+        return 0
+    require(len(fields) == 3 and fields[1].lower() == f"bytes {start}-{end}/{pkg.size}".encode()
+            and fields[2].lower() in (b"", b"identity"), "服务器未确认下载范围，请稍后重试")
+    size = target.stat().st_size if target.exists() else 0
+    if result.returncode == 0:
+        require(size == limit, "下载分段不完整")
+    elif result.returncode not in (18, 28, 56, 92):
+        return 0
+    require(size <= limit, "下载分段过大")
+    return size
+
+
+def assemble_package(pkg, path, cache, deadline, chunk=CHUNK):
+    # Only an authenticated index or release attestation chooses the identity
+    # and size. Each part length gives the next offset within its range.
+    stopped = threading.Event()
+
+    def fetch(base):
+        end = min(pkg.size, base + chunk) - 1
+        part = cache / str(base)
+        target = path.parent / f"range-{base}"
+        failures = 0
+        try:
+            if os.path.lexists(part):
+                st = part.lstat()
+                require(stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_size <= end-base+1,
+                        "下载分段异常，已保留原文件")
+            with part.open("ab") as out:
+                start = base + out.tell()
+                while start <= end and not stopped.is_set():
+                    target.unlink(missing_ok=True)
+                    size = download_range(pkg, target, start, end, deadline)
+                    if not size:
+                        failures += 1
+                        require(failures < ATTEMPTS, INTERRUPTED)
+                        stopped.wait(min(2 ** (failures - 1), max(0, deadline - time.monotonic())))
+                        continue
+                    with target.open("rb") as data:
+                        shutil.copyfileobj(data, out, 256 * 1024)
+                    out.flush()
+                    os.fsync(out.fileno())
+                    target.unlink()
+                    start += size
+                    failures = 0
+            return part
+        except Exception:
+            stopped.set()
+            raise
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        pending = [pool.submit(fetch, offset) for offset in range(0, pkg.size, chunk)]
+        try:
+            for task in as_completed(pending):
+                task.result()
+        finally:
+            stopped.set()
+            for task in pending:
+                task.cancel()
+    with path.open("xb") as out:
+        for task in pending:
+            with task.result().open("rb") as data:
+                shutil.copyfileobj(data, out, 256 * 1024)
 
 
 def check_release(trust, work, signed, signature):
@@ -154,7 +247,7 @@ def apt_package(name, arch, release, index, now):
 
 def github_package(proof, arch, work):
     # A single immutable release. The pinned key is the verified leaf of
-    # GitHub's release attestation, not a key obtained from the download.
+    # the GitHub release attestation. Never trust a key from the download.
     payload = base64.b64decode(proof["payload"], validate=True)
     pae = b"DSSEv1 28 application/vnd.in-toto+json %d " % len(payload) + payload
     key = work / "signer.pem"
@@ -184,7 +277,7 @@ def resolve(name, arch, work):
     repo = APT[name][0] + "/dists/stable/"
     def get(item, limit):
         dest = work / item.split("/")[-1]
-        download(repo + item, dest, limit)
+        metadata_download(repo + item, dest, limit)
         return dest.read_bytes()
     release = get("Release", 65536)
     check_release(TRUST[name], work, release, get("Release.gpg", 16384))
@@ -284,19 +377,25 @@ def install(name, root):
                 raise Refused("来宾缺少 X11 键盘运行库 libxkbcommon-x11-0") from None
         with tempfile.TemporaryDirectory(dir=root, prefix=".stage-") as temp:
             work = Path(temp)
+            deadline = time.monotonic() + DOWNLOAD_SECONDS
             pkg = resolve(name, arch, work)
+            cache = resume_directory(root, name, arch, pkg)
             deb = work / "desktop.deb"
-            fetch_package(pkg, deb)
-            require(deb.stat().st_size == pkg.size, "下载不完整")
+            assemble_package(pkg, deb, cache, deadline)
             with deb.open("rb") as binary:
-                require(hashlib.file_digest(binary, "sha256").hexdigest() == pkg.digest,
-                        "下载包摘要与签名记录不一致")
+                if (deb.stat().st_size != pkg.size or
+                        hashlib.file_digest(binary, "sha256").hexdigest() != pkg.digest):
+                    shutil.rmtree(cache)
+                    raise Refused("下载包摘要与签名记录不一致，已清除本次下载")
             staged = work / "app"
             staged.mkdir()
             unpack(deb, staged, name, pkg.version, arch)
             # Commit once, after every fallible content and layout check.
             deb.unlink()
             publish(staged, live)
+            # Keep recoverable bytes until the rename and directory sync succeed.
+            # Cleanup failure must not turn a committed install into a retry.
+            shutil.rmtree(cache, ignore_errors=True)
 
 
 def serve():

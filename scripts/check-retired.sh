@@ -79,6 +79,12 @@ absent 'cat > "\$dir/request"|chmod 755 "\$dir/request"' crates/creance-vm/src/d
 absent 'download\(pkg.url, deb, pkg.size or LIMIT\)|pkg.size is None or deb.stat' crates/creance-vm/src/desktop/installer.py
 absent 'codex-launcher" && test -f "/usr/share/applications|/usr/bin/opencode" && \{ grep|echo .(来宾缺少桌面安装组件|未确认桌面安装结果)' crates/creance/src/agents.rs
 absent 'sys.exit\(reply.decode|sys.exit\("来宾安装服务' crates/creance-vm/src/desktop/request
+# The installer is embedded in the sh -c bootstrap.
+absent "^[[:space:]]*#.*'" crates/creance-vm/src/desktop/installer.py
+# The package cache is independent of disposable staging. Retry exact missing bytes.
+absent '\*CURL, "--max-time"' crates/creance-vm/src/desktop/installer.py
+absent '^[[:space:]]{12}shutil\.rmtree\(cache\)$' crates/creance-vm/src/desktop/installer.py
+absent 'def fetch_package\(|def download\(url, path, limit, start=None\)|\.with_suffix\(f"\.part-|--retry-all-errors|fetch_package\(pkg, deb\)|pool\.map\(fetch, range\(0, pkg.size, chunk\)\)' crates/creance-vm/src/desktop/installer.py
 # Signed desktop installation. Retain manual Antigravity and existing system packages.
 absent 'panel_only_installs_the_supported_clis|a\.install\.is_empty\(\) && a\.update\.is_empty\(\)|来宾需已安装 (Claude Desktop|含 Codex|OpenCode 官方)' crates/creance/src
 absent '桌面入口只启动已准备好的原生应用|面板不会修改系统软件源、自动安装桌面包|are already installed in the VM' README.md docs/QUICKSTART.md

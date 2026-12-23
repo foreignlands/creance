@@ -6,6 +6,7 @@ import hashlib
 import os
 from pathlib import Path
 import runpy
+import time
 import shutil
 import subprocess
 import sys
@@ -105,16 +106,16 @@ class Installation(unittest.TestCase):
         pkg, data = self.package()
         original = self.root/"untouched"
         original.write_text("keep")
-        def corrupt(url, path, limit):
+        def corrupt(pkg, path, *args):
             path.write_bytes(bytes(len(data)))
-        def good(url, path, limit):
+        def good(pkg, path, *args):
             path.write_bytes(data)
         with patch.object(desktop,"resolve",return_value=pkg):
-            with patch.object(desktop,"download",side_effect=corrupt), patch.object(desktop,"unpack") as unpack:
+            with patch.object(desktop,"assemble_package",side_effect=corrupt), patch.object(desktop,"unpack") as unpack:
                 with self.assertRaises(desktop.Refused):
                     desktop.install(self.app,self.root)
                 unpack.assert_not_called()
-            with patch.object(desktop,"download",side_effect=good):
+            with patch.object(desktop,"assemble_package",side_effect=good):
                 for target in ("unpack", "publish"):
                     with patch.object(desktop,target,side_effect=OSError("full")):
                         with self.assertRaises(OSError):
@@ -135,26 +136,205 @@ class Installation(unittest.TestCase):
             with self.assertRaises(desktop.Refused):
                 desktop.install(self.app,self.root)
 
-    def test_package_ranges_are_bounded_complete_and_assembled_in_order(self):
+    def responses(self, data, reply=None):
+        calls = []
+        run = subprocess.run
+
+        def transfer(args, **kwargs):
+            if args[0] != "curl":
+                return run(args, **kwargs)
+            self.assertEqual(args[1], "-q")
+            self.assertIn("--noproxy", args)
+            self.assertNotIn("--retry-all-errors", args)
+            self.assertIn("--write-out", args)
+            start, end = map(int, args[args.index("--range") + 1].split("-"))
+            self.assertLessEqual(end, len(data) - 1)
+            self.assertEqual(int(args[args.index("--max-filesize") + 1]), end - start + 1)
+            calls.append((start, end))
+            header = f"206\nbytes {start}-{end}/{len(data)}\n\n"
+            body = data[start:end+1]
+            code = 0
+            if reply:
+                code, header, body = reply(start, header, body)
+            Path(args[args.index("--output") + 1]).write_bytes(body)
+            return subprocess.CompletedProcess(args, code, header.encode(), b"")
+
+        return calls, patch.object(subprocess, "run", side_effect=transfer)
+
+    def test_verified_ranges_are_assembled_in_order_and_reused_after_restart(self):
         content = b"0123456789"
-        pkg = desktop.Package("https://example.invalid/deb", "0" * 64, len(content), "1.0.0")
+        pkg = desktop.Package("https://example.invalid/deb", hashlib.sha256(content).hexdigest(),
+                              len(content), "1.0.0")
         path = self.root / "desktop.deb"
-        requests = []
-        def segment(url, target, limit, start):
-            self.assertEqual(url, pkg.url)
-            requests.append((start, limit))
-            target.write_bytes(content[start:start+limit])
-        with patch.object(desktop, "download", side_effect=segment):
-            desktop.fetch_package(pkg, path, chunk=3)
-        self.assertEqual(sorted(requests), [(0, 3), (3, 3), (6, 3), (9, 1)])
+        def interrupt(start, header, body):
+            if start == 3:
+                return 28, header, body[:1]
+            if start == 4:
+                return 7, "000\n\n\n", b""
+            return 0, header, body
+
+        calls, mock = self.responses(content, interrupt)
+        with mock, patch.object(desktop, "ATTEMPTS", 1), self.assertRaisesRegex(desktop.Refused, "续传"):
+            desktop.assemble_package(pkg, path, self.root, time.monotonic()+60, chunk=3)
+        self.assertIn((4, 5), calls)
+        self.assertFalse(path.exists())
+        calls, mock = self.responses(content)
+        with mock:
+            desktop.assemble_package(pkg, path, self.root, time.monotonic()+60, chunk=3)
+        self.assertIn((4, 5), calls)
+        self.assertNotIn((3, 5), calls)
         self.assertEqual(path.read_bytes(), content)
-        self.assertEqual(list(self.root.iterdir()), [path])
-        path.unlink()
-        def truncated(url, target, limit, start):
-            target.write_bytes(b"x")
-        with patch.object(desktop, "download", side_effect=truncated):
-            with self.assertRaises(desktop.Refused):
-                desktop.fetch_package(pkg, path, chunk=3)
+
+    def test_range_confusion_and_short_success_are_not_checkpoints(self):
+        pkg, data = self.package()
+        for mutate in [lambda h: h.replace("206", "200", 1), lambda h: h.replace("bytes 0-", "bytes 1-"),
+                       lambda h: h.replace("/"+str(len(data)), "/999"), lambda h: "416\n\n\n",
+                       lambda h: h.rstrip()+"\ngzip\n", lambda h: h.replace("bytes", "bogus")]:
+            def wrong(start, header, body):
+                return 0, mutate(header), body
+            calls, mock = self.responses(data, wrong)
+            with patch.object(desktop, "resolve", return_value=pkg), mock, self.assertRaises(desktop.Refused):
+                desktop.install(self.app, self.root)
+            self.assertEqual(calls, [(0, len(data)-1)])
+            self.assertFalse(self.dest.exists())
+        _, mock = self.responses(data, lambda start, header, body: (0, header, body[:-1]))
+        with patch.object(desktop, "resolve", return_value=pkg), mock, self.assertRaises(desktop.Refused):
+            desktop.install(self.app, self.root)
+
+    def test_slow_network_retry_uses_only_the_remainder_and_never_skips_reverification(self):
+        pkg, data = self.package()
+        def slow(start, header, body):
+            if start == 0:
+                return 28, header, body[:81]
+            if start == 81:
+                return 18, header, body[:17]
+            return 56, header, b""
+        calls, mock = self.responses(data, slow)
+        with patch.object(desktop, "resolve", return_value=pkg) as resolve, mock, \
+                patch.object(desktop, "ATTEMPTS", 1), self.assertRaisesRegex(desktop.Refused, "续传"):
+            desktop.install(self.app, self.root)
+        self.assertEqual(calls, [(s, len(data)-1) for s in (0, 81, 98)])
+        self.assertFalse(self.dest.exists())
+        self.assertFalse(list(self.root.glob(".stage-*")))
+        cache, = self.root.glob(".resume-*")
+        self.assertEqual(cache.stat().st_mode & 0o777, 0o700)
+        with patch.object(desktop, "resolve", side_effect=desktop.Refused("签名错误")), \
+                self.assertRaisesRegex(desktop.Refused, "签名错误"):
+            desktop.install(self.app, self.root)
+        calls, mock = self.responses(data)
+        with patch.object(desktop, "resolve", return_value=pkg) as resolve, mock:
+            desktop.install(self.app, self.root)
+            resolve.assert_called_once()
+        self.assertEqual(calls, [(98, len(data)-1)])
+        self.assertFalse(cache.exists())
+        self.assertTrue((self.dest / "launch").exists())
+
+    def test_rename_failure_keeps_verified_bytes_and_rechecks_them_on_retry(self):
+        pkg, data = self.package()
+        calls, mock = self.responses(data)
+        with patch.object(desktop, "resolve", return_value=pkg) as resolve, mock:
+            with patch.object(os, "rename", side_effect=OSError("full")), self.assertRaises(OSError):
+                desktop.install(self.app, self.root)
+            self.assertFalse(self.dest.exists())
+            self.assertFalse(list(self.root.glob(".stage-*")))
+            desktop.install(self.app, self.root)
+            self.assertEqual(resolve.call_count, 2)
+        self.assertEqual(calls, [(0, len(data)-1)])
+        self.assertTrue((self.dest / "launch").exists())
+        self.assertFalse(list(self.root.glob(".resume-*")))
+
+    def test_changed_signed_identity_never_reuses_old_bytes(self):
+        pkg, data = self.package()
+        original = self.root / "independent"
+        original.write_text("keep")
+        def short(start, header, body):
+            return (28, header, body[:8]) if start == 0 else (7, "000\n\n\n", b"")
+        # Alternate with the same baseline so each transition changes one field.
+        baseline = ("amd64", pkg)
+        identities = [baseline]
+        for changed in [pkg._replace(version="2.0.0"), pkg._replace(digest="0"*64),
+                        pkg._replace(url=pkg.url+"2"), pkg._replace(size=pkg.size+1)]:
+            identities.extend([("amd64", changed), baseline])
+        identities.append(("arm64", pkg))
+        for arch, different in identities:
+            calls, mock = self.responses(data.ljust(different.size, b"0"), short)
+            with patch.object(desktop, "architecture", return_value=arch), \
+                    patch.object(desktop, "resolve", return_value=different), mock, \
+                    patch.object(desktop, "ATTEMPTS", 1), self.assertRaises(desktop.Refused):
+                desktop.install(self.app, self.root)
+            self.assertEqual(calls[0][0], 0)
+            self.assertEqual(len(list(self.root.glob(".resume-*"))), 1)
+        self.assertEqual(original.read_text(), "keep")
+
+    def test_resume_rejects_links_and_restarts_after_corruption(self):
+        pkg, data = self.package()
+        sentinel = self.root / "keep"
+        sentinel.write_text("keep")
+        def short(start, header, body):
+            return (28, header, body[:9]) if start == 0 else (7, "000\n\n\n", b"")
+        calls, mock = self.responses(data, short)
+        with patch.object(desktop, "resolve", return_value=pkg), mock, \
+                patch.object(desktop, "ATTEMPTS", 1), self.assertRaises(desktop.Refused):
+            desktop.install(self.app, self.root)
+        cache, = self.root.glob(".resume-*")
+        part, = cache.iterdir()
+        part.unlink()
+        part.symlink_to(sentinel)
+        with patch.object(desktop, "resolve", return_value=pkg), self.assertRaises(desktop.Refused):
+            desktop.install(self.app, self.root)
+        self.assertEqual(sentinel.read_text(), "keep")
+        part.unlink()
+        part.write_bytes(b"corrupt")
+        calls, mock = self.responses(data)
+        with patch.object(desktop, "resolve", return_value=pkg), mock, \
+                self.assertRaisesRegex(desktop.Refused, "摘要"):
+            desktop.install(self.app, self.root)
+        self.assertFalse(cache.exists())
+        self.assertFalse(self.dest.exists())
+        calls, mock = self.responses(data)
+        with patch.object(desktop, "resolve", return_value=pkg), mock:
+            desktop.install(self.app, self.root)
+        self.assertEqual(calls[0][0], 0)
+
+    def test_write_error_does_not_retry_or_consume_unwritten_bytes(self):
+        pkg, data = self.package()
+        def disk_full(start, header, body):
+            return (28 if start == 0 else 23), header, body[:81]
+        calls, mock = self.responses(data, disk_full)
+        with patch.object(desktop, "resolve", return_value=pkg), mock, \
+                patch.object(desktop, "ATTEMPTS", 2), self.assertRaisesRegex(desktop.Refused, "写入"):
+            desktop.install(self.app, self.root)
+        self.assertEqual(calls, [(0, len(data)-1), (81, len(data)-1)])
+        self.assertFalse(self.dest.exists())
+        part, = self.root.glob(".resume-*/0")
+        self.assertEqual(part.read_bytes(), data[:81])
+        self.assertFalse(list(self.root.glob(".stage-*")))
+
+    def test_metadata_write_error_is_not_a_network_error(self):
+        with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 23)), \
+                self.assertRaisesRegex(desktop.Refused, "写入"):
+            desktop.metadata_download("https://example.invalid/Release", self.root / "Release", 65536)
+
+    def test_no_progress_stops_after_five_requests_and_backoff_is_bounded(self):
+        pkg, data = self.package()
+        calls, mock = self.responses(data, lambda *args: (28, "000\n\n\n", b""))
+        with patch.object(desktop, "resolve", return_value=pkg), mock, \
+                patch.object(desktop, "threading") as threads, self.assertRaisesRegex(desktop.Refused, "超时"):
+            stopped = threads.Event.return_value
+            stopped.is_set.return_value = False
+            desktop.install(self.app, self.root)
+        self.assertEqual(calls, [(0, len(data)-1)] * 5)
+        self.assertEqual([c.args[0] for c in stopped.wait.call_args_list], [1, 2, 4, 8])
+        self.assertFalse(self.dest.exists())
+
+    def test_deadline_does_not_send_or_publish_another_request(self):
+        pkg, data = self.package()
+        calls, mock = self.responses(data)
+        with patch.object(desktop, "resolve", return_value=pkg), mock, \
+                patch.object(desktop, "DOWNLOAD_SECONDS", 0), self.assertRaisesRegex(desktop.Refused, "续传"):
+            desktop.install(self.app, self.root)
+        self.assertEqual(calls, [])
+        self.assertFalse(self.dest.exists())
 
     def test_request_propagates_a_signature_failure_as_a_specific_install_error(self):
         with patch("socket.socket") as channel, patch.object(sys, "argv", ["request", self.app]):
@@ -201,7 +381,7 @@ class Installation(unittest.TestCase):
         other.mkdir()
         (other / "untouched").write_text("keep")
         with patch.object(desktop, "resolve", return_value=pkg), \
-                patch.object(desktop, "download", side_effect=lambda url, path, limit: path.write_bytes(data)), \
+                patch.object(desktop, "assemble_package", side_effect=lambda pkg, path, *args: path.write_bytes(data)), \
                 patch.object(desktop.os, "fsync", side_effect=OSError("I/O failed")):
             with self.assertRaises(OSError):
                 desktop.install(self.app, self.root)
