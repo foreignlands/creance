@@ -1,0 +1,17 @@
+#!/usr/bin/python3 -I
+"""Send only a registry ID. No URL, package path or command is accepted."""
+import socket
+import sys
+
+name = sys.argv[1]
+try:
+    with socket.socket(socket.AF_UNIX) as channel:
+        channel.settimeout(870)
+        channel.connect("/run/creance-desktop.sock")
+        channel.sendall((name + "\n").encode())
+        reply = channel.makefile("rb").readline(512)
+except OSError:
+    sys.exit("creance: 来宾安装服务不可用或超时，请先检查安装状态")
+if reply != f"ready {name}\n".encode():
+    reason = reply.decode(errors="replace").strip() or "未收到安装确认，请重新检查"
+    sys.exit("creance: " + reason)

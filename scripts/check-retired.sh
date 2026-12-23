@@ -74,6 +74,15 @@ absent 'oauth channel torn down|X 桌面、浏览器全部回收|creance-oauth[[
 absent 'let mut stdin_open = true|stdin_open = false' crates/creance/src/desktop.rs
 absent 'pendingAgents\.has\(a\.id\)|pendingAgents\.add\(a\.id\)' ui/src/legacy/workbench-app.js
 absent 'crate::agents::find\(id\)' crates/creance/src/readiness.rs
+absent 'test -L "\$desktop_exec" && test -f "\$desktop_exec" && test -x "\$desktop_exec"' crates/creance/src/agents.rs
+absent 'cat > "\$dir/request"|chmod 755 "\$dir/request"' crates/creance-vm/src/desktop/setup.sh
+absent 'download\(pkg.url, deb, pkg.size or LIMIT\)|pkg.size is None or deb.stat' crates/creance-vm/src/desktop/installer.py
+absent 'codex-launcher" && test -f "/usr/share/applications|/usr/bin/opencode" && \{ grep|echo .(来宾缺少桌面安装组件|未确认桌面安装结果)' crates/creance/src/agents.rs
+absent 'sys.exit\(reply.decode|sys.exit\("来宾安装服务' crates/creance-vm/src/desktop/request
+# Signed desktop installation. Retain manual Antigravity and existing system packages.
+absent 'panel_only_installs_the_supported_clis|a\.install\.is_empty\(\) && a\.update\.is_empty\(\)|来宾需已安装 (Claude Desktop|含 Codex|OpenCode 官方)' crates/creance/src
+absent '桌面入口只启动已准备好的原生应用|面板不会修改系统软件源、自动安装桌面包|are already installed in the VM' README.md docs/QUICKSTART.md
+absent '(^|[^a-z])sudo[[:space:]]|--no-sandbox|--disable-setuid-sandbox|apt-key|dpkg -i |--allow-unauthenticated|--ignore-time-conflict|--skip-verify|userns=0|User=root|apt-get (update|install)' crates/creance-vm/src/desktop
 for old in harness/tools/r5-race-probe/main.rs harness/tools/r5-race-probe/README.md ui/src/xterm-globals.ts docs/NIGHT-AUDIT-BRIEF-2026-12-13.md \
     docs/NIGHT-AUDIT-BRIEF-2026-12-13-R[56].md docs/NIGHT-AUDIT-BRIEF-2026-12-14-R[78].md \
     docs/NIGHT-AUDIT-BRIEF-2026-12-15-R9.md docs/NIGHT-AUDIT-BRIEF-2026-12-15-R1[0-3].md \

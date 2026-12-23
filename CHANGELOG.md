@@ -2,7 +2,7 @@
 
 ## 未发布
 
-- 工作台优先列出 Claude Desktop、含 Codex 的 ChatGPT、OpenCode Desktop 和 Antigravity。需要来宾中已有原生客户端。Kiro 仅提供 CLI。
+- 新来宾可在工作台点击安装 Claude Desktop、含 Codex 的 ChatGPT 和 OpenCode Desktop，再次点击打开。安装服务先验证签名记录和整包摘要，再发布完整目录。下载、验证或解包失败会清理暂存文件，已有安装和用户数据保留。旧来宾不自动改装。Antigravity 仍需预装，Kiro 仅提供 CLI。
 - 修复来宾桌面画布缩为零、桌面断开后界面仍显示连接和应用启动过早报成功的问题。结束共享桌面需要确认。`creance oauth` 退出只关闭本次转发，桌面中的会话继续运行。
 - 七个 CLI 均可单独检查更新。安装和更新共用来宾锁，发送变更前复核 SSH 通道和原授权，操作后核对版本。Gemini 校验下载包并保留旧版本。新来宾首启准备 Goose 所需的 bzip2。
 - Agent 面板新增 Codex CLI、Gemini CLI 和 Aider 按需安装，合计七种 CLI。复查通路、进程代际和可执行路径，合并重复点击，来宾内串行下载。安装失败提示隐藏常见敏感行。

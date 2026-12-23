@@ -65,6 +65,11 @@ pub fn guest_bootstrap(
     // S1: the stamp under the toolchain leg and the host's status read one
     // audit — two lists of what a complete toolchain is would drift.
     let toolchain_audit = crate::toolchain::AUDIT;
+    let desktop_setup = include_str!("desktop/setup.sh")
+        .replace("@SESSION@", username)
+        .replace("@INSTALLER@", include_str!("desktop/installer.py"))
+        .replace("@REQUEST@", include_str!("desktop/request"))
+        .replace("@TRUST@", include_str!("desktop/trust.json"));
     format!(
         r#"#!/bin/sh
 set -e
@@ -330,6 +335,7 @@ NEEDRESTART
 # below also carries a connect timeout, so it costs half a minute rather
 # than the two the kernel takes to give up on it.
 TOOLCHAIN_BUDGET=300
+fresh_desktop=no
 APT_OPTS="-o Acquire::http::Timeout=20 -o Acquire::Retries=1"
 # The toolchain leg is best-effort, but never invisible: every step's
 # outcome lands in /var/log/creance-toolchain.log so a missing binary is
@@ -355,6 +361,7 @@ TLLOG=/var/log/creance-toolchain.log
 if [ -f /var/lib/creance-toolchain-done ] || [ -f /var/lib/creance-toolchain-incomplete ]; then
   echo "toolchain skipped: the first-boot leg already ran (provision replay) $(date -u +%FT%TZ)" >> "$TLLOG" 2>/dev/null || true
 else
+fresh_desktop=yes
   # The log belongs to the only run that can install anything: a replay
   # appends its one line above and never erases that account.
   : >"$TLLOG" 2>/dev/null || true
@@ -457,6 +464,8 @@ timeout "$TOOLCHAIN_BUDGET" sh -c '
     apt-get install '"$APT_OPTS"' -y -qq tigervnc-standalone-server openbox >> /var/log/creance-toolchain.log 2>&1 || true
     echo "chrome install $chrome_install browser=$(command -v creance-browser || echo missing) vnc=$(command -v Xvnc || echo missing)" >> /var/log/creance-toolchain.log
   fi
+  # Guest desktop runtimes only. The actual clients are downloaded on demand.
+  apt-get install '"$APT_OPTS"' -y -qq python3 gpgv openssl curl dbus-x11 xdg-desktop-portal-gtk libsecret-1-0 libxtst6 libnotify4 libpipewire-0.3-0t64 libx11-xcb1 libxcb-dri3-0 libxkbcommon-x11-0 libgl1 libusb-1.0-0 libtss2-esys-3.0.2-0t64 libtss2-mu-4.0.1-0t64 libtss2-tcti-device0t64 mesa-vulkan-drivers >> /var/log/creance-toolchain.log 2>&1 || true
   # Last, because the desktop does not wait for it and it is the one
   # download without a checksum: a leg cut by its budget loses this and
   # nothing the product itself needs. The installer is fetched before it
@@ -715,6 +724,19 @@ EGRESSPATH_UNIT=/etc/systemd/system/creance-egress.path
 [ -n "$GUEST_HOME" ] && sed -i.bak "s|/home/{username}|$GUEST_HOME|g" "$EGRESSPATH_UNIT" && rm -f "$EGRESSPATH_UNIT.bak" || true
 systemctl daemon-reload
 systemctl enable --now creance-egress.path >/dev/null
+
+# Begin native desktop setup
+if [ "$fresh_desktop" = yes ]; then
+    if ! timeout 15 sh -e <<'CREANCE_DESKTOP_SETUP' >> "$TLLOG" 2>&1
+{desktop_setup}
+CREANCE_DESKTOP_SETUP
+    then
+        # Never adopt a pre-existing account or partial setup on replay.
+        echo 'desktop installer unavailable' >> "$TLLOG" 2>/dev/null || true
+        echo 'desktop installer unavailable' >&2 || true
+    fi
+fi
+# End native desktop setup
 
 systemctl restart egress-lock.service
 # F-144: on a restart the egress core is already running when this replay
@@ -1395,6 +1417,8 @@ mod tests {
             assert!(
                 l.contains("TLLOG=/var/log/creance-toolchain.log")
                     || l.contains(">> \"$TLLOG\" 2>/dev/null || true")
+                    || l.trim()
+                        == r#"if ! timeout 15 sh -e <<'CREANCE_DESKTOP_SETUP' >> "$TLLOG" 2>&1"#
                     || l == truncate.trim_end_matches('\n'),
                 "another line writes the log: {l}"
             );
@@ -1484,6 +1508,85 @@ mod tests {
         assert!(
             s.contains("claude installer refused: the download is not a script"),
             "{s}"
+        );
+    }
+
+    #[test]
+    fn desktop_install_is_private_unprivileged_and_does_not_modify_existing_images_on_replay() {
+        let s = script();
+        assert!(
+            s.lines().any(|line| line.contains("apt-get install")
+                && line
+                    .split_ascii_whitespace()
+                    .any(|arg| arg == "libxkbcommon-x11-0")
+                && line.contains("mesa-vulkan-drivers")),
+            "OpenCode dynamically loads X11 keyboard support"
+        );
+        let install = s
+            .split("# Begin native desktop setup")
+            .nth(1)
+            .expect("guest desktop setup")
+            .split("# End native desktop setup")
+            .next()
+            .unwrap();
+        for fact in [
+            "User=creance-desktop",
+            "NoNewPrivileges=yes",
+            "ProtectSystem=strict",
+            "ProtectHome=yes",
+            "SocketUser=dev0123abcd",
+            "SocketMode=0600",
+            "ListenStream=/run/creance-desktop.sock",
+            "StateDirectory=creance-desktops",
+            "RestrictSUIDSGID=yes",
+            "RuntimeMaxSec=",
+            "gpgv",
+            "openssl",
+            "usr/lib/chatgpt/ChatGPT",
+            "usr/lib/claude-desktop/claude-desktop",
+        ] {
+            assert!(install.contains(fact), "missing {fact}");
+        }
+        for forbidden in [
+            "--no-sandbox",
+            "sudoers",
+            "User=root",
+            "0.0.0.0",
+            "unprivileged_userns=0",
+            "dpkg -i",
+            "@{HOME}",
+            "browser-engine",
+        ] {
+            assert!(!install.contains(forbidden), "unexpected {forbidden}");
+        }
+        // Keep the final firewall, restart and privilege-retirement sequence byte-exact.
+        assert!(
+            s.find("# End native desktop setup").unwrap()
+                < s.find("systemctl restart egress-lock.service").unwrap()
+        );
+        assert!(install.contains(r#"if [ "$fresh_desktop" = yes ]; then"#));
+        assert!(install.contains("timeout 15 sh -e"));
+        assert_eq!(s.matches("fresh_desktop=yes").count(), 1);
+        assert!(s.contains("else\nfresh_desktop=yes\n"));
+        assert_eq!(install.matches("cat >").count(), 6);
+        for expected in [
+            r#"cat > "$dir/installer.py" <<'INSTALLER'"#,
+            r#"cat > "$dir/trust.json" <<'TRUST'"#,
+            r#"cat > "$dir/.request" <<'REQUEST'"#,
+            "cat > /etc/apparmor.d/creance-desktops <<'DESKTOP_ARMOR'",
+            "cat > /etc/systemd/system/creance-desktop.socket <<'SOCKET'",
+            "cat > /etc/systemd/system/creance-desktop@.service <<'SERVICE'",
+        ] {
+            assert!(install.lines().any(|line| line == expected), "{expected}");
+        }
+        assert_eq!(install.matches("systemd/").count(), 4);
+        assert_eq!(install.matches("userns,").count(), 2);
+        assert!(install.contains("Requisite=egress-lock.service"));
+        assert!(install.contains("After=egress-lock.service"));
+        assert!(
+            s.contains("libsecret-1-0")
+                && s.contains("libtss2-esys")
+                && s.contains("xdg-desktop-portal-gtk")
         );
     }
 
@@ -1697,8 +1800,8 @@ mod tests {
         let norm: String = s.chars().filter(|c| *c != '\'' && *c != '"').collect();
         assert_eq!(
             norm.matches("cat >").count(),
-            17,
-            "原基础文件 + creance-egress 四件（0.9.4）+ DNS drop-in 两件 + sshwire/needrestart 两件 + 浏览器沙箱 AppArmor 一件 + 通道归属的 sshd 一件；浏览器指纹扩展两件已随 JS 注入移除——{s}"
+            17 + 6,
+            "原生桌面的程序、请求、信任材料、AppArmor、socket 与 service 六处 + 原基础文件 + creance-egress 四件（0.9.4）+ DNS drop-in 两件 + sshwire/needrestart 两件 + 浏览器沙箱 AppArmor 一件 + 通道归属的 sshd 一件；浏览器指纹扩展两件已随 JS 注入移除——{s}"
         );
         // Navigation/side-write verbs are banned outright: a `cd` into
         // the unit dir plus a relative `cat > x` writes a second unit
@@ -1771,6 +1874,7 @@ mod tests {
                         "systemctl --global enable creance-gatewire.service",
                         "systemctl enable creance-sshwire.service >/dev/null",
                         "systemctl enable --now creance-egress.path >/dev/null",
+                        "systemctl enable --now creance-desktop.socket",
                         "systemctl restart systemd-networkd",
                         "systemctl restart systemd-resolved",
                         "systemctl reload ssh.service >/dev/null 2>&1 || true",
@@ -1789,6 +1893,8 @@ mod tests {
                 assert!(
                     [
                         "cat > /etc/systemd/system/egress-lock.service <<LOCKUNIT",
+                        "Requisite=egress-lock.service",
+                        "After=egress-lock.service",
                         "systemctl enable egress-lock.service >/dev/null",
                         "systemctl restart egress-lock.service"
                     ]
@@ -1799,8 +1905,8 @@ mod tests {
         }
         assert_eq!(
             norm.matches("systemd/").count(),
-            15,
-            "DNS drop-ins add /run+mkdir+cat systemd/ paths (0.9.4 TUN 接管 + no-NIC global resolver); M-094 adds one (EGRESSPATH_UNIT var)—{s}"
+            15 + 4,
+            "Two desktop units each check then create their own path. DNS drop-ins add /run+mkdir+cat systemd/ paths (0.9.4 TUN 接管 + no-NIC global resolver); M-094 adds one (EGRESSPATH_UNIT var)—{s}"
         );
         // F-096/F-098: the rules.v4 heredoc is checked STRUCTURALLY AND
         // EXECUTED. Structure: the `cat >` line is exactly the literal
@@ -1925,6 +2031,12 @@ mod tests {
 
     #[test]
     fn bootstrap_executes_the_lockdown_leg_for_real() {
+        for scenario in ["socket-failure", "account-conflict", "fresh", "replay"] {
+            run_bootstrap(scenario);
+        }
+    }
+
+    fn run_bootstrap(scenario: &str) {
         // F-120/F-121: no text pin can prove a line RUNS — `exec true`,
         // `exit`, a bare `false` under `set -e`, or a heredoc whose
         // terminator is whitespace-indented (POSIX `<<` wants a
@@ -1943,7 +2055,25 @@ mod tests {
         for (name, body) in [
             (
                 "systemctl",
-                format!("echo \"$@\" >> {root}/systemctl.log\nexit 0\n"),
+                format!(
+                    r#"echo "$@" >> {root}/systemctl.log
+if [ "$*" = "enable --now creance-desktop.socket" ]; then
+    [ "$SCENARIO" != socket-failure ] && [ ! -e {root}/usr/local/lib/creance-desktop/request ]
+fi
+"#
+                ),
+            ),
+            ("useradd", format!("echo \"$@\" >> {root}/useradd.log\n")),
+            ("usermod", "exit 0\n".to_string()),
+            ("sshd", "exit 1\n".to_string()),
+            (
+                "apparmor_parser",
+                format!("echo \"$@\" >> {root}/armor.log\n"),
+            ),
+            // Execute only the guest setup, even on hosts without GNU timeout.
+            (
+                "timeout",
+                "[ \"$1\" = 15 ] || exit 124\nshift\nexec \"$@\"\n".to_string(),
             ),
             ("hostnamectl", "exit 0\n".to_string()),
             ("locale-gen", "exit 0\n".to_string()),
@@ -1967,7 +2097,11 @@ mod tests {
             ("usr/bin/grep", "exec /usr/bin/grep \"$@\"\n".to_string()),
             (
                 "getent",
-                "echo \"$2:x:1000:1000::/nonexistent:/bin/sh\"\n".to_string(),
+                format!(
+                    r#"if [ "$2" = creance-desktop ] && [ "$SCENARIO" != account-conflict ]; then exit 2; fi
+echo "$2:x:1000:1000::{root}/home/$2:/bin/sh"
+"#
+                ),
             ),
         ] {
             let p = if name.contains('/') {
@@ -1986,15 +2120,15 @@ mod tests {
         // Single left-to-right pass: replacement text itself contains
         // `/usr/`, `/sbin/`, `/bin/` — sequential .replace() calls
         // would rewrite inside the injected stub paths.
-        const DIRS: [&str; 8] = [
-            "/tmp/", "/etc/", "/var/", "/run/", "/usr/", "/home/", "/bin/", "/sbin/",
+        const DIRS: [&str; 9] = [
+            "/tmp/", "/etc/", "/var/", "/run/", "/usr/", "/home/", "/bin/", "/sbin/", "/proc/",
         ];
         let mut rewritten = String::with_capacity(s.len());
         let mut rest = s.as_str();
         while let Some((pos, dir)) = DIRS
             .iter()
             .filter_map(|d| {
-                rest.find(d).and_then(|p| {
+                rest.match_indices(d).find_map(|(p, _)| {
                     // Only a dir at a token boundary is an absolute path:
                     // `/bin/` inside `/usr/local/bin` is part of a longer
                     // path already rewritten at `/usr/`, not a new root.
@@ -2024,18 +2158,31 @@ mod tests {
             "etc/sysctl.d",
             "etc/systemd/system",
             "var/log",
+            "var/lib",
             "tmp",
             "usr/local/bin",
+            "usr/local/lib",
+            "proc/sys/kernel",
             "run",
             "home",
         ] {
             std::fs::create_dir_all(stub.join(d)).unwrap();
+        }
+        std::fs::write(
+            stub.join("proc/sys/kernel/apparmor_restrict_unprivileged_userns"),
+            "1\n",
+        )
+        .unwrap();
+        if scenario == "replay" {
+            std::fs::write(stub.join("var/lib/creance-toolchain-incomplete"), "old\n").unwrap();
         }
         let script_path = stub.join("bootstrap.sh");
         std::fs::write(&script_path, &rewritten).unwrap();
         let out = std::process::Command::new("sh")
             .arg("-e")
             .arg(&script_path)
+            .env("HOME", stub.join("home"))
+            .env("SCENARIO", scenario)
             .env(
                 "PATH",
                 format!("{}/bin:{}", root, std::env::var("PATH").unwrap()),
@@ -2058,16 +2205,76 @@ mod tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         units.sort();
+        let mut expected_units = vec![
+            "creance-egress.path",
+            "creance-egress.service",
+            "creance-sshwire.service",
+            "egress-lock.service",
+        ];
+        let created = matches!(scenario, "fresh" | "socket-failure");
+        let failed = matches!(scenario, "account-conflict" | "socket-failure");
+        let dir = stub.join("usr/local/lib/creance-desktop");
+        let read = |name: &str| {
+            std::fs::read_to_string(stub.join(name))
+                .unwrap()
+                .replace(&root, "")
+        };
         assert_eq!(
-            units,
-            [
-                "creance-egress.path",
-                "creance-egress.service",
-                "creance-sshwire.service",
-                "egress-lock.service"
-            ],
-            "unexpected units: {units:?}"
+            dir.join("request").exists(),
+            scenario == "fresh",
+            "{scenario}"
         );
+        assert_eq!(
+            read("var/log/creance-toolchain.log").contains("desktop installer unavailable"),
+            failed,
+            "{scenario}"
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out.stderr).contains("desktop installer unavailable"),
+            failed,
+            "{scenario}"
+        );
+        assert_eq!(dir.exists(), created);
+        assert_eq!(stub.join("useradd.log").exists(), created);
+        if created {
+            expected_units.extend(["creance-desktop.socket", "creance-desktop@.service"]);
+            expected_units.sort();
+            assert!(read("armor.log").contains("-r /etc/apparmor.d/creance-desktops"));
+            assert_eq!(
+                read("usr/local/lib/creance-desktop/installer.py").trim_end(),
+                include_str!("desktop/installer.py").trim_end()
+            );
+            assert_eq!(
+                read("usr/local/lib/creance-desktop/trust.json").trim_end(),
+                include_str!("desktop/trust.json").trim_end()
+            );
+            assert!(
+                read("etc/systemd/system/creance-desktop.socket")
+                    .contains("SocketUser=dev0123abcd\nSocketMode=0600\nAccept=yes\n")
+            );
+            let unit = read("etc/systemd/system/creance-desktop@.service");
+            assert!(
+                unit.contains("ConditionFileIsExecutable=/usr/local/lib/creance-desktop/request\n")
+            );
+            assert!(unit.contains(
+                "ExecStart=/usr/bin/python3 -IB /usr/local/lib/creance-desktop/installer.py\n"
+            ));
+        }
+        if scenario == "fresh" {
+            assert_eq!(
+                read("usr/local/lib/creance-desktop/request").trim_end(),
+                include_str!("desktop/request").trim_end()
+            );
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(
+                    dir.join("request").metadata().unwrap().permissions().mode() & 0o777,
+                    0o755
+                );
+            }
+        }
+        assert_eq!(units, expected_units, "{scenario}");
         assert!(
             stub.join("etc/profile.d/session-env.sh").exists(),
             "session-env never written"
@@ -2078,22 +2285,28 @@ mod tests {
         );
         let calls = std::fs::read_to_string(stub.join("systemctl.log"))
             .expect("systemctl was never invoked");
+        let mut expected_calls = vec![
+            "daemon-reload",
+            "enable egress-lock.service",
+            "--global enable creance-wire.service",
+            "--global enable creance-gatewire.service",
+            "enable creance-sshwire.service",
+            "restart systemd-networkd",
+            "restart systemd-resolved",
+            "daemon-reload",
+            "enable --now creance-egress.path",
+        ];
+        if created {
+            expected_calls.extend(["daemon-reload", "enable --now creance-desktop.socket"]);
+        }
+        expected_calls.extend([
+            "restart egress-lock.service",
+            "try-restart creance-egress.service",
+        ]);
         assert_eq!(
             calls.lines().collect::<Vec<_>>(),
-            [
-                "daemon-reload",
-                "enable egress-lock.service",
-                "--global enable creance-wire.service",
-                "--global enable creance-gatewire.service",
-                "enable creance-sshwire.service",
-                "restart systemd-networkd",
-                "restart systemd-resolved",
-                "daemon-reload",
-                "enable --now creance-egress.path",
-                "restart egress-lock.service",
-                "try-restart creance-egress.service"
-            ],
-            "systemctl calls: {calls}"
+            expected_calls,
+            "{scenario}"
         );
         // The systemctl stub can't run systemd, so ExecStartPost never
         // fired in the pass above — execute the unit's literal stamp

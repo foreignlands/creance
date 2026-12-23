@@ -1050,6 +1050,14 @@ fn route(
                         if install_binding(ctx).as_ref() != Some(&binding) {
                             return (409, api::error_json("环境或网络已变化，请重新检查安装状态"));
                         }
+                        if agent.kind == "desktop" {
+                            // The CLI toolchain audit doesn't measure native applications.
+                            // The same authenticated shell must have resolved the executable.
+                            if out.stdout != format!("ready {}\n", agent.id).as_bytes() {
+                                return (409, api::error_json("未确认桌面安装结果，请重新检查"));
+                            }
+                            return (200, api::json(&api::OkResponse { ok: true }));
+                        }
                         let instance = target.instance.clone();
                         let confirmed = crate::toolchain::refresh(&ctx.profile, &instance)
                             .is_ok_and(|missing| {
@@ -3974,7 +3982,15 @@ mod tests {
             assert_eq!(posted(&ctx, path, &body).0, 409, "{id}");
             let (code, result) = posted(&ctx, "/api/agents/install", &body);
             assert_eq!(code, 409);
-            assert!(result["error"].as_str().unwrap().contains("手工安装"));
+            let reason = result["error"].as_str().unwrap();
+            assert!(
+                reason.contains(if id == "antigravity" {
+                    "手工安装"
+                } else {
+                    "网络尚未确认"
+                }),
+                "{id} {reason}"
+            );
             let (code, result) = posted(&ctx, "/api/agents/update", &body);
             assert_eq!(code, 409);
             assert!(result["error"].as_str().unwrap().contains("不支持"));
@@ -3994,7 +4010,11 @@ mod tests {
         assert_eq!(rows.iter().filter(|a| a["updatable"] == true).count(), 7);
         for a in rows {
             let cli = a["kind"] == "cli" && a["id"] != "terminal";
-            assert_eq!(a["installable"], cli);
+            let native = matches!(
+                a["id"].as_str(),
+                Some("claude-desktop" | "chatgpt" | "opencode-desktop")
+            );
+            assert_eq!(a["installable"], cli || native);
             assert_eq!(a["updatable"], cli);
         }
         std::fs::remove_dir_all(profile).unwrap();

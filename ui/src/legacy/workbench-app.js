@@ -407,7 +407,9 @@ $('agent-list').addEventListener('click', async e => {
           : ' 需在来宾中预装或手工安装。' + a.note), true);
         return;
       }
-      log('正在安装 ' + a.name + '（guest 内执行，可能需要几分钟）…');
+      log(a.kind === 'desktop'
+        ? '正在来宾中下载并验证 ' + a.name + '，完成后请再次点击启动。'
+        : '正在安装 ' + a.name + '（guest 内执行，可能需要几分钟）…');
       $('ast-' + a.id).textContent = '安装中';
       const result = await j('/api/agents/install', {id: a.id});
       if (result.ok !== true) throw Error('尚未确认安装结果，请重新检查');

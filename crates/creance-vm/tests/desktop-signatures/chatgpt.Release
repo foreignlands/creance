@@ -1,0 +1,23 @@
+Codename: stable
+Date: Tue, 22 Dec 2026 06:53:15 +0000
+Suite: stable
+MD5Sum:
+ 988c3c667a7f6fb552bfdcc953545b1c             1455 main/binary-amd64/Packages
+ c6b40394c570954674910617f7189fd8              780 main/binary-amd64/Packages.gz
+ 9dbe6a746df02f495f732be55d20de16             1455 main/binary-arm64/Packages
+ a88aa9cb81556e3b73f99bc503fb5d9d              783 main/binary-arm64/Packages.gz
+SHA1:
+ fd4a087ddb96703e9cb8d74f285685e1cca54127             1455 main/binary-amd64/Packages
+ 84faa448e1ba1f1e254549e14f8416dfeaa0c6ec              780 main/binary-amd64/Packages.gz
+ 7a0bf559d35a17ed508c257df3f78587acaa801e             1455 main/binary-arm64/Packages
+ d25befebf4c34b4e068ddd25dea134fd0352dcb3              783 main/binary-arm64/Packages.gz
+SHA256:
+ c2ef328c66cc1f0f10651656d8523546a1968f5b3c07d8be4bf4f713b826907a             1455 main/binary-amd64/Packages
+ 9a842c31dfe120545cc61bf31ad0f6288c27ca276f7a7a60d0fb65664ed77969              780 main/binary-amd64/Packages.gz
+ 08e115c679fff36dc8b9453c5506cf0bc447f49a016f37eba2b0b58947f0706b             1455 main/binary-arm64/Packages
+ 0a779acf17bd2478e43bae680dc4fab365bc87e321a5fbd3cddaeb6cc940d228              783 main/binary-arm64/Packages.gz
+SHA512:
+ 67b7b1993964c41ee6608edc7b7ad19536cc3a247d2cf343667be45215968d25dc21b1b620549a5d85e7899de89fe6caf583c122470c32fa6e39befd42c2584a             1455 main/binary-amd64/Packages
+ d18bb234d00e59622a2d5e9b82d88b8f3ac89ddd4ff8a8a3853f3b00b8432812b558a1cac14f591386e33cf60d053a265c15e72b51af175f2c3d064bf75ff734              780 main/binary-amd64/Packages.gz
+ 09accf2bb4ffa3693d0e91397a9bc5056a1cea7401bccb55d3cc5d006759788a86933b6afd22e1e05202cc474e43bd3044424079c3145c2cc18f2b383cd2a0c7             1455 main/binary-arm64/Packages
+ 62b8a2f3cadd1952c3962aa324ced30f9793f4dc1f0d61c9aef5da8e424546beff36353f01da85348f9973b84d931aa01ee02e7c30c6201255e9a0d0c15a1fc5              783 main/binary-arm64/Packages.gz

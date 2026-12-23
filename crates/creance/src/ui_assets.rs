@@ -16,9 +16,9 @@ pub static ASSETS: &[(&str, &str, &[u8])] = &[
         include_bytes!("../../../ui/dist/assets/desktop-rvGUkOWD.js"),
     ),
     (
-        "assets/main-0qN-EV7q.js",
+        "assets/main-CmXfmP-F.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../../ui/dist/assets/main-0qN-EV7q.js"),
+        include_bytes!("../../../ui/dist/assets/main-CmXfmP-F.js"),
     ),
     (
         "assets/main-DwDyKZVb.css",

@@ -6,9 +6,10 @@
 Run coding agents in a VM with an explicit workspace and a managed network exit.
 The [Agent panel](docs/QUICKSTART.md#从工作台安装-agent) installs and updates
 Claude Code, Codex CLI, Gemini CLI, OpenCode CLI, Aider, Goose and Kiro CLI in the guest.
-[Native desktop entries](docs/QUICKSTART.md#来宾原生桌面) launch Claude Desktop,
-ChatGPT with Codex, OpenCode Desktop and Antigravity when the Linux clients
-are already installed in the VM. Kiro remains CLI-only.
+On new Linux guests, click Claude Desktop, ChatGPT with Codex or OpenCode Desktop
+to [download and verify the native app](docs/QUICKSTART.md#来宾原生桌面).
+Click again to open it. Existing installations take priority. Antigravity
+requires manual installation and Kiro remains CLI-only.
 The [containment checks](docs/QUICKSTART.md#3-验收隔离) report which controls were verified.
 
 > Functional benchmark: [Claude Cage](https://github.com/Lee-xeo/Claude-Cage)

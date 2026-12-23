@@ -32,7 +32,7 @@ J1–J3 的细则见 [产品规格](PRODUCT-PROMPT-0.10.md)。交接记录 commi
 
 ## 云端从零开始
 
-准备 Rust toolchain、Node 22、npm 和 Git，然后从干净分支运行：
+准备 Rust toolchain、Node 22、npm、Git 和 ripgrep。Linux 门禁还需要 Python 3.11+、dpkg-deb、gpgv、openssl 和 ldd，用于离线验证桌面安装器。签名样本随仓库提供，不需要下载桌面应用。然后从干净分支运行
 
 ```sh
 (cd ui && npm ci)

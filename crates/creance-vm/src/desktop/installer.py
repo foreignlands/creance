@@ -1,0 +1,319 @@
+"""One request per systemd activation, running as a separate unprivileged guest user."""
+import base64
+from concurrent.futures import ThreadPoolExecutor
+import ctypes
+import datetime
+import email.parser
+import email.utils
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tarfile
+import tempfile
+from typing import NamedTuple
+
+
+ROOT = Path("/var/lib/creance-desktops")
+TRUST = json.loads(Path(__file__).with_name("trust.json").read_text())
+LIMIT = 1024 * 1024 * 1024
+APT = {
+    "claude-desktop": ("https://downloads.claude.ai/claude-desktop/apt/stable", (19, 56994, 1)),
+    "chatgpt": ("https://persistent.oaistatic.com/codex-app-prod/linux/deb", (26, 1218, 42203)),
+}
+# The managed layout never supplies a CLI on PATH. Validate the real native
+# executable as well as any launcher or companion it needs.
+PROGRAMS = {
+    "claude-desktop": ("usr/lib/claude-desktop/claude-desktop",),
+    "chatgpt": ("usr/lib/chatgpt/codex-launcher", "usr/lib/chatgpt/ChatGPT"),
+    "opencode-desktop": ("usr/bin/opencode", "usr/share/opencode/opencode-cli"),
+}
+
+
+class Refused(Exception):
+    """Only fixed messages may go back to the workbench."""
+
+
+class Package(NamedTuple):
+    url: str
+    digest: str
+    size: int
+    version: str
+
+
+def require(condition, message="软件包签名校验失败"):
+    if not condition:
+        raise Refused(message)
+
+
+def architecture():
+    arch = subprocess.check_output(["dpkg", "--print-architecture"], timeout=5).decode().strip()
+    require(arch in ("amd64", "arm64"), "不支持当前来宾架构")
+    return arch
+
+
+def download(url, path, limit, start=None):
+    # Never inherit a proxy, a curl config or a netrc from the session.
+    # Every retry starts in this transaction's private staging directory.
+    segment = [] if start is None else [
+        "--range", f"{start}-{start+limit-1}", "--retry-all-errors",
+    ]
+    result = subprocess.run([
+        "curl", "-q", "--noproxy", "*", "--proto", "=https", "--proto-redir", "=https",
+        "--location", "--max-redirs", "5", "--fail", "--silent", "--show-error",
+        "--connect-timeout", "20", "--max-time", "620", "--speed-time", "45",
+        "--speed-limit", "1024", "--max-filesize", str(limit), "--retry", "2",
+        *segment, "--output", path, url,
+    ], stderr=subprocess.DEVNULL, timeout=660)
+    require(result.returncode == 0 and 0 < path.stat().st_size <= limit, "下载失败或文件过大，请检查来宾网络")
+
+
+def fetch_package(pkg, path, chunk=8 * 1024 * 1024):
+    # Large DEBs must fit the workbench deadline even if a transfer breaks.
+    # Retry only the affected range. All parts are private to one transaction.
+    if pkg.size <= chunk:
+        download(pkg.url, path, pkg.size)
+        return
+
+    def fetch(start):
+        target = path.with_suffix(f".part-{start}")
+        size = min(chunk, pkg.size - start)
+        download(pkg.url, target, size, start)
+        require(target.stat().st_size == size, "下载分段不完整")
+        return target
+
+    with ThreadPoolExecutor(max_workers=8) as pool, path.open("xb") as out:
+        for part in pool.map(fetch, range(0, pkg.size, chunk)):
+            with part.open("rb") as stream:
+                shutil.copyfileobj(stream, out, 256 * 1024)
+            part.unlink()
+
+
+def check_release(trust, work, signed, signature):
+    key = work / "vendor.gpg"
+    key.write_bytes(base64.b64decode(trust["key"], validate=True))
+    (work / "Release").write_bytes(signed)
+    (work / "Release.gpg").write_bytes(signature)
+    result = subprocess.run([
+        "gpgv", "--homedir", work, "--keyring", key, "--status-fd", "1",
+        work / "Release.gpg", work / "Release",
+    ], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10)
+    valid = [line.split() for line in result.stdout.decode("ascii", "replace").splitlines()
+             if line.startswith("[GNUPG:] VALIDSIG ")]
+    require(result.returncode == 0 and len(valid) == 1 and len(valid[0]) >= 12)
+    require(valid[0][-1] == trust["fingerprint"] and valid[0][9] in ("8", "9", "10"))
+
+
+def field(headers, name):
+    values = headers.get_all(name, [])
+    require(len(values) == 1, "仓库索引字段缺失或重复")
+    return values[0].strip()
+
+
+def apt_package(name, arch, release, index, now):
+    base, floor = APT[name]
+    parser = email.parser.Parser()
+    headers = parser.parsestr(release, headersonly=True)
+    require(field(headers, "Suite") == "stable")
+    issued = email.utils.parsedate_to_datetime(field(headers, "Date"))
+    require(-datetime.timedelta(minutes=10) <= now-issued <= datetime.timedelta(days=30),
+            "仓库索引已过期或来宾时间不正确")
+    if "Valid-Until" in headers:
+        require(now < email.utils.parsedate_to_datetime(field(headers, "Valid-Until")),
+                "仓库索引已过期")
+    target = f"main/binary-{arch}/Packages"
+    rows = [line.split() for line in field(headers, "SHA256").splitlines()]
+    expected = [hashlib.sha256(index).hexdigest(), str(len(index)), target]
+    require([row for row in rows if row[-1:] == [target]] == [expected], "仓库索引校验失败")
+    candidates = {}
+    for block in index.decode().strip().split("\n\n"):
+        pkg = parser.parsestr(block, headersonly=True)
+        if field(pkg, "Package") != name or field(pkg, "Architecture") != arch:
+            continue
+        version = field(pkg, "Version")
+        if not re.fullmatch(r"[0-9]{1,10}\.[0-9]{1,10}\.[0-9]{1,10}", version):
+            continue
+        number = tuple(map(int, version.split(".")))
+        if number < floor:
+            continue
+        filename = f"pool/main/c/{name}/{name}_{version}_{arch}.deb"
+        require(field(pkg, "Filename") == filename and number not in candidates)
+        size = int(field(pkg, "Size"))
+        digest = field(pkg, "SHA256")
+        require(0 < size <= LIMIT and re.fullmatch("[a-f0-9]{64}", digest))
+        candidates[number] = Package(f"{base}/{filename}", digest, size, version)
+    require(candidates, "未找到受支持的签名版本")
+    return candidates[max(candidates)]
+
+
+def github_package(proof, arch, work):
+    # A single immutable release. The pinned key is the verified leaf of
+    # GitHub's release attestation, not a key obtained from the download.
+    payload = base64.b64decode(proof["payload"], validate=True)
+    pae = b"DSSEv1 28 application/vnd.in-toto+json %d " % len(payload) + payload
+    key = work / "signer.pem"
+    key.write_text(proof["publicKey"])
+    sig = work / "signature"
+    sig.write_bytes(base64.b64decode(proof["signature"], validate=True))
+    result = subprocess.run(["openssl", "dgst", "-sha256", "-verify", key, "-signature", sig],
+                            input=pae, capture_output=True, timeout=10)
+    require(result.returncode == 0)
+    statement = json.loads(payload)
+    predicate = statement["predicate"]
+    require(statement["_type"] == "https://in-toto.io/Statement/v1" and
+            statement["predicateType"] == "https://in-toto.io/attestation/release/v0.2" and
+            predicate["repository"] == "anomalyco/opencode" and
+            predicate["repositoryId"] == "975734319" and predicate["databaseId"] == "492599242"
+            and predicate["tag"] == "v2.6.7")
+    filename = f"opencode-desktop-linux-{arch}.deb"
+    hashes = [s["digest"]["sha256"] for s in statement["subject"] if s.get("name") == filename]
+    require(len(hashes) == 1 and re.fullmatch("[a-f0-9]{64}", hashes[0]))
+    return Package("https://github.com/anomalyco/opencode/releases/download/v2.6.7/" + filename,
+                   hashes[0], {"amd64": 158790296, "arm64": 147024052}[arch], "2.6.7")
+
+
+def resolve(name, arch, work):
+    if name == "opencode-desktop":
+        return github_package(TRUST[name], arch, work)
+    repo = APT[name][0] + "/dists/stable/"
+    def get(item, limit):
+        dest = work / item.split("/")[-1]
+        download(repo + item, dest, limit)
+        return dest.read_bytes()
+    release = get("Release", 65536)
+    check_release(TRUST[name], work, release, get("Release.gpg", 16384))
+    index = get(f"main/binary-{arch}/Packages", 8 * 1024 * 1024)
+    return apt_package(name, arch, release.decode(), index, datetime.datetime.now(datetime.timezone.utc))
+
+
+def unpack(deb, dest, name, version, arch):
+    """Only copy regular application files. Never install a package or run maintainer scripts."""
+    package = "opencode" if name == "opencode-desktop" else name
+    for key, expected in (("Package", package), ("Version", version), ("Architecture", arch)):
+        actual = subprocess.check_output(["dpkg-deb", "-f", deb, key], timeout=10)
+        require(actual.decode().strip() == expected, "软件包名称、版本或架构不符")
+    prefix = "usr/share/opencode/" if name == "opencode-desktop" else f"usr/lib/{name}/"
+    remaining = 3 * LIMIT
+    with subprocess.Popen(["dpkg-deb", "--fsys-tarfile", deb], stdout=subprocess.PIPE) as proc:
+        with tarfile.open(fileobj=proc.stdout, mode="r|", bufsize=256*1024) as archive:
+            for entry in archive:
+                path = entry.name.removeprefix("./")
+                if entry.isdir() or not (path.startswith(prefix) or path in PROGRAMS[name]):
+                    continue
+                require(entry.isreg() and ".." not in Path(path).parts, "软件包包含不支持的文件")
+                remaining -= entry.size
+                require(remaining >= 0, "解包超过大小限制")
+                target = dest / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with archive.extractfile(entry) as src, target.open("xb") as out:
+                    shutil.copyfileobj(src, out, 256*1024)
+                    out.flush()
+                    os.fchmod(out.fileno(), 0o755 if entry.mode & 0o111 else 0o644)
+                    os.fsync(out.fileno())
+        while proc.stdout.read(256 * 1024):
+            pass
+        require(proc.wait(timeout=15) == 0, "软件包解包失败")
+    for program in PROGRAMS[name]:
+        file = dest / program
+        require(file.is_file() and os.access(file, os.X_OK), "软件包内缺少桌面程序")
+        with file.open("rb") as stream:
+            if program.endswith("/codex-launcher"):
+                require(stream.read(9) == b"#!/bin/sh", "启动器格式不符")
+                continue
+            require(stream.read(4) == b"\x7fELF", "桌面程序格式不符")
+        deps = subprocess.run(["ldd", file], capture_output=True, timeout=15)
+        require(deps.returncode == 0 and b"not found" not in deps.stdout,
+                "缺少来宾图形或运行库，安装未生效")
+    (dest / "launch").symlink_to(PROGRAMS[name][0])
+
+
+def sync_directory(path):
+    fd = os.open(path, os.O_DIRECTORY | os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def publish(staged, live):
+    # Both are on the same filesystem, under a service-only directory
+    # protected by the install lock. Even an empty existing tree is reserved.
+    require(not os.path.lexists(live), "已有安装目录，请检查后再试")
+    for folder, _, _ in os.walk(staged, topdown=False):
+        sync_directory(folder)
+    os.rename(staged, live)
+    try:
+        sync_directory(live.parent)
+    except OSError:
+        # The published app may already be in use. Never undo the rename.
+        raise Refused("安装目录已发布，落盘未确认，请重新检查") from None
+
+
+def install(name, root):
+    require(name in PROGRAMS, "不支持此桌面客户端")
+    arch = architecture()
+    live = root / name
+    with (root / ".lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Refused("桌面安装仍在进行，请稍后检查") from None
+        # SIGKILL or power loss can leave private staging, never a partial
+        # live directory. Only a holder of this lock can own a transaction.
+        for orphan in root.glob(".stage-*"):
+            if not orphan.is_symlink() and orphan.is_dir():
+                shutil.rmtree(orphan)
+        if os.path.lexists(live):
+            require(not live.is_symlink() and live.is_dir() and
+                    (live / "launch").is_symlink() and os.readlink(live / "launch") == PROGRAMS[name][0]
+                    and all(not (live / p).is_symlink() and (live / p).is_file() and
+                        os.access(live / p, os.X_OK) for p in PROGRAMS[name]),
+                    "已有目录不完整，已保留原文件")
+            return
+        if name == "opencode-desktop":
+            # The native window backend loads XKB dynamically, outside ldd.
+            try:
+                ctypes.CDLL("libxkbcommon-x11.so.0")
+            except OSError:
+                raise Refused("来宾缺少 X11 键盘运行库 libxkbcommon-x11-0") from None
+        with tempfile.TemporaryDirectory(dir=root, prefix=".stage-") as temp:
+            work = Path(temp)
+            pkg = resolve(name, arch, work)
+            deb = work / "desktop.deb"
+            fetch_package(pkg, deb)
+            require(deb.stat().st_size == pkg.size, "下载不完整")
+            with deb.open("rb") as binary:
+                require(hashlib.file_digest(binary, "sha256").hexdigest() == pkg.digest,
+                        "下载包摘要与签名记录不一致")
+            staged = work / "app"
+            staged.mkdir()
+            unpack(deb, staged, name, pkg.version, arch)
+            # Commit once, after every fallible content and layout check.
+            deb.unlink()
+            publish(staged, live)
+
+
+def serve():
+    with socket.socket(fileno=0) as connection:
+        connection.settimeout(5)
+        try:
+            request = connection.makefile("rb").readline(64)
+            require(request.endswith(b"\n"), "请求不完整")
+            name = request[:-1].decode("ascii")
+            install(name, ROOT)
+            reply = f"ready {name}"
+        except Refused as error:
+            reply = str(error)
+        except (OSError, ValueError, TypeError, tarfile.TarError, subprocess.SubprocessError):
+            reply = "安装未确认，请检查来宾组件、磁盘空间和网络"
+        connection.sendall((reply + "\n").encode())
+
+
+if __name__ == "__main__":
+    serve()

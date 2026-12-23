@@ -130,7 +130,7 @@ CLI、工作台和桌面使用启动时指定的配置。初始化请使用独�
 
 工作台只提供注册表内的固定安装入口。网络状态未确认时拒绝发起安装。后台脚本执行前复查已有命令，结束后复查启动路径和原授权。来宾用 `flock` 串行安装。安装卡住或页面刷新后先重新检查，切勿为重试删除已有命令。等待上限为 15 分钟，超时并不代表来宾进程已退出。“已装”只表示在预期路径上找到可执行命令，登录、模型和插件要分别核验。
 
-首段下载只允许 HTTPS 和 HTTPS 重定向。除 Gemini 外，安装器取自各厂商的动态脚本，脚本头检查只能拦截明显不合格式的响应，不能证明脚本的发布者或约束它继续下载的内容。选择安装意味着信任对应厂商及其依赖。安装器可能修改来宾用户的 shell 配置，例如 Codex 可能添加 PATH。首次建机时的系统组件下载走另一条路径，详见[首启限制](OPEN-ITEMS-2026-12-13.md)。
+首段下载只允许 HTTPS 和 HTTPS 重定向。上述 CLI 中，除 Gemini 外，安装器取自各厂商的动态脚本，脚本头检查只能拦截明显不合格式的响应，不能证明脚本的发布者或约束它继续下载的内容。选择安装意味着信任对应厂商及其依赖。安装器可能修改来宾用户的 shell 配置，例如 Codex 可能添加 PATH。首次建机时的系统组件下载走另一条路径，详见[首启限制](OPEN-ITEMS-2026-12-13.md)。
 
 点击 CLI 旁的**更新**按钮，先复核当前安装及出口，再在原来宾内执行厂商更新命令。工作台显示操作前后的版本。版本未变时仍需核对厂商发布信息。安装与更新共享串行锁。只有用户目录中的 CLI 能通过面板更新。未安装时点击更新不会触发安装。更新前请退出该 Agent 会话（工作台会挡住正在连接的对应终端），更新失败请重新检查状态，不删除已有命令。Goose 的 bzip2 由新环境首启准备；旧磁盘若缺少该依赖，不会自动获取管理员权限。
 
@@ -138,16 +138,22 @@ Gemini 首装仍使用固定 SHA-256。显式更新读取官方 npm HTTPS regist
 
 ### 来宾原生桌面
 
-在工作台点击桌面入口，Creance 会检查 Linux 来宾里的客户端，再打开来宾桌面并发送启动请求。登录操作在来宾内完成。桌面通道也可能打开一个空白浏览器窗口，请确认目标应用窗口实际出现。若回执缺失，先查看已有窗口，避免重复启动。
+**首次点击安装，再次点击启动。** 新建的 Ubuntu 24.04 来宾在首启时准备安装服务。确认环境和出口可用后，在工作台点击应用名称。工作台先检查现有安装。已安装的应用直接打开，未安装的前三款会在来宾中下载并验证。安装完成后再次点击名称，在共享桌面里确认窗口并登录。启动回执只代表发出了请求，若回执缺失请先查看现有窗口。
 
-| 面板入口 | 来宾内的识别条件与限制 |
+| 面板入口 | 下载来源及限制 |
 |---|---|
-| [Claude Desktop](https://code.claude.com/docs/en/desktop-linux) | Linux 测试版，核对官方 deb 的 `/usr/bin/claude-desktop`、目标程序和桌面文件。Cowork 有额外的虚拟化要求。下方 CLI 隐私设置不覆盖桌面应用。 |
-| [ChatGPT (Codex)](https://learn.chatgpt.com/docs/linux/linux-app) | 含 Codex 的 Linux 预览版，通过官方 deb 的 `/usr/bin/chatgpt` 启动器打开。打开后在客户端内选择 Codex。 |
-| [OpenCode Desktop](https://opencode.ai/product) | 按[稳定版 deb 的打包方式](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/desktop/apps/desktop/scripts/package-linux.sh)核对桌面文件与 `/usr/bin/opencode`。CLI 可并存于 `~/.opencode/bin`。来宾图形支持待实机确认。 |
-| [Antigravity](https://antigravity.google/docs/getting-started/) | 在来宾中准备可执行的 `antigravity` 入口。官方压缩包里的程序名为 `Antigravity`，区分大小写。可以在来宾 `~/.local/bin` 中为它建立小写同名链接，保留已有文件。 |
+| [Claude Desktop](https://code.claude.com/docs/en/desktop-linux) | Anthropic 的 Linux 测试版。安装器从签名稳定源选择支持的最新版本，最低 19.56994.1。Cowork 有额外的虚拟化要求。下方 CLI 隐私设置不覆盖桌面应用。 |
+| [ChatGPT (Codex)](https://learn.chatgpt.com/docs/linux/linux-app) | OpenAI 的 Linux 预览版。使用签名稳定源，最低 26.1218.42203。打开 ChatGPT 后在应用内选择 Codex。 |
+| [OpenCode Desktop](https://github.com/anomalyco/opencode/releases/tag/v2.6.7) | 固定为 v2.6.7，验证 GitHub 不可变版本的签名证明与对应架构的 deb 摘要。新来宾首启提供 X11 键盘库 `libxkbcommon-x11-0`，安装前检查该库。桌面程序与 `~/.opencode/bin` 里的 CLI 独立。 |
+| [Antigravity](https://antigravity.google/docs/getting-started/) | 需要在来宾中准备可执行的 `antigravity` 入口。官方压缩包里的程序名为 `Antigravity`，区分大小写。可以在来宾 `~/.local/bin` 中为它建立小写同名链接，保留已有文件。 |
 
-桌面入口只启动已准备好的原生应用。默认来宾会话没有管理员权限，面板不会修改系统软件源、自动安装桌面包或调用宿主客户端。缺少应用时可以继续使用已支持的 CLI，无需重建来宾。登录、窗口显示和真实任务仍需分别核对。
+**旧环境与失败恢复。** 旧来宾保留原样，仍可使用已识别的系统安装和 CLI。若提示缺少安装组件，可保留原环境，另建来宾试用。工作台不覆盖已有目录，不自动更新桌面应用。缺少运行库、签名不符、磁盘不足或解包失败时，安装器清理本次暂存，保留原安装和登录数据。超时或断线后安装可能仍在进行。等任务结束再点，面板会先检查安装状态。断电遗留的暂存目录会在下次取得安装锁后清理。若提示已有目录不完整，先保留现场检查。请勿删除整个来宾或关闭沙箱。
+
+**签名与权限。** 来宾会话无需管理员权限。专用低权限服务只接收上述三个固定应用编号，按 amd64 或 arm64 下载。大文件分段获取，整包 SHA-256、长度、包名、架构及版本校验通过后，只提取指定应用目录的普通文件，检查可执行文件和运行库，再在 `/var/lib/creance-desktops` 中一次改名发布。不添加系统软件源，不执行 deb 安装脚本。AppArmor 的用户命名空间许可只匹配两款 Electron 客户端在服务目录中的主程序。桌面应用使用普通来宾账号启动。
+
+[来宾组件](../crates/creance-vm/src/desktop)使用系统自带的工具。`setup.sh` 负责首启时配置 systemd 和 AppArmor。`request` 与 `installer.py` 使用 Python 3.11+ 标准库，经 Unix 套接字通信，调用 curl、gpgv、openssl、dpkg、dpkg-deb 和 ldd。无需给宿主安装这些组件。
+
+维护者更新[信任材料](../crates/creance-vm/src/desktop/trust.json)时须从厂商渠道独立核对。Claude 和 ChatGPT 分别固定 [Anthropic 公钥](https://downloads.claude.ai/claude-desktop/key.asc)和 [OpenAI 公钥](https://persistent.oaistatic.com/codex-app-prod/linux/repository-signing-key.gpg)及指纹。安装器验证 Release 签名、日期和可选有效期，再核对 Packages 的 SHA-256 与长度。超过 30 天的索引会被拒绝。OpenCode 固定该次 GitHub 发布证明的签名公钥、签名和声明。升级时按 [GitHub 发布完整性验证说明](https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/secure-your-dependencies/verify-release-integrity)独立核实发布者、证明链及两种架构的文件，同步更新版本、发布编号、大小和测试。运行时只校验固定证明，不从下载站临时导入新密钥。
 
 浏览器和这些应用共用一张来宾桌面。同一工作台内一次只接受一个桌面操作。正在打开或关闭时，请等当前请求结束后再点。**结束共享桌面会话**会关闭桌面里的所有窗口，包括其他工作台打开的窗口。请先保存工作。关闭回执不明时请检查实际状态。
 

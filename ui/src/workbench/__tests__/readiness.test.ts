@@ -92,6 +92,7 @@ async function mount(status: () => Response, start?: () => Response, lookup?: ()
         { ...summary, action: 'stop', run_id: 87, state: 'unknown', started_at: 1700000000, finished_at: undefined },
       ] });
       case '/api/agents': return Response.json([{ id: 'test', kind: 'cli', name: 'Test', note: '', installable: true, updatable: true },
+        { id: 'native', kind: 'desktop', name: 'Native', note: '', installable: true, updatable: false },
         { id: 'web', kind: 'web', name: 'Browser', note: '', installable: false },
         { id: 'manual', kind: 'desktop', name: 'Manual', note: '', installable: false }]);
       case '/api/agents/detect': return Response.json({ installed: true });
@@ -114,6 +115,31 @@ describe('workbench readiness', () => {
   function messages(get: Awaited<ReturnType<typeof mount>>['get']) {
     return get('log').prepend.mock.calls.map(([line]) => line.append.mock.calls[0][1]).join('\n');
   }
+
+  it('verifies native installation once, never auto-launches and reports incomplete installs', async () => {
+    const { get, fetch } = await mount(() => Response.json(stopped));
+    const click = get('agent-list').addEventListener.mock.calls[0][1];
+    const row = { dataset: { id: 'native' }, classList: get('agent-list').classList };
+    const event = { target: { closest: () => row } };
+    let valid = false;
+    const calls: string[] = [];
+    fetch.mockImplementation(async path => {
+      calls.push(path);
+      if (path.endsWith('/detect')) return Response.json({ installed: false });
+      return Response.json(valid ? { ok: true } : {error: '签名校验失败'}, {status: valid ? 200 : 409});
+    });
+    await Promise.all([click(event),click(event)]);
+    expect(calls).toEqual(['/api/agents/detect','/api/agents/install']);
+    expect(messages(get)).toContain('签名校验失败');
+    expect(messages(get)).not.toContain('安装完成');
+    expect(get('ast-native').textContent).toBe('');
+    valid = true;
+    await click(event);
+    expect(calls).toEqual(['/api/agents/detect','/api/agents/install','/api/agents/detect','/api/agents/install']);
+    expect(messages(get)).toContain('下载并验证');
+    expect(messages(get)).toContain('再次点击启动');
+    expect(get('ast-native').textContent).toBe('已装');
+  });
 
   it('waits for desktop dispatch, coalesces clicks and requires a launch receipt', async () => {
     const { get, fetch } = await mount(() => Response.json(stopped));
