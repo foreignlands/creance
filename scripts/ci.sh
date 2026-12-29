@@ -14,7 +14,14 @@ unset CREANCE_WRITE_API_TYPES 2>/dev/null || true
 set -eu
 cd "$(dirname "$0")/.."
 sh scripts/check-retired.sh
-if [ "$(uname -s)" = Linux ]; then python3 -IB crates/creance-vm/tests/desktop_install.py; fi
+if [ "$(uname -s)" = Linux ]; then
+    sh scripts/test-install.sh
+    sh scripts/check-display-linux.sh
+    python3 -IB crates/creance-vm/tests/desktop_install.py
+    python3 -IB crates/creance/tests/local_models.py
+    python3 -IB crates/creance/tests/gpu_host.py
+    python3 -IB crates/creance/tests/gpu_guest.py
+fi
 echo "== platform: $(uname -s)/$(uname -m) (cfg-gated code for other platforms is NOT compiled here) =="
 echo "== fmt =="; cargo fmt --check
 echo "== clippy =="; cargo clippy --locked --all-targets -- -D warnings
@@ -68,7 +75,11 @@ echo "== app lock =="
 # app/ is a separate cargo package, so the workspace checks above never
 # validate its lockfile. Keep the desktop shell in the same fail-closed
 # dependency discipline instead of discovering drift only on a developer Mac.
-(cd app && cargo check --locked)
+if [ "$(uname -s)" = Linux ]; then
+    (cd app && cargo test --locked)
+else
+    (cd app && cargo check --locked)
+fi
 echo "== test =="; cargo test --locked
 echo "== release =="; cargo build --locked --release
 echo "OK"

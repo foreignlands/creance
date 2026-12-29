@@ -1,17 +1,29 @@
 #!/usr/bin/python3 -I
 """Send only a registry ID. No URL, package path or command is accepted."""
+import re
 import socket
 import sys
+from pathlib import Path
 
+update = Path(sys.argv[0]).name == "update-v1"
+if len(sys.argv) != 2 or not re.fullmatch(r"[a-z-]{1,32}", sys.argv[1]):
+    sys.exit("creance: 不支持此桌面客户端")
 name = sys.argv[1]
+command = "update " + name if update else name
 try:
     with socket.socket(socket.AF_UNIX) as channel:
         channel.settimeout(870)
         channel.connect("/run/creance-desktop.sock")
-        channel.sendall((name + "\n").encode())
-        reply = channel.makefile("rb").readline(512)
+        channel.sendall((command + "\n").encode())
+        reply = channel.makefile("rb").readline(512).decode(errors="replace")
 except OSError:
     sys.exit("creance: 来宾安装服务不可用或超时，请先检查安装状态")
-if reply != f"ready {name}\n".encode():
-    reason = reply.decode(errors="replace").strip() or "未收到安装确认，请重新检查"
-    sys.exit("creance: " + reason)
+if update:
+    version = r"[0-9]{1,10}\.[0-9]{1,10}\.[0-9]{1,10}"
+    match = re.fullmatch(rf"updated {re.escape(name)} ({version} {version})\n", reply)
+    if match:
+        print(match.group(1))
+    else:
+        sys.exit("creance: " + (reply.strip() or "未收到更新确认，请重新检查"))
+elif reply != f"ready {name}\n":
+    sys.exit("creance: " + (reply.strip() or "未收到安装确认，请重新检查"))

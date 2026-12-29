@@ -2,6 +2,8 @@
 
 #[path = "../../../app/src/lifecycle.rs"]
 mod lifecycle;
+#[path = "../../../app/src/tooltip/text.rs"]
+mod tooltip_text;
 
 use creance::api::{CoreState, StoreState};
 use creance::lifecycle::{Environment, Operation, acquire};
@@ -99,7 +101,7 @@ fn the_shell_binds_one_environment_for_serve_and_its_existing_commands() {
     assert!(compact.contains("creance::serve::Workbench::bind(environment.clone(),0)"));
     assert!(compact.contains(".manage(environment)"));
     assert!(compact.contains("environment.desktop_lock()"));
-    assert!(compact.contains("Err(e)=>std::process::exit(lifecycle::exit_code(Err(e)))"));
+    assert!(compact.contains("std::process::exit(lifecycle::exit_code(Err(e)))"));
     assert!(compact.contains("server.run()"));
     assert!(compact.contains("lifecycle::gate_daemon(&args,creance_gate::gate::run_daemon)"));
     assert!(
@@ -120,19 +122,46 @@ fn the_shell_binds_one_environment_for_serve_and_its_existing_commands() {
     assert!(SHELL.contains("Operation::ProxyStop"));
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn reopening_only_wakes_the_locked_desktop_and_shares_the_tray_show_action() {
+    let compact: String = SHELL.split_whitespace().collect();
+    let lock = compact.find("environment.desktop_lock()").unwrap();
+    let wake = compact.find("focus::request(&environment)").unwrap();
+    let bind = compact.find("Workbench::bind(").unwrap();
+    assert!(lock < wake && wake < bind);
+    assert!(compact[lock..wake].contains("e.public().category==Category::Busy"));
+    assert!(compact.contains("focus::watch("));
+    assert!(compact.contains(r#""show"=>show_main(app)"#));
+    assert!(compact.contains("w.show()"));
+    assert!(compact.contains("w.unminimize()"));
+    assert!(compact.contains("w.set_focus()"));
+}
+
+#[test]
+fn unsupported_linux_tray_tooltips_cannot_start_a_status_poll() {
+    let compact: String = SHELL.split_whitespace().collect();
+    assert!(compact.contains(r#"#[cfg(not(target_os="linux"))]modtooltip;"#));
+    assert!(compact.contains(r#"#[cfg(not(target_os="linux"))]tooltip::start("#));
+    for poll in ["GET /api/status", ".tooltip(", ".set_tooltip("] {
+        assert!(!SHELL.contains(poll), "unconditional tray work: {poll}");
+    }
+}
+
 #[test]
 fn the_tray_cannot_infer_a_stopped_service_from_a_failed_check() {
+    const TOOLTIP: &str = include_str!("../../../app/src/tooltip.rs");
     assert!(
-        !SHELL.contains("v[\"core_running\"]"),
+        !TOOLTIP.contains("v[\"core_running\"]"),
         "a failed probe still displays stopped"
     );
-    assert!(SHELL.contains("core_state"));
-    assert!(SHELL.contains("store_state"));
-    let unknown = lifecycle::tray_tip(CoreState::Unknown, StoreState::Unknown, 0, "work");
+    assert!(TOOLTIP.contains("core_state"));
+    assert!(TOOLTIP.contains("store_state"));
+    let unknown = tooltip_text::tray_tip(CoreState::Unknown, StoreState::Unknown, 0, "work");
     assert_eq!(unknown, "creance — 核心状态未知 · 节点 未知 · work");
-    let empty = lifecycle::tray_tip(CoreState::Unknown, StoreState::Empty, 0, "work");
+    let empty = tooltip_text::tray_tip(CoreState::Unknown, StoreState::Empty, 0, "work");
     assert_eq!(empty, "creance — 核心状态未知 · 节点 0 · work");
-    let running = lifecycle::tray_tip(CoreState::Running, StoreState::Loaded, 3, "work");
+    let running = tooltip_text::tray_tip(CoreState::Running, StoreState::Loaded, 3, "work");
     assert_eq!(running, "creance — 核心运行中 · 节点 3 · work");
 }
 

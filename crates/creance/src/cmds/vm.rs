@@ -185,26 +185,39 @@ pub(super) fn security_check(target: &Target) -> Result<(), Failure> {
             format!("无法确认实例 {instance} 正在运行，请先核对运行状态（保留上一次安全检查报告）"),
         ));
     }
+    // Only provisioning may mint this account. A check of an existing disk
+    // needs its original identity before it can replace the last report.
+    let guest = if instance_exists {
+        let Ok(Some(profile)) = creance_vm::guestprofile::Profile::load(&profile) else {
+            return Err(Failure::new(
+                Stage::Validate,
+                Category::Recovery,
+                "无法读取原客机身份，请先恢复原有配置。已保留上一次安全检查报告。",
+            ));
+        };
+        Some(profile)
+    } else {
+        None
+    };
     // Host-side probes first: they need no VM.
     let probes = escape::host_probes(&profile, &target.config_path);
     let mut items = escape::host_items(&probes);
     let mut code = escape::probe_lines(&probes);
     // In-guest probes when the environment exists: stage the script and run
     // it through the VM shell. The flag file on the host is the oracle.
-    if instance_exists {
+    if let Some(guest) = guest {
         let flag = format!("{}.escape-flag", target.workspace);
         // The flag is the oracle: it must exist on the host for the guest
         // probe to have anything to look for. Without it fs-flag-readable
         // was a vacuous PASS (F-068).
         let store = creance_proxy::load(&profile).ok();
-        let guest = creance_vm::guestprofile::Profile::load_or_create(&profile).ok();
         let script = escape::guest_script(
             &flag,
             // No store → no managed route → proxy-path reports SKIP,
             // not a false ESCAPE (the tunnel target legitimately does
             // not exist).
             store.as_ref().map(|s| (s.auth.as_str(), s.port)),
-            &guest.map(|g| g.username).unwrap_or_default(),
+            &guest.username,
         );
         match creance_vm::vm::guest_script_within(&profile, &instance, &script, ESCAPE_BUDGET) {
             Ok(stdout) => {
@@ -832,9 +845,7 @@ pub fn cmd_oauth() -> i32 {
     let instance = instance();
     // The channel is an ssh -L forward into the guest's loopback Xvnc
     // and can borrow a desktop already in use by the workbench.
-    // STRICT-REVIEW §5.3: websockify/noVNC web 面已移除——CLI 路径用裸
-    // RFB 转发，配原生 VNC 客户端（macOS: open vnc://…）；浏览器内嵌
-    // 桌面走 serve 的 Rust WS 桥。
+    // Native OAuth clients use their own RFB tunnel to the shared X session.
     let target = match creance_vm::vm::ssh_target(&profile, &instance) {
         Ok(t) => t,
         Err(e) => return fail(e),
@@ -870,7 +881,8 @@ pub fn cmd_oauth() -> i32 {
         Ok(None) => {}
         Err(e) => return fail(format!("ssh forward: {e}")),
     }
-    if let Err(e) = crate::desktop::open_session(&profile, &instance) {
+    if let Err(e) = crate::desktop::open_session(&profile, &instance, crate::desktop::Client::OAuth)
+    {
         let _ = child.kill();
         let _ = child.wait();
         return fail(e);
@@ -1298,6 +1310,44 @@ mod tests {
         }
         assert!(Path::new(&creance_vm::paths::join(&state, "exit-evidence.json")).exists());
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn security_check_keeps_the_previous_report_when_guest_identity_is_lost() {
+        use std::fs;
+        let root = std::env::temp_dir().join(format!("check-{}", creance_vm::token()));
+        let env = Environment::from_config(root.join("custom.json").to_str().unwrap());
+        env.execute(Operation::Init).unwrap();
+        let profile = env.profile();
+        let instance =
+            creance_vm::vm::instance_name(profile, &creance_vm::vm::environment_dir(profile));
+        let marker = creance_vm::vm::instance_marker(profile, &instance);
+        let dir = Path::new(&marker).parent().unwrap();
+        fs::create_dir_all(dir).unwrap();
+        // Present the running marker, but no usable SSH coordinates even if
+        // the check regresses and tries to resolve a guest target.
+        fs::write(&marker, b"{}").unwrap();
+        creance_vm::pidfile::write(
+            dir.join("qemu.pid").to_str().unwrap(),
+            std::process::id() as i32,
+        )
+        .unwrap();
+        assert!(creance_vm::vm::instance_running(profile, &instance));
+        let report = root.join("state/security-check.json");
+        let identity = root.join(creance_vm::guestprofile::FILENAME);
+        fs::write(&report, b"last completed report").unwrap();
+        for previous in [None, Some(b"damaged".to_vec())] {
+            if let Some(bytes) = &previous {
+                fs::write(&identity, bytes).unwrap();
+            }
+            let failure = env.execute(Operation::SecurityCheck).unwrap_err().public();
+            assert!(fs::read(&identity).ok() == previous, "identity changed");
+            assert_eq!(failure.category, Category::Recovery);
+            assert_eq!(fs::read(&report).unwrap(), b"last completed report");
+            assert!(crate::lifecycle::idle(profile));
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

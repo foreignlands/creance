@@ -1,4 +1,4 @@
-@import './ui/tokens.css';
+@import './ui/components/button.css';
 
 body {
   margin: 0;
@@ -15,22 +15,54 @@ body {
   height: 100dvh;
 }
 
-#desktop-status {
+#desktop-root [hidden] {
+  display: none;
+}
+
+#desktop-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
   flex: none;
   box-sizing: border-box;
-  height: var(--h-row);
+  min-height: var(--h-row);
   padding: 0 var(--sp-4);
   border-bottom: 1px solid var(--border);
   background: var(--bg-bar);
+}
+
+#desktop-status {
+  flex: 1 0 7em;
+  height: var(--h-row);
   line-height: var(--h-row);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-/* noVNC 按宿主的可用尺寸缩放。窗口缩小时允许宿主小于上一帧的画布。 */
+#desktop-recovery {
+  margin: auto;
+  padding: var(--sp-4);
+  text-align: center;
+}
+
 #desktop-screen {
   flex: 1;
   min-height: 0;
   overflow: hidden;
+}
+
+#desktop-screen > div {
+  position: relative;
+  display: flex;
+  overflow: auto;
+  align-items: safe center;
+  justify-content: safe center;
+  width: 100%;
+  height: 100%;
+}
+
+#desktop-screen canvas {
+  flex: none;
 }

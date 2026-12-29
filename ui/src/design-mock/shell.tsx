@@ -37,7 +37,7 @@ export function Sidebar({ title = '环境', envState = 'ok', children }: { title
           </SidebarSection>
           <SidebarSection heading="Agent">
             <AgentTile icon={<Bot size={16} />} name="Claude Code" state="running" />
-            <AgentTile icon={<Bot size={16} />} name="Codex" state="not-installed" hint="点击安装" />
+            <AgentTile icon={<Bot size={16} />} name="Codex" state="not-installed" hint="确认后安装" />
             <AgentTile icon={<AppWindow size={16} />} name="桌面" state="installed" />
             <AgentTile icon={<Globe size={16} />} name="浏览器" state="installed" />
           </SidebarSection>

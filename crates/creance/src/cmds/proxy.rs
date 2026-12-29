@@ -1,4 +1,5 @@
 use super::*;
+use crate::api::RefreshStatus;
 use crate::lifecycle::{Category, Stage};
 use creance_gate::gate;
 
@@ -190,6 +191,17 @@ pub struct RefreshOutcome {
     pub failed: Vec<(String, String)>,
 }
 
+impl RefreshOutcome {
+    pub(crate) fn status(&self) -> RefreshStatus {
+        match (self.refreshed, self.failed.is_empty()) {
+            (0, true) => RefreshStatus::NoSources,
+            (0, false) => RefreshStatus::Failed,
+            (_, true) => RefreshStatus::Completed,
+            (_, false) => RefreshStatus::Partial,
+        }
+    }
+}
+
 /// Fetches subscriptions outside the store lock. Updates that conflict with
 /// a newer edit or would drop the current route are reported under `failed`.
 pub fn refresh_sources(profile: &str, config_path: &str) -> Result<RefreshOutcome, String> {
@@ -234,7 +246,21 @@ pub fn cmd_proxy_refresh() -> i32 {
         eprintln!("{name}: {error}");
     }
     println!("refreshed {} source(s)", outcome.refreshed);
-    if outcome.refreshed > 0 { 0 } else { 2 }
+    match outcome.status() {
+        RefreshStatus::Completed => 0,
+        RefreshStatus::Partial => {
+            eprintln!("部分订阅刷新失败，请先检查上方列出的来源。");
+            0
+        }
+        RefreshStatus::Failed => {
+            eprintln!("全部订阅刷新失败，请先检查上方的失败原因。");
+            2
+        }
+        RefreshStatus::NoSources => {
+            eprintln!("没有可刷新的订阅。");
+            2
+        }
+    }
 }
 
 /// Removes a source and its nodes. The same order as a selection
@@ -350,6 +376,42 @@ mod tests {
         let current = load(profile).unwrap();
         std::fs::remove_dir_all(root).unwrap();
         (outcome, current)
+    }
+
+    #[test]
+    fn refresh_distinguishes_partial_and_complete_without_replacing_failed_nodes() {
+        let root = std::env::temp_dir().join(format!("creance-refresh-{}", creance_vm::token()));
+        let profile = root.to_str().unwrap();
+        let mut store = load(profile).unwrap();
+        let prior =
+            b"proxies:\n  - {name: previous, type: socks5, server: 192.0.2.2, port: 1080}\n";
+        let other = "https://example.invalid/other";
+        for (name, url) in [("active", URL), ("spare", other)] {
+            store.import_source(name, url, prior, 0, "cli").unwrap();
+        }
+        save(profile, &store).unwrap();
+        let mixed = refresh_with(profile, |url| {
+            if url == other {
+                return Err("offline".into());
+            }
+            assert_eq!(url, URL);
+            Ok(PAYLOAD.to_vec())
+        })
+        .unwrap();
+        let after_mixed = load(profile).unwrap();
+        let all = refresh_with(profile, |_| Ok(PAYLOAD.to_vec())).unwrap();
+        let after_all = load(profile).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+
+        assert_eq!(serde_json::to_value(mixed.status()).unwrap(), "partial");
+        assert_eq!(mixed.refreshed, 1);
+        assert_eq!(mixed.failed, vec![("spare".into(), "offline".into())]);
+        assert_eq!(after_mixed.sources[0].nodes[0].name, "fresh");
+        assert_eq!(after_mixed.sources[1].nodes[0].name, "previous");
+        assert_eq!(serde_json::to_value(all.status()).unwrap(), "completed");
+        assert_eq!(all.refreshed, 2);
+        assert!(all.failed.is_empty());
+        assert_eq!(after_all.sources[1].nodes[0].name, "fresh");
     }
 
     #[test]

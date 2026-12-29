@@ -58,7 +58,7 @@ fn record_alive(record: &RunningProfile, own_start_empty: bool) -> bool {
 /// Records this process as the network owner in `instance_dir`.
 pub fn record_running(instance_dir: &str, config: &Config) -> Result<(), String> {
     if Path::new(instance_dir).file_name().is_none() {
-        return Err("invalid cage instance directory".to_owned());
+        return Err("invalid Creance instance directory".to_owned());
     }
     let pid = std::process::id() as i32;
     let record = RunningProfile {
@@ -88,10 +88,10 @@ pub fn check_running(instances: &str, config: &Config) -> Result<(), String> {
     for record_path in found {
         let bytes = std::fs::read(&record_path).map_err(|e| e.to_string())?;
         let record: RunningProfile = serde_json::from_slice(&bytes)
-            .map_err(|_| "invalid running cage profile record".to_owned())?;
+            .map_err(|_| "invalid running Creance profile record".to_owned())?;
         if record_alive(&record, own_start_empty) && record.fingerprint != fingerprint {
             return Err(
-                "cage configuration changed while a VM is running; run cage stop before restarting"
+                "Creance configuration changed while a VM is running; run creance stop before restarting"
                     .to_owned(),
             );
         }
@@ -183,7 +183,7 @@ mod tests {
         });
         std::fs::write(format!("{instance}/{RECORD_FILE}"), record.to_string()).unwrap();
         let err = check_running(&state, &config_with("socks5://1.2.3.4:1080")).unwrap_err();
-        assert!(err.contains("cage stop"), "{err}");
+        assert!(err.contains("creance stop"), "{err}");
         std::fs::remove_dir_all(&state).unwrap();
     }
 

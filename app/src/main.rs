@@ -1,32 +1,30 @@
 //! creance desktop shell — a thin Tauri window over `creance::serve`.
 //!
-//! 壳不重新发明 UI：进程内起 workbench 的 127.0.0.1 服务，窗口指过去；
-//! 托盘轮询 /api/status，环境启停与 CLI 和内嵌服务共享生命周期操作。
+//! 窗口使用进程内的回环服务，环境启停与 CLI 和内嵌服务共享生命周期操作。
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(target_os = "linux")]
+mod focus;
 mod lifecycle;
+#[cfg(not(target_os = "linux"))]
+mod tooltip;
 
-use creance::api::StatusResponse;
 use creance::cmds::profile;
+#[cfg(target_os = "linux")]
+use creance::lifecycle::Category;
 use creance::lifecycle::{Environment, Operation};
-use std::io::{Read, Write};
-use std::net::TcpStream;
-use std::time::Duration;
 
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
-fn status_get(port: u16) -> Option<StatusResponse> {
-    let mut s = TcpStream::connect(("127.0.0.1", port)).ok()?;
-    s.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
-    s.write_all(b"GET /api/status HTTP/1.0\r\n\r\n").ok()?;
-    let mut buf = Vec::new();
-    s.read_to_end(&mut buf).ok()?;
-    let text = String::from_utf8_lossy(&buf);
-    let body = text.split("\r\n\r\n").nth(1)?;
-    serde_json::from_str(body).ok()
+fn show_main(app: &tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
 }
 
 fn start_core(environment: &Environment) -> i32 {
@@ -99,8 +97,16 @@ fn main() {
     let environment = Environment::current();
     let _instance_lock = match environment.desktop_lock() {
         Ok(lock) => lock,
-        Err(e) => std::process::exit(lifecycle::exit_code(Err(e))),
+        Err(e) => {
+            #[cfg(target_os = "linux")]
+            if e.public().category == Category::Busy && focus::request(&environment).is_ok() {
+                return;
+            }
+            std::process::exit(lifecycle::exit_code(Err(e)));
+        }
     };
+    #[cfg(target_os = "linux")]
+    let listener = focus::listen(&environment);
     let server = match creance::serve::Workbench::bind(environment.clone(), 0) {
         Ok(server) => server,
         Err(e) => {
@@ -128,6 +134,8 @@ fn main() {
                 .title("creance")
                 .inner_size(1280.0, 800.0)
                 .min_inner_size(1024.0, 680.0);
+            #[cfg(target_os = "linux")]
+            let builder = builder.icon(tauri::include_image!("./icons/128.png"))?;
             // Overlay/hidden-title are macOS-only builder methods in tao;
             // Linux keeps the native title bar.
             #[cfg(target_os = "macos")]
@@ -135,6 +143,14 @@ fn main() {
                 .title_bar_style(tauri::TitleBarStyle::Overlay)
                 .hidden_title(true);
             let window = builder.build()?;
+            #[cfg(target_os = "linux")]
+            match listener {
+                Ok(listener) => {
+                    let handle = app.handle().clone();
+                    focus::watch(listener, move || show_main(&handle));
+                }
+                Err(err) => eprintln!("creance: 无法启用重复启动时显示窗口的功能 ({err})"),
+            }
 
             // 关窗≠退出：workbench 收到后台托盘，与菜单栏工具的惯例一致。
             let w = window.clone();
@@ -152,17 +168,11 @@ fn main() {
             let quit = MenuItem::with_id(app, "quit", "退出 creance", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show, &start, &stop, &quit])?;
 
-            let tray = TrayIconBuilder::new()
-                .icon(app.default_window_icon().unwrap().clone())
+            let _tray = TrayIconBuilder::new()
+                .icon(tauri::include_image!("./icons/32.png"))
                 .menu(&menu)
-                .tooltip("creance — 巡检中")
                 .on_menu_event(|app, event| match event.id().as_ref() {
-                    "show" => {
-                        if let Some(w) = app.get_webview_window("main") {
-                            let _ = w.show();
-                            let _ = w.set_focus();
-                        }
-                    }
+                    "show" => show_main(app),
                     "start" => {
                         start_core(app.state::<Environment>().inner());
                     }
@@ -171,20 +181,8 @@ fn main() {
                     _ => {}
                 })
                 .build(app)?;
-            // 托盘巡检：每 5s 采一次 /api/status。
-            std::thread::spawn(move || loop {
-                let tip = match status_get(port) {
-                    Some(status) => lifecycle::tray_tip(
-                        status.core_state,
-                        status.store_state,
-                        status.nodes,
-                        &status.instance,
-                    ),
-                    None => "creance — 暂无法读取状态".to_owned(),
-                };
-                let _ = tray.set_tooltip(Some(&tip));
-                std::thread::sleep(Duration::from_secs(5));
-            });
+            #[cfg(not(target_os = "linux"))]
+            tooltip::start(_tray, port);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

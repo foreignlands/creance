@@ -18,6 +18,7 @@ pub mod seed;
 use crate::paths;
 use crate::pidfile;
 use crate::vm::{self, SetupOptions, SshTarget};
+use rustix::fs::{FlockOperation, flock};
 use serde::{Deserialize, Serialize};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
@@ -245,6 +246,7 @@ pub fn setup_with_images(
     } else {
         image::ensure_base_image(&images)?;
     }
+    let mut components = seed::components(&std::path::Path::new(&images).join("images"))?;
     vm::write_setup_progress(profile, "creating-disk");
     std::fs::create_dir_all(&options.workspace).map_err(|e| e.to_string())?;
     // A partial setup can already have a disk but no instance.json. Never
@@ -259,8 +261,13 @@ pub fn setup_with_images(
     let inst = Instance::new(instance, options, port);
     let user_data = provision::user_data(options, &key)?;
     let meta_data = provision::meta_data(&inst.instance_id, &options.guest.hostname);
-    seed::build(std::path::Path::new(&dir), &user_data, &meta_data)?;
 
+    seed::build(
+        std::path::Path::new(&dir),
+        &user_data,
+        &meta_data,
+        &mut components,
+    )?;
     let disk = image::overlay_path(&dir);
     image::create_overlay(&base, &disk, options.disk_gib)?;
 
@@ -275,22 +282,24 @@ pub fn setup_with_images(
     Ok(0)
 }
 
-/// An exclusive flock serializing `up` per instance (see below).
-struct UpLock {
-    fd: std::os::unix::io::RawFd,
-}
+/// Serializes startup, lifecycle observation and interrupted boot cleanup.
+struct UpLock(std::fs::File);
 
-#[allow(unsafe_code)] // libc::flock/close on our own instance lock file
-impl Drop for UpLock {
-    fn drop(&mut self) {
-        unsafe {
-            libc::flock(self.fd, libc::LOCK_UN);
-            libc::close(self.fd);
-        }
+impl UpLock {
+    fn acquire(file: std::fs::File, mode: FlockOperation) -> std::io::Result<Self> {
+        flock(&file, mode)?;
+        Ok(Self(file))
     }
 }
 
-#[allow(unsafe_code)] // libc::flock/close on our own instance lock file
+impl Drop for UpLock {
+    fn drop(&mut self) {
+        // A concurrent fork may still own a duplicate until exec. Closing our
+        // descriptor alone would extend the lock past the guarded operation.
+        let _ = flock(&self.0, FlockOperation::Unlock);
+    }
+}
+
 fn instance_up_lock(dir: &str) -> Result<UpLock, String> {
     let file = std::fs::OpenOptions::new()
         .create(true)
@@ -298,15 +307,8 @@ fn instance_up_lock(dir: &str) -> Result<UpLock, String> {
         .truncate(false)
         .open(paths::join(dir, ".up.lock"))
         .map_err(|e| format!("cannot open instance up-lock: {e}"))?;
-    let fd = std::os::unix::io::IntoRawFd::into_raw_fd(file);
-    unsafe {
-        if libc::flock(fd, libc::LOCK_EX) != 0 {
-            let err = std::io::Error::last_os_error();
-            libc::close(fd);
-            return Err(format!("cannot take instance up-lock: {err}"));
-        }
-    }
-    Ok(UpLock { fd })
+    UpLock::acquire(file, FlockOperation::LockExclusive)
+        .map_err(|e| format!("cannot take instance up-lock: {e}"))
 }
 
 /// Boots the instance and waits until ssh answers. Idempotent: an already
@@ -379,8 +381,8 @@ pub fn up(profile: &str, instance: &str, intent: &crate::runtime::BootRuntimeInt
             return 1;
         }
     };
-    // First boots download nothing (image is pre-seeded) but cloud-init
-    // still takes minutes; later boots answer in seconds.
+    // The disk image is pre-seeded. First boot still downloads shared
+    // tools during cloud-init. Later boots usually answer in seconds.
     match runner::wait_ssh(&target, &pid_file, std::time::Duration::from_secs(600)) {
         Ok(()) => {}
         Err(e) => {
@@ -401,17 +403,7 @@ pub fn up(profile: &str, instance: &str, intent: &crate::runtime::BootRuntimeInt
     // backend do the same — otherwise the caller's egress probe fires
     // inside the provisioning window and kills a healthy first boot.
     // The behavioral egress check afterwards still judges the outcome.
-    match wait_cloud_init(
-        profile,
-        instance,
-        &pid_file,
-        // The first boot downloads the toolchain (node tarball, mihomo
-        // core, agent installer) over the host's link — on a slow link
-        // that outlasts a tight budget and an otherwise-healthy first
-        // boot gets stopped mid-provision. 20 minutes keeps the probe
-        // out of the window without killing real downloads.
-        std::time::Duration::from_secs(1200),
-    ) {
+    match wait_cloud_init(profile, instance, &pid_file, CLOUD_INIT_WAIT) {
         Ok(()) => {}
         Err(e) => {
             eprintln!("{e}");
@@ -492,6 +484,13 @@ fn write_marker(dir: &str) -> bool {
     );
     true
 }
+
+/// How long `up` waits for cloud-init. The first boot downloads the
+/// toolchain (node tarball, mihomo core, browser) over the host's
+/// link — on a slow link that can spend the whole leg budget, and boot,
+/// workspace mount and lockdown still need room above it.
+const CLOUD_INIT_WAIT: std::time::Duration =
+    std::time::Duration::from_secs(crate::provision::ToolchainBudget::QEMU.total_secs + 600);
 
 /// Polls `cloud-init status` in the guest until it reports a terminal
 /// state. Terminal does NOT mean healthy — the caller's egress probe
@@ -675,11 +674,10 @@ pub fn ssh_target(profile: &str, instance: &str) -> Result<SshTarget, String> {
         return Err(format!("instance {instance} is not running"));
     }
     let dir = instance_dir(profile, instance);
-    let guest = crate::guestprofile::Profile::load_or_create(profile)?;
     let boot = crate::runtime::live_boot_contract(&dir);
     Ok(SshTarget {
         port: inst.ssh_local_port,
-        user: guest.username,
+        user: crate::guestprofile::Profile::ssh_user(profile)?,
         key: paths::join(&dir, "id_ed25519"),
         known_hosts: paths::join(&dir, "known_hosts"),
         host_key_alias: format!("creance-{instance}"),
@@ -730,11 +728,57 @@ fn qmp_inactive(path: &Path) -> bool {
     }
 }
 
+/// Explicit stop only, under the profile lifecycle lock. Never infer a clean
+/// stop from a dead PID in a read-only status, start, switch or delete check.
+pub fn retire_interrupted_boot(profile: &str, instance: &str) -> bool {
+    let dir = instance_dir(profile, instance);
+    let root = Path::new(&dir);
+    let lock = root.join(".up.lock");
+    let disk = root.join("disk.qcow2");
+    let pid = paths::join(&dir, "qemu.pid");
+    let contract = crate::runtime::boot_contract_path(&dir);
+    if !root.symlink_metadata().is_ok_and(|m| m.is_dir()) || regular_record(&lock) != Some(true) {
+        return false;
+    }
+    let Ok(_guard) = std::fs::File::open(lock)
+        .and_then(|f| UpLock::acquire(f, FlockOperation::NonBlockingLockExclusive))
+    else {
+        return false;
+    };
+    if regular_record(Path::new(&pid)) != Some(true)
+        || regular_record(Path::new(&contract)) != Some(true)
+        || regular_record(Path::new(&instance_file(profile, instance))) != Some(true)
+        || !load_instance(profile, instance).is_ok_and(|inst| {
+            inst.name == instance && inst.workspace == vm::environment_dir(profile)
+        })
+        || !disk
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file() && m.len() > 0)
+    {
+        return false;
+    }
+    let (Some(entry), Some(boot)) = (
+        pidfile::load(&pid),
+        crate::runtime::load_boot_contract(&dir),
+    ) else {
+        return false;
+    };
+    if boot.backend != crate::runtime::BackendKind::QemuKvm.as_str()
+        || boot.pid != entry.pid
+        || boot.started != entry.started
+        || !entry.started.parse::<u64>().is_ok_and(|ticks| ticks > 0)
+        || !pidfile::definitely_absent(entry.pid)
+        || !qmp_inactive(&root.join("qmp.sock"))
+    {
+        return false;
+    }
+    std::fs::remove_file(contract).is_ok() && std::fs::remove_file(pid).is_ok()
+}
+
 /// A read-only observation for status and operations requiring a proven
 /// stop. Do not use the legacy pid-only fallback, reap children, or clean
 /// up records here. The caller serializes any subsequent lifecycle change.
 pub(crate) fn observed_running(profile: &str, instance: &str) -> Option<bool> {
-    use rustix::fs::{FlockOperation, flock};
     let dir = instance_dir(profile, instance);
     let root = Path::new(&dir);
     let disk = image::overlay_path(&dir);
@@ -752,8 +796,7 @@ pub(crate) fn observed_running(profile: &str, instance: &str) -> Option<bool> {
     let lock = root.join(".up.lock");
     let guard = if regular_record(&lock)? {
         let file = std::fs::File::open(&lock).ok()?;
-        flock(&file, FlockOperation::NonBlockingLockShared).ok()?;
-        Some(file)
+        Some(UpLock::acquire(file, FlockOperation::NonBlockingLockShared).ok()?)
     } else {
         None
     };
@@ -803,6 +846,15 @@ pub fn declared_mounts(profile: &str, instance: &str) -> Result<Vec<String>, Str
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn the_cloud_init_wait_leaves_room_above_the_toolchain_budget() {
+        let budget = crate::provision::ToolchainBudget::QEMU.total_secs;
+        assert!(
+            CLOUD_INIT_WAIT.as_secs() > budget,
+            "the wait must cover the leg and the boot/lockdown around it"
+        );
+    }
 
     // Isolate PATH in a child test process. No host tools, downloads or VM
     // launches, even if a regression takes setup past its directory check.
@@ -978,6 +1030,33 @@ mod tests {
     }
 
     #[test]
+    fn ssh_target_never_regenerates_an_existing_guests_identity() {
+        use std::fs;
+        let (profile, name, dir) = observation_fixture();
+        let path = Path::new(&profile).join(crate::guestprofile::FILENAME);
+        pidfile::write(
+            dir.join("qemu.pid").to_str().unwrap(),
+            std::process::id() as i32,
+        )
+        .unwrap();
+        let lookup = || vm::ssh_target(&profile, name);
+
+        let missing = lookup();
+        assert!(!path.exists(), "resolving SSH created a guest identity");
+        assert!(missing.is_err());
+        fs::write(&path, b"broken").unwrap();
+        assert!(lookup().is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"broken");
+
+        let guest = options().guest;
+        let original = serde_json::to_vec_pretty(&guest).unwrap();
+        fs::write(&path, &original).unwrap();
+        assert_eq!(lookup().unwrap().user, guest.username);
+        assert_eq!(fs::read(&path).unwrap(), original);
+        fs::remove_dir_all(&profile).unwrap();
+    }
+
+    #[test]
     fn observed_vm_status_requires_coherent_pid_and_stop_evidence() {
         use std::fs;
         let (profile, name, dir) = observation_fixture();
@@ -1043,6 +1122,33 @@ mod tests {
         assert_eq!(status(), None);
         fs::remove_dir_all(&profile).unwrap();
         assert_eq!(status(), None);
+    }
+
+    #[test]
+    fn status_and_recovery_unlock_even_with_an_inherited_descriptor() {
+        use rustix::fs::FlockOperation::{NonBlockingLockExclusive, NonBlockingLockShared};
+        let (profile, _, dir) = observation_fixture();
+        let path = dir.join(".up.lock");
+        std::fs::File::create(&path).unwrap();
+        for mode in [NonBlockingLockShared, NonBlockingLockExclusive] {
+            let fd = std::fs::File::open(&path).unwrap();
+            let inherited = fd.try_clone().unwrap();
+            let guard = UpLock::acquire(fd, mode).unwrap();
+            let exclusive = || {
+                UpLock::acquire(
+                    std::fs::File::open(&path).unwrap(),
+                    NonBlockingLockExclusive,
+                )
+            };
+            assert!(exclusive().is_err());
+            drop(guard);
+            assert!(
+                exclusive().is_ok(),
+                "a fork still holds a duplicate descriptor"
+            );
+            drop(inherited);
+        }
+        std::fs::remove_dir_all(profile).unwrap();
     }
 
     #[test]
@@ -1311,7 +1417,6 @@ mod tests {
                     "pidfile.rs" => (5, 0),
                     // libc::getuid ×2 (owner binding) + the allow line.
                     "private.rs" => (3, 0),
-                    "qemu/mod.rs" => (4, 0),
                     "qemu/runner.rs" => (3, 0),
                     "running.rs" => (2, 0),
                     "tunnel.rs" => (2, 0),

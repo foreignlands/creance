@@ -23,3 +23,11 @@ input,select,textarea { font-family: inherit; }
 h1, h2, h3 { text-wrap: balance; }
 p { text-wrap: pretty; }
 ::selection { background: var(--bg-selected); }
+.wordmark {
+  display:flex; align-items:center; gap:10px; padding:4px 10px; margin:0;
+  font:660 20px/28px var(--font-ui); letter-spacing:-.55px;
+}
+.wordmark::before {
+  content:""; width:32px; height:32px; flex:none;
+  background:url("../../creance.png") center/contain no-repeat;
+}

@@ -5,11 +5,26 @@
 
 Run coding agents in a VM with an explicit workspace and a managed network exit.
 The [Agent panel](docs/QUICKSTART.md#从工作台安装-agent) installs and updates
-Claude Code, Codex CLI, Gemini CLI, OpenCode CLI, Aider, Goose and Kiro CLI in the guest.
+Claude Code, Codex CLI, Gemini CLI, OpenCode CLI, Aider, Goose, Kiro CLI and
+GitHub Copilot CLI in the guest.
 On new Linux guests, click Claude Desktop, ChatGPT with Codex or OpenCode Desktop
-to [download and verify the native app](docs/QUICKSTART.md#来宾原生桌面).
-Click again to open it. Existing installations take priority. Antigravity
-requires manual installation and Kiro remains CLI-only.
+and confirm to [download and verify the native app](docs/QUICKSTART.md#来宾原生桌面).
+Search by name or switch to the compact list. [Application icons](THIRD-PARTY-NOTICES.md)
+ship with Creance and load locally. The launcher shows installed versions where available. It can update Claude
+Desktop and ChatGPT installed by the new guest service. System installations
+take priority and remain under your control. Antigravity requires manual
+installation and Kiro remains CLI-only.
+Use **来宾终端** for a guest Bash session or **来宾桌面** for the shared display.
+The [embedded viewer](docs/LINUX-FIRST.md#来宾桌面) needs WebCodecs with
+lossless H.264 RGB decoding. Use **应用 → 来宾显示组件 → 更新组件** to build
+the helper offline on compatible guests. Updating the host alone leaves
+existing guest disks unchanged. Terminal access and native OAuth work independently.
+Optional [Magpie integration](docs/QUICKSTART.md#可选的-magpie-集成) separates guest-local
+MCP sessions from on-demand usage summaries for the host gateway.
+For OpenCode, choose guest-local chat or [authorize one GPU coding task](docs/QUICKSTART.md#在来宾里试用-gpu-编程).
+The latter shares the task and selected guest code with a private NVIDIA worker
+on the Linux host. Check GPU memory, download missing components on demand,
+and review changes to up to four Python files. Accept each as a separate copy.
 The [containment checks](docs/QUICKSTART.md#3-验收隔离) report which controls were verified.
 
 > Functional benchmark: [Claude Cage](https://github.com/Lee-xeo/Claude-Cage)
@@ -50,15 +65,19 @@ The [containment checks](docs/QUICKSTART.md#3-验收隔离) report which control
 
 ## Quick start
 
-先核对[平台依赖和首启步骤](docs/QUICKSTART.md)。在仓库根目录安装并自检后，再按向导配置订阅、选择出口和创建环境。
+**Ubuntu 用户先打开桌面，再按需安装。** 如果拿到了可信的 amd64 安装包，核对提供方的 SHA-256 后，用系统安装器打开 `.deb`，在「显示应用」搜索 **Creance**。已有用户目录版时先确认启动入口，避免混装。首次进入不创建虚拟机。创建环境时下载系统镜像，首次启动准备共用组件，工作台只安装你选择的 Agent。
 
-```sh
-sh scripts/fetch-proxy-core.sh
-sh scripts/install.sh
-export PATH="$HOME/.local/bin:$PATH"
-creance doctor
-creance serve
+**交给 AI 助手安装**。把下方提示词交给能够操作这台电脑的助手，替换适用的方括号内容，删掉没有的项目。[安装助手指南](agent.md)列出了检查方法、支持的命令和恢复步骤。已安装的用户也能在首次设置页复制，或运行 `creance agent prompt`。
+
+```text
+请按 Creance 随包的 agent.md 帮我安装或复用桌面版。没有随包说明时参考 https://github.com/foreignlands/creance/blob/main/agent.md 。
+先在默认位置查找可信 CLI 和应用菜单，运行 creance agent capabilities，核对 protocol、status 和 data.operations。
+缺少所需能力时，只用来源可信且通过 SHA-256 校验的适配安装包，升级后重新探测。从源码构建前、系统授权前、迁移或提交 issue 前先征得我的同意。
+保留现有账户、项目、虚拟机和自定义菜单。检查 creance doctor，复用已有环境。只导入我指定的 [配置文件]，按 [中转 → 出口] 核对线路，验证来宾公网出口 [预期 IP]。
+按需安装 [Agent]，由我在应用内输入订阅和登录。不要索取或输出凭据。陪我验证首条回复和关闭重开。超时先查原任务，无法确认时停止并说明原因和下一步。
 ```
+
+**从源码安装**。仅在你明确选择源码构建时使用。先核对[平台依赖和首启步骤](docs/QUICKSTART.md)。Linux 在仓库根目录运行 `sh scripts/install.sh`，只需命令行可加 `--cli`。macOS 源码脚本默认安装 CLI。使用 `creance serve` 可从浏览器访问工作台。
 
 `CREANCE_CONFIG` selects a profile (legacy `CLAUDE_CAGE_CONFIG` honored;
 existing `~/.claude-cage` profiles keep working).
@@ -122,8 +141,7 @@ existing `~/.claude-cage` profiles keep working).
 ## Desktop shell
 
 `app/` — Tauri 桌面壳（独立工程，不在 workspace）：进程内复用
-`creance serve`，窗口指向 loopback 端口 + 托盘巡检。构建需本机
-webkit/tauri 依赖：`cd app && cargo build`。
+`creance serve`，窗口使用本机回环端口。Linux 关窗后，再次点击应用图标会唤回同一配置的窗口。托盘菜单保留，Linux 不再轮询不受支持的托盘提示。
 
 ## Night-audit harness
 

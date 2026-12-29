@@ -35,15 +35,17 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
-if [ -f app/icons/icon.png ]; then
-  icon_tmp=$(mktemp -d)
-  trap 'rm -rf "$icon_tmp"' EXIT
-  trap 'exit 1' HUP INT TERM
-  iconset="$icon_tmp/creance.iconset"
-  mkdir "$iconset"
-  sips -z 512 512 app/icons/icon.png --out "$iconset/icon_512x512.png" >/dev/null
-  sips -z 256 256 app/icons/icon.png --out "$iconset/icon_256x256.png" >/dev/null
-  iconutil -c icns "$iconset" -o "$APP/Contents/Resources/icon.icns"
-fi
+icon_tmp=$(mktemp -d)
+trap 'rm -rf "$icon_tmp"' EXIT
+iconset="$icon_tmp/creance.iconset"
+mkdir "$iconset"
+for size in 16 32 128 256 512; do
+  cp "app/icons/$size.png" "$iconset/icon_${size}x${size}.png"
+  double=$((size * 2))
+  retina="app/icons/$double.png"
+  if [ "$double" = 1024 ]; then retina=app/icons/icon.png; fi
+  cp "$retina" "$iconset/icon_${size}x${size}@2x.png"
+done
+iconutil -c icns "$iconset" -o "$APP/Contents/Resources/icon.icns"
 codesign --force --deep --sign - "$APP"
 echo "built $APP (ad-hoc signed, local only)"

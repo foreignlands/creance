@@ -4,7 +4,12 @@
 set -eu
 cd "$(dirname "$0")/.."
 sh scripts/check-retired.sh
-if [ "$(uname -s)" = Linux ]; then python3 -IB crates/creance-vm/tests/desktop_install.py; fi
+if [ "$(uname -s)" = Linux ]; then
+    sh scripts/test-install.sh
+    python3 -IB crates/creance-vm/tests/desktop_install.py
+    python3 -IB crates/creance/tests/gpu_host.py
+    python3 -IB crates/creance/tests/gpu_guest.py
+fi
 
 if [ ! -d ui/node_modules ]; then
     echo 'Run (cd ui && npm ci) before the development gate.' >&2

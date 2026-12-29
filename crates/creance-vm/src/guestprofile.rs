@@ -138,6 +138,14 @@ impl Profile {
         }
     }
 
+    /// A running guest already has a provisioned account. Resolving SSH
+    /// coordinates must never mint a different identity for its disk.
+    pub(crate) fn ssh_user(profile_dir: &str) -> Result<String, String> {
+        Self::load(profile_dir)?
+            .map(|guest| guest.username)
+            .ok_or_else(|| "缺少客机身份记录，请先恢复原有配置再连接".to_owned())
+    }
+
     /// Loads the profile of a profile directory; generates and persists one
     /// when absent. Never overwrites: a file that exists but cannot be read
     /// or parsed (F-022) is an error, not a reason to reset the identity.

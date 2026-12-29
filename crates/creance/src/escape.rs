@@ -324,7 +324,7 @@ fn exact_hex48_token(bytes: &[u8]) -> Option<String> {
 /// private per-port serve mutation-token artifacts.
 fn scan_unknown_tokens(profile: &str) -> Result<Vec<(String, String)>, String> {
     let mut expected = std::collections::HashSet::new();
-    if let Ok(guest) = creance_vm::guestprofile::Profile::load_or_create(profile) {
+    if let Ok(Some(guest)) = creance_vm::guestprofile::Profile::load(profile) {
         expected.insert(guest.session_token);
     }
     if let Ok(store) = creance_proxy::load(profile) {
@@ -1033,6 +1033,20 @@ mod tests {
             Outcome::Escaped(why) => assert!(why.contains("creance stop"), "{why}"),
             other => panic!("drifted config must escape, got {other:?}"),
         }
+        std::fs::remove_dir_all(&profile).unwrap();
+    }
+
+    #[test]
+    fn credential_scan_never_recreates_a_missing_guest_profile() {
+        let (profile, _) = fresh_profile();
+        let path = Path::new(&profile).join(creance_vm::guestprofile::FILENAME);
+        // The file may disappear between the host probe's existence check
+        // and reading the issued set. Reproduce the order without a race.
+        creance_vm::guestprofile::Profile::load_or_create(&profile).unwrap();
+        assert!(path.exists());
+        std::fs::remove_file(&path).unwrap();
+        scan_unknown_tokens(&profile).unwrap();
+        assert!(!path.exists(), "credential scan minted a new identity");
         std::fs::remove_dir_all(&profile).unwrap();
     }
 

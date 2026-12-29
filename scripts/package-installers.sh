@@ -33,23 +33,30 @@ Linux/x86_64)
     stage="$work/deb"
     lib="$stage/usr/lib/creance"
     mkdir -p "$lib" "$stage/DEBIAN" "$stage/usr/bin" "$stage/usr/share/applications" \
-        "$stage/usr/share/pixmaps" "$stage/usr/share/doc/creance" "$work/debian"
+        "$stage/usr/share/doc/creance" "$work/debian"
     install -m 0755 target/release/creance app/target/release/creance-app target/proxy-core/mihomo "$lib/"
+    install -m 0755 scripts/import-boot-component.sh "$lib/import-boot-component"
+    sizes="16 32 48 64 128 256 512"
+    for size in $sizes; do
+        install -Dm0644 "app/icons/$size.png" "$stage/usr/share/icons/hicolor/${size}x${size}/apps/creance.png"
+    done
+    # hicolor indexes the 1024-pixel asset as a 512 logical pixel icon at 2x.
+    install -Dm0644 app/icons/icon.png "$stage/usr/share/icons/hicolor/512x512@2/apps/creance.png"
     ln -s ../lib/creance/creance "$stage/usr/bin/creance"
-    install -m 0644 app/icons/icon.png "$stage/usr/share/pixmaps/creance.png"
-    install -m 0644 README.md docs/QUICKSTART.md "$stage/usr/share/doc/creance/"
+    install -m 0644 README.md agent.md docs/QUICKSTART.md "$stage/usr/share/doc/creance/"
     copy_notices "$stage/usr/share/doc/creance"
-    cat > "$stage/usr/share/applications/creance.desktop" <<'DESKTOP'
+    cat > "$stage/usr/share/applications/creance-app.desktop" <<'DESKTOP'
 [Desktop Entry]
 Type=Application
 Name=Creance
 Comment=Desktop workspace for Creance
 Exec=/usr/lib/creance/creance-app
 Icon=creance
+StartupWMClass=creance-app
 Terminal=false
 Categories=Development;
 DESKTOP
-    desktop-file-validate "$stage/usr/share/applications/creance.desktop"
+    desktop-file-validate "$stage/usr/share/applications/creance-app.desktop"
     # dpkg-shlibdeps derives minimum runtime library versions from these actual
     # executables. The pinned mihomo is checked too if it is dynamically linked.
     cat > "$work/debian/control" <<'SOURCE'
@@ -82,7 +89,7 @@ Maintainer: Creance project <https://github.com/foreignlands/creance/issues>
 Section: devel
 Priority: optional
 Depends: $deps, $tray_dep
-Recommends: qemu-system-x86, qemu-utils, openssh-client
+Recommends: qemu-system-x86, qemu-utils, openssh-client, gstreamer1.0-libav
 Homepage: https://github.com/foreignlands/creance
 Description: Creance desktop workspace and command-line tools
 CONTROL
@@ -91,10 +98,20 @@ CONTROL
     dpkg-deb --extract "$work/$name" "$work/check"
     test "$(dpkg-deb -f "$work/$name" Architecture)" = amd64
     test "$(dpkg-deb -f "$work/$name" Version)" = "$version"
+    dpkg-deb -f "$work/$name" Recommends | tr "," "\n" | grep -Eq "^[[:space:]]*gstreamer1.0-libav$"
     dpkg-deb -f "$work/$name" Depends | tr ',' '\n' |
         grep -Eq "^[[:space:]]*$tray_dep([[:space:]]|$)"
     test "$(readlink "$work/check/usr/bin/creance")" = ../lib/creance/creance
     test -x "$work/check/usr/lib/creance/creance-app"
+    test -x "$work/check/usr/lib/creance/import-boot-component"
+    for size in $sizes; do
+        icon="usr/share/icons/hicolor/${size}x${size}/apps/creance.png"
+        cmp "$stage/$icon" "$work/check/$icon"
+    done
+    cmp app/icons/icon.png "$work/check/usr/share/icons/hicolor/512x512@2/apps/creance.png"
+    cmp agent.md "$work/check/usr/share/doc/creance/agent.md"
+    CREANCE_CONFIG="$work/config.json" "$work/check/usr/bin/creance" agent prompt > "$work/prompt.txt"
+    cmp ui/src/next/install-prompt.txt "$work/prompt.txt"
     installed_version=$(CREANCE_CONFIG="$work/config.json" "$work/check/usr/bin/creance" --version)
     test "$installed_version" = "creance $version"
     "$work/check/usr/lib/creance/mihomo" -v
@@ -104,6 +121,7 @@ Darwin/arm64)
     name="creance-${tag}-macos-arm64.dmg"
     mkdir "$work/stage" "$work/mount"
     ditto app/target/release/creance.app "$work/stage/creance.app"
+    install -m 0644 agent.md "$work/stage/"
     copy_notices "$work/stage"
     ln -s /Applications "$work/stage/Applications"
     hdiutil create -quiet -fs HFS+ -format UDZO -volname Creance \
@@ -111,6 +129,7 @@ Darwin/arm64)
     hdiutil verify -quiet "$work/$name"
     hdiutil attach -quiet -readonly -nobrowse -mountpoint "$work/mount" "$work/$name"
     volume="$work/mount"
+    cmp agent.md "$volume/agent.md"
     app="$volume/creance.app"
     test "$(readlink "$volume/Applications")" = /Applications
     test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")" = "$version"

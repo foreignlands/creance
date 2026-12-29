@@ -129,17 +129,9 @@ creance 的空位：VM 级隔离 × 稳定身份 × 固定出口 × 多账号 ×
    `clash.meta`（mihomo 核心自己的真实 UA），探针流量保持 curl 混群。
    对向导的含义：订阅拉取失败文案必须区分「UA 被拒 / 网络不通 / 订阅过期」，
    用户无法自己分辨这三者。
-2. **CSRF 门放宽到任意回环 Origin（a9093b5）——已发现利用链，待修复。**
-   原先要求 Origin 端口精确等于 serve 端口，经浏览器预览代理、`ssh -L`
-   转发的合法访问会 403，所以放宽成接受任意 loopback 来源。问题出在桌面
-   通道：guest 里以 agent 同一用户身份起的 websockify 提供 noVNC 页面，
-   宿主经 `ssh -L` 转发后装进 iframe，这个页面的 Origin 就是
-   `http://127.0.0.1:<转发端口>`。guest 里的代码只要在 6080 端口换上
-   自己的页面，就能对 serve 的 `/api/*` 发跨域 POST，而 serve 不校验
-   Content-Type，也不要求自定义头。放宽之前这条路的端口对不上，是 403。
-   这是代码级分析，待夜审实机复现。对 0.10 的含义：不要沿用这道门，
-   按 §7.2 修复。`harness/attack-surfaces.md` 的 E3 仍写「精确等于绑定
-   端口」，需要同步。
+2. **桌面通道的来源边界。** 早期通过独立回环端口加载来宾页面的设计已退役。
+   宿主仅嵌入自己的查看器。变更请求和 WebSocket 升级都必须经过来源与令牌检查。
+   当前显示及输入协议见 [Linux 验收](LINUX-FIRST.md#来宾桌面)。
 3. **Lima 家目录是 `/home/<user>.guest`（be989e0）**：与 QEMU 的 `/home/<user>`
    不同，passwd 权威。任何拼 guest 路径的代码不得硬编码 `/home/<user>`。
 
@@ -245,8 +237,7 @@ creance 的空位：VM 级隔离 × 稳定身份 × 固定出口 × 多账号 ×
   文件导入、本机 Clash 系配置迁移、错误带下一步。
 - 订阅拉取的 UA 纪律（e4685c8）：订阅端点用 `clash.meta`，探针用 curl 混群。
   新的网络代码必须遵守同一分流，不得回归成单一 UA。
-- 终端通道（xterm.js + 手写 WebSocket + `ssh -tt`）和桌面通道（Xvnc/noVNC 经
-  `ssh -L`）。传输层可用，只是装错了容器。
+- 终端通道（xterm.js + 手写 WebSocket + `ssh -tt`）和桌面通道（宿主 WebCodecs，经同源 WebSocket 和固定 SSH 命令连接来宾 X11）。
 - `agents.rs` 的注册表数据模型（cli / desktop / web 三型）。
 - `serve` 的安全姿态：仅回环、POST 和 WS 的 Origin 校验（a9093b5 的放宽
   不在资产之列，见 3.0.2）、严格 Content-Length、连接上限、资源编译期内嵌。
@@ -394,7 +385,7 @@ creance 的空位：VM 级隔离 × 稳定身份 × 固定出口 × 多账号 ×
   表述。过夜审。
 - **安全前置项**，接真实数据之前完成，逐项过夜审：
   - serve 的变更请求改为令牌头校验，Origin 规则回到精确匹配（§7.2）。
-  - 桌面通道改为「宿主内嵌 noVNC 资产 + Rust 的 WebSocket↔TCP 桥接」，
+  - 桌面通道改为「宿主内嵌查看器 + Rust 经 SSH 连接显示程序」，
     iframe 不再加载 guest 提供的网页（STRICT-REVIEW §5.3）。
   - `tauri.conf.json` 的 CSP 收紧到实际需要的来源。
 - 4.2 的壳：活动栏、侧栏、工作区页签、状态栏盾牌、底部抽屉。
@@ -489,9 +480,8 @@ creance 的空位：VM 级隔离 × 稳定身份 × 固定出口 × 多账号 ×
 - 业务逻辑一律在 Rust 侧。界面只渲染 Rust 算好的视图模型，不在 TypeScript
   里写状态机、校验、命名、判定规则。
 - 接口类型从 Rust 生成（serde 类型转 TypeScript 声明），单一事实来源。
-- 运行时依赖保持最低：React 核心两包、xterm、noVNC，不新增。
-- 非 Rust 的部件逐个记录，能换成 Rust 的列进优化项。例如 guest 侧的
-  websockify 可以由宿主的 Rust 桥接替代，见 STRICT-REVIEW §5.3。
+- 运行时依赖保持最低：React 核心两包和 xterm，桌面解码使用 WebCodecs。
+- 非 Rust 的部件逐个记录，能换成 Rust 的列进优化项。来宾显示组件和系统依赖见 [Linux 验收](LINUX-FIRST.md#来宾桌面)。
 
 1. **安全地基只隐身不改动。** 除非是 3.1 的阻塞项且经业主同意，并走变异钉和
    夜审。涉及：fail-closed、开闸证据流、出口锚定与大陆拒绝、guest 命令只经

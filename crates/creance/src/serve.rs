@@ -6,6 +6,9 @@
 //! every action goes through the same cage-core paths the CLI uses, so the
 //! no-direct-fallback and applied-revision contracts hold.
 
+mod components;
+mod local_code;
+pub(crate) mod local_models;
 mod operations;
 
 use crate::api;
@@ -319,29 +322,27 @@ fn handle(mut stream: std::net::TcpStream, ctx: ServeCtx) {
     }
     // WebSocket 终端通道：升级握手在 route 之前接管连接。
     // 浏览器 WebSocket() 不能设自定义头——参数全走 query：
-    // /api/term?agent=<id>&cols=<n>&rows=<n>
-    // 桌面串流桥（STRICT-REVIEW §5.3 第二层）：浏览器 WS ↔ Rust 桥 ↔
-    // ssh -W 标准输入输出隧道 ↔ guest Xvnc:5900。guest 不再有 websockify/
-    // Python 面；宿主也不再起 ssh -L 监听端口。与 term 同一门禁。
-    if path.starts_with("/api/desktop-ws") && method == "GET" {
+    // /api/term?agent=<id>&cols=<n>&rows=<n>[&mcp=magpie]
+    // Same token and origin gate as the terminal. SSH runs a fixed guest helper.
+    if path.split('?').next() == Some("/api/desktop-ws") && method == "GET" {
         let query = path.split_once('?').map(|(_, q)| q).unwrap_or("");
         if ws_gate(&ctx, host, &origin, query)
             && let Some(key) = crate::term::handshake_key(&fields)
+            && let Some(instance) = desktop_target(query)
             && let Some(raw) = ws_clone
         {
-            let _ = crate::desktop::run_bridge(raw, &key, &ctx.profile);
+            let _ = crate::desktop::run_bridge(raw, &key, &ctx.profile, instance);
         }
         return;
     }
-    if path.starts_with("/api/term") && method == "GET" {
+    if path.starts_with("/api/term?") && method == "GET" {
         // WebSocket 升级与 POST 同门禁。浏览器 WebSocket() 不能设自定义头，
         // 令牌走 query——与 agent/cols/rows 参数同一通道；loopback 服务不记
         // 访问日志，query 不产生额外泄露面。无 Origin=curl/CLI 仍须带令牌。
         let query = path.split_once('?').map(|(_, q)| q).unwrap_or("");
         if ws_gate(&ctx, host, &origin, query)
             && let Some(key) = crate::term::handshake_key(&fields)
-            && let Some(agent) = query_param(query, "agent").and_then(|id| crate::agents::find(&id))
-            && agent.kind == "cli"
+            && let Some(launch) = terminal_launch(query)
         {
             let num = |name: &str, def: u16, max: u16| {
                 query_param(query, name)
@@ -351,7 +352,7 @@ fn handle(mut stream: std::net::TcpStream, ctx: ServeCtx) {
             };
             let params = crate::term::TermParams {
                 // Found where the panel looked for it (F-153).
-                launch: agent.start(),
+                launch,
                 // The same bounds as the resize frames sent later on.
                 cols: num("cols", crate::term::DEFAULT_COLS, crate::term::MAX_COLS),
                 rows: num("rows", crate::term::DEFAULT_ROWS, crate::term::MAX_ROWS),
@@ -364,17 +365,7 @@ fn handle(mut stream: std::net::TcpStream, ctx: ServeCtx) {
     }
     let chosen_root = (path == "/").then(|| root_asset(&ctx));
     let (status, content_type, payload) = route(&ctx, &method, &path, &body, chosen_root);
-    // next/desktop are fully external-script bundles; the legacy workbench
-    // still emits inline event handlers and keeps its documented transitional
-    // CSP until the React replacement owns that surface too. The same root
-    // asset chosen for the body must choose the CSP; otherwise a marker
-    // appearing between the two checks is a TOCTOU mismatch.
-    let strict_scripts = match (path.as_str(), chosen_root) {
-        ("/", Some(asset)) => asset != "index.html",
-        ("/next.html", _) | ("/desktop.html", _) => true,
-        _ => false,
-    };
-    let sec = security_headers(content_type, strict_scripts);
+    let sec = security_headers(content_type);
     let _ = stream.write_all(
         format!(
             "HTTP/1.1 {} {}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n{sec}\r\n",
@@ -395,11 +386,12 @@ fn guest_exec(
     script: &str,
     budget: Duration,
     agent_binding: Option<&(String, u64)>,
+    expected: Option<&str>,
 ) -> Result<std::process::Output, String> {
     let started = Instant::now();
     // A mutation must resolve its SSH target while the same lifecycle
     // permit protects the checked gate generation. Read-only detection and
-    // unrelated desktop launch retain their existing path.
+    // desktop launch do not require an install permit.
     let permit = if let Some(binding) = agent_binding {
         let permit = Environment::bound(&ctx.profile, &ctx.config_path)
             .and_then(|env| env.writer("agent-exec"))
@@ -412,6 +404,9 @@ fn guest_exec(
         None
     };
     let instance = running_instance(&ctx.profile)?;
+    if let Some(expected) = expected {
+        check_instance(&instance, expected)?;
+    }
     if permit
         .as_ref()
         .is_some_and(|target| target.instance != instance)
@@ -613,19 +608,24 @@ fn take(rx: &std::sync::mpsc::Receiver<Vec<u8>>, kept: &mut Vec<u8>) -> bool {
     }
 }
 
-// Last confirmed request only. The bridge detects a later loss of the guest.
-// All native applications and the browser share this single guest X session.
-static DESKTOP_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-fn set_desktop(ctx: &ServeCtx, open: bool) -> Result<(), String> {
-    let instance = running_instance(&ctx.profile)?;
-    if open {
-        crate::desktop::open_session(&ctx.profile, &instance)?;
-    } else {
-        crate::desktop::close_session(&ctx.profile, &instance)?;
+pub(crate) fn check_instance(actual: &str, expected: &str) -> Result<(), String> {
+    if actual.is_empty() || actual != expected {
+        return Err("来宾已变化，请重新检查".into());
     }
-    DESKTOP_OPEN.store(open, std::sync::atomic::Ordering::Relaxed);
     Ok(())
+}
+
+fn set_desktop(ctx: &ServeCtx, expected: &str, native: Option<bool>) -> Result<(), String> {
+    let instance = running_instance(&ctx.profile)?;
+    check_instance(&instance, expected)?;
+    match native {
+        Some(native) => crate::desktop::open_session(
+            &ctx.profile,
+            &instance,
+            crate::desktop::Client::Workbench { native },
+        ),
+        None => crate::desktop::close_session(&ctx.profile, &instance),
+    }
 }
 
 pub(crate) fn running_instance(profile: &str) -> Result<String, String> {
@@ -699,6 +699,14 @@ fn token_matches(given: &str, token: &str) -> bool {
 
 /// One parameter of a query string, as sent — nothing is decoded; the only
 /// value read this way that is secret is a hex token.
+// Instance names generated by vmname are URL-safe. Never select an
+// arbitrary instance from the query. Only compare it with the running one.
+fn desktop_target(query: &str) -> Option<&str> {
+    let mut names = query.split('&').filter_map(|p| p.strip_prefix("instance="));
+    let name = names.next()?;
+    (!name.is_empty() && names.next().is_none()).then_some(name)
+}
+
 fn query_param(query: &str, name: &str) -> Option<String> {
     query.split('&').find_map(|p| {
         p.split_once('=')
@@ -707,12 +715,39 @@ fn query_param(query: &str, name: &str) -> Option<String> {
     })
 }
 
+/// The query selects a registered CLI and, optionally, its fixed guest
+/// Magpie profile. Reject ambiguous choices before opening a terminal.
+fn terminal_launch(query: &str) -> Option<String> {
+    let mut id = None;
+    let mut mcp = None;
+    for param in query.split('&') {
+        let (key, value) = param.split_once('=')?;
+        match key {
+            "agent" if id.is_none() => id = Some(value),
+            "mcp" if mcp.is_none() => mcp = Some(value),
+            "token" | "cols" | "rows" => (),
+            _ => return None,
+        }
+    }
+    let agent = crate::agents::find(id?)?;
+    if agent.kind != "cli" {
+        return None;
+    }
+    match mcp {
+        None => Some(agent.start()),
+        Some("magpie") => agent.start_with_magpie(),
+        _ => None,
+    }
+}
+
 /// Mutation, detailed security reports and private operation history use
 /// the same loopback Host, Origin and token gate.
 fn token_required(method: &str, path: &str) -> bool {
     let path = path.split('?').next().unwrap_or(path);
     method == "POST"
-        || (method == "GET" && (path == "/api/security-check" || operations::matches(path)))
+        || (method == "GET"
+            && (matches!(path, "/api/security-check" | "/api/desktop/status")
+                || operations::matches(path)))
 }
 
 /// The WebSocket channels use a query token because a browser WebSocket
@@ -937,46 +972,123 @@ fn route(
                 Err(e) => (409, api::error_json(e)),
             }
         }),
+        ("POST", "/api/desktop/components") => {
+            typed_action::<serde_json::Value>(body, |v| components::check(ctx, v))
+        }
+        ("POST", "/api/desktop/components/update") => {
+            // Serde structs also accept positional arrays. Require named
+            // fields and let the typed decoder reject duplicates.
+            if !body.trim_ascii_start().starts_with(b"{") {
+                return api_bytes(400, &api::error_json("请提交检查时的组件版本"));
+            }
+            typed_action::<api::DesktopUpdateRequest>(body, |v| components::update(ctx, v))
+        }
         ("POST", "/api/desktop/open") => {
-            typed_action::<serde_json::Value>(body, |_v| match set_desktop(ctx, true) {
-                // The same-origin bridge needs no host forwarding port.
-                Ok(()) => (
-                    200,
-                    api::json(&api::DesktopOpenResponse { ok: true, port: 0 }),
-                ),
-                Err(e) => (409, api::error_json(e)),
+            typed_action::<api::DesktopOpenRequest>(body, |request| {
+                match set_desktop(ctx, &request.instance, Some(request.native)) {
+                    // The same-origin bridge needs no host forwarding port.
+                    Ok(()) => (
+                        200,
+                        api::json(&api::DesktopOpenResponse { ok: true, port: 0 }),
+                    ),
+                    Err(e) => (409, api::error_json(e)),
+                }
             })
         }
-        ("POST", "/api/agents/launch-desktop") => typed_action::<api::AgentIdRequest>(body, |v| {
-            let Some(agent) = crate::agents::find(&v.id) else {
-                return (404, api::error_json("unknown agent"));
-            };
-            let Some(script) = agent.desktop_script() else {
-                return (400, api::error_json("此入口不是桌面应用"));
-            };
-            match guest_exec(ctx, &script, GUEST_EXEC_BUDGET, None) {
-                Ok(out) if out.status.success() && out.stdout == b"dispatched\n" => {
-                    (200, api::json(&api::OkResponse { ok: true }))
+        ("POST", "/api/agents/launch-desktop") => {
+            typed_action::<api::DesktopLaunchRequest>(body, |v| {
+                let Some(agent) = crate::agents::find(&v.id) else {
+                    return (404, api::error_json("unknown agent"));
+                };
+                let Some(script) = agent.desktop_script() else {
+                    return (400, api::error_json("此入口不是桌面应用"));
+                };
+                match guest_exec(ctx, &script, GUEST_EXEC_BUDGET, None, Some(&v.instance)) {
+                    Ok(out) if out.status.success() && out.stdout == b"dispatched\n" => {
+                        (200, api::json(&api::OkResponse { ok: true }))
+                    }
+                    Ok(_) => (
+                        409,
+                        api::error_json("未确认启动，请检查来宾桌面、应用及图形依赖"),
+                    ),
+                    Err(e) => (409, api::error_json(e)),
                 }
-                Ok(_) => (
-                    409,
-                    api::error_json("未确认启动，请检查来宾桌面、应用及图形依赖"),
-                ),
+            })
+        }
+        ("POST", "/api/desktop/close") => typed_action::<api::DesktopCloseRequest>(body, |v| {
+            match set_desktop(ctx, &v.instance, None) {
+                Ok(()) => (200, api::json(&api::OkResponse { ok: true })),
                 Err(e) => (409, api::error_json(e)),
             }
         }),
-        ("POST", "/api/desktop/close") => {
-            typed_action::<serde_json::Value>(body, |_v| match set_desktop(ctx, false) {
-                Ok(()) => (200, api::json(&api::OkResponse { ok: true })),
-                Err(e) => (409, api::error_json(e)),
+        ("GET", "/api/desktop/status") => {
+            let (status, value) = components::session(ctx);
+            api_bytes(status, &value)
+        }
+        ("POST", "/api/magpie/summary") => {
+            // Deliberately no URL, credentials, provider or period parameters.
+            // As with every POST, handle() has checked the loopback token.
+            if !body.is_empty()
+                && !serde_json::from_slice::<serde_json::Value>(body)
+                    .is_ok_and(|v| v.as_object().is_some_and(|fields| fields.is_empty()))
+            {
+                return api_bytes(400, &api::error_json("此操作不接受参数"));
+            }
+            api_bytes(200, &crate::magpie::summary())
+        }
+        ("POST", "/api/local-models/code") => typed_action::<api::LocalCodeRequest>(body, |req| {
+            if body.trim_ascii_start().first() != Some(&b'{') {
+                return (400, api::error_json("编程请求格式错误"));
+            }
+            local_code::run(ctx, req)
+        }),
+        ("POST", "/api/local-models/adopt") => typed_action::<api::CodeAdoptRequest>(body, |req| {
+            if body.trim_ascii_start().first() != Some(&b'{') {
+                return (400, api::error_json("采纳请求格式错误"));
+            }
+            local_code::adopt(ctx, req)
+        }),
+        ("POST", "/api/local-models/host/status" | "/api/local-models/host/verify") => {
+            typed_action::<serde_json::Value>(body, |v| {
+                if !v.as_object().is_some_and(|m| m.is_empty()) {
+                    return (400, api::error_json("主机检查不接受参数"));
+                }
+                if path == "/api/local-models/host/verify" {
+                    local_code::review_weight()
+                } else {
+                    local_code::host(None)
+                }
             })
         }
-        ("GET", "/api/desktop/status") => api_bytes(
-            200,
-            &api::DesktopStatusResponse {
-                open: DESKTOP_OPEN.load(std::sync::atomic::Ordering::Relaxed),
-            },
-        ),
+        ("POST", "/api/local-models/host/install") => {
+            if !body.trim_ascii_start().starts_with(b"{") {
+                return api_bytes(400, &api::error_json("主机下载请求格式错误"));
+            }
+            typed_action::<api::HostInstallRequest>(body, |req| local_code::host(Some(req)))
+        }
+        ("POST", "/api/local-models/status") => typed_action::<serde_json::Value>(body, |v| {
+            if !v.as_object().is_some_and(|m| m.is_empty()) {
+                return (400, api::error_json("模型检查不接受参数"));
+            }
+            local_models::run(ctx, "status", "")
+        }),
+        ("POST", "/api/local-models/install" | "/api/local-models/select") => {
+            typed_action::<api::LocalModelRequest>(body, |request| {
+                // Serde also accepts a positional sequence for a struct.
+                if body.trim_ascii_start().first() != Some(&b'{') {
+                    return (400, api::error_json("模型请求格式错误"));
+                }
+                local_models::run(
+                    ctx,
+                    if path.ends_with("/install") {
+                        "install"
+                    } else {
+                        "select"
+                    },
+                    &request.id,
+                )
+            })
+        }
         ("GET", "/api/agents") => api_bytes(
             200,
             &crate::agents::REGISTRY
@@ -995,7 +1107,7 @@ fn route(
             let Some(agent) = crate::agents::find(&v.id) else {
                 return (404, api::error_json("unknown agent"));
             };
-            match guest_exec(ctx, &agent.detect_script(), GUEST_EXEC_BUDGET, None) {
+            match guest_exec(ctx, &agent.detect_script(), GUEST_EXEC_BUDGET, None, None) {
                 Ok(out) if !matches!(out.status.code(), Some(0 | 1)) => {
                     (409, api::error_json("无法确认安装状态，请检查环境后重试"))
                 }
@@ -1038,7 +1150,7 @@ fn route(
                 } else {
                     agent.install_script()
                 };
-                match guest_exec(ctx, &script, AGENT_INSTALL_BUDGET, Some(&binding)) {
+                match guest_exec(ctx, &script, AGENT_INSTALL_BUDGET, Some(&binding), None) {
                     Ok(out) if out.status.success() => {
                         // Do not lock the environment for a 15-minute download.
                         // Serialize only the audit with profile replacement.
@@ -1050,20 +1162,17 @@ fn route(
                         if install_binding(ctx).as_ref() != Some(&binding) {
                             return (409, api::error_json("环境或网络已变化，请重新检查安装状态"));
                         }
-                        if agent.kind == "desktop" {
-                            // The CLI toolchain audit doesn't measure native applications.
-                            // The same authenticated shell must have resolved the executable.
-                            if out.stdout != format!("ready {}\n", agent.id).as_bytes() {
-                                return (409, api::error_json("未确认桌面安装结果，请重新检查"));
-                            }
-                            return (200, api::json(&api::OkResponse { ok: true }));
+                        // The same authenticated guest shell checks the selected
+                        // executable under the install lock. The system audit
+                        // below only refreshes the environment's cached status.
+                        if !updating && out.stdout != format!("ready {}\n", agent.id).as_bytes() {
+                            return (409, api::error_json("未确认安装结果，请重新检查"));
                         }
                         let instance = target.instance.clone();
-                        let confirmed = crate::toolchain::refresh(&ctx.profile, &instance)
-                            .is_ok_and(|missing| {
-                                !missing.agents.iter().any(|cmd| cmd == agent.launch)
-                            });
-                        if !confirmed || install_binding(ctx).as_ref() != Some(&binding) {
+                        if (agent.kind != "desktop"
+                            && crate::toolchain::refresh(&ctx.profile, &instance).is_err())
+                            || install_binding(ctx).as_ref() != Some(&binding)
+                        {
                             return (409, api::error_json("无法确认安装后的环境状态，请重新检查"));
                         }
                         if updating {
@@ -1206,6 +1315,7 @@ fn route(
                     200,
                     api::json(&api::RefreshResponse {
                         ok: true,
+                        status: outcome.status(),
                         refreshed: outcome.refreshed,
                         failed: outcome
                             .failed
@@ -2450,25 +2560,17 @@ fn reason(status: u16) -> &'static str {
 }
 
 /// 安全响应头（STRICT-REVIEW §5.3 第三层）。CSP 只对 HTML 载荷下发；
-/// legacy 冻结 UI 依赖内联事件处理（在替换流程上——DESIGN-SPEC §2 的
-/// 反模式清单即其罪状），unsafe-inline 只保留给 legacy；next/desktop
-/// 已无内联脚本，直接走严格 script-src。frame-ancestors 'self'：工作台
-/// 自身 iframe 内嵌 desktop.html 是同源框架，跨站框架嵌入被拒绝。
-fn security_headers(content_type: &str, strict_scripts: bool) -> String {
+/// 所有页面只允许同源外部脚本。工作台可嵌入同源来宾桌面查看器。
+fn security_headers(content_type: &str) -> String {
     let mut out =
         String::from("X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n");
     if content_type.starts_with("application/json") {
         out.push_str("Cache-Control: no-store\r\n");
     }
     if content_type.starts_with("text/html") {
-        let script_src = if strict_scripts {
-            "script-src 'self'"
-        } else {
-            "script-src 'self' 'unsafe-inline'"
-        };
-        out.push_str(&format!(
-            "Cache-Control: no-store\r\nContent-Security-Policy: default-src 'self'; {script_src}; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'\r\n"
-        ));
+        out.push_str(
+            "Cache-Control: no-store\r\nContent-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'\r\n",
+        );
     }
     out
 }
@@ -2718,7 +2820,9 @@ mod tests {
             budgeted, 3,
             "launch, detect and install each reach the guest once"
         );
-        assert!(prod.contains("guest_exec(ctx, &script, AGENT_INSTALL_BUDGET, Some(&binding))"));
+        assert!(
+            prod.contains("guest_exec(ctx, &script, AGENT_INSTALL_BUDGET, Some(&binding), None)")
+        );
         assert!(prod.contains("let _ = child.kill();"));
     }
 
@@ -2769,7 +2873,7 @@ mod tests {
         for path in ["/api/operations", "/api/operations/stop/1?x=1"] {
             assert!(token_required("GET", path));
         }
-        assert!(security_headers("application/json", false).contains("no-store"));
+        assert!(security_headers("application/json").contains("no-store"));
         assert_eq!(
             operation_get(&ctx, "/api/operations", 200),
             json!({"operations":[]})
@@ -3091,6 +3195,37 @@ mod tests {
         let mut buf = String::new();
         let _ = c.read_to_string(&mut buf);
         buf
+    }
+
+    #[test]
+    fn terminal_launch_only_accepts_explicit_guest_magpie_for_supported_clis() {
+        for a in crate::agents::REGISTRY {
+            let query = format!("agent={}&cols=80&rows=24&token=abc", a.id);
+            assert_eq!(
+                terminal_launch(&query),
+                (a.kind == "cli").then(|| a.start())
+            );
+            let magpie = terminal_launch(&format!("mcp=magpie&{query}"));
+            if matches!(a.id, "claude-code" | "codex") {
+                assert_eq!(magpie.unwrap(), a.start_with_magpie().unwrap());
+            } else {
+                assert!(magpie.is_none(), "{}", a.id);
+            }
+        }
+        for query in [
+            "mcp=magpie",
+            "agent=unknown&mcp=magpie",
+            "agent=codex&mcp",
+            "agent=codex&mcp=",
+            "agent=codex&mcp=http://example.invalid",
+            "agent=codex&mcp=magpie%20echo",
+            "agent=codex&mcp=magpie;echo",
+            "agent=claude-code&mcp=magpie&mcp=magpie",
+            "agent=codex&mcp=magpie&agent=terminal",
+            "agent=codex&mcp=magpie&url=http://example.invalid",
+        ] {
+            assert!(terminal_launch(query).is_none(), "{query}");
+        }
     }
 
     #[test]
@@ -3803,7 +3938,7 @@ mod tests {
         .unwrap();
         std::fs::write(
             creance_vm::paths::join(&state, "toolchain-missing"),
-            b"missing creance-egress\n",
+            b"missing creance-egress\ncreance-toolchain-audit v2\n",
         )
         .unwrap();
         created_instance(&ctx);
@@ -3955,31 +4090,312 @@ mod tests {
     }
 
     #[test]
+    fn desktop_reconnect_requires_one_matching_running_instance() {
+        for query in ["token=abc", "instance=", "instance=a&instance=b"] {
+            assert_eq!(desktop_target(query), None);
+        }
+        let expected = desktop_target("token=abc&instance=guest-a").unwrap();
+        assert!(check_instance("guest-a", expected).is_ok());
+        assert!(check_instance("guest-b", expected).is_err());
+        assert!(check_instance("", "").is_err());
+    }
+
+    #[test]
     fn closing_an_unavailable_guest_cannot_acknowledge_shutdown() {
         let (profile, ctx) = own_ctx("desktop-close");
-        let (code, result) = posted(&ctx, "/api/desktop/close", "{}");
+        for (path, old) in [
+            ("/api/desktop/close", "{}"),
+            ("/api/desktop/open", r#"{"native":true}"#),
+            ("/api/agents/launch-desktop", r#"{"id":"opencode-desktop"}"#),
+        ] {
+            assert_eq!(posted(&ctx, path, old).0, 400, "{path}");
+        }
+        let (code, result) = posted(&ctx, "/api/desktop/close", r#"{"instance":"guest"}"#);
         assert_eq!(code, 409);
         assert_ne!(result["ok"], true);
         std::fs::remove_dir_all(profile).unwrap();
     }
 
     #[test]
+    fn local_code_accepts_bounded_file_sets_and_checks_adoption() {
+        let (profile, ctx) = own_ctx("local-code");
+        let path = "/api/local-models/code";
+        for payload in [
+            r#" ["qa",["a.py"],"fix"]"#,
+            r#"{"instance":"qa","file":"a.py","task":"fix"}"#,
+            r#"{"instance":"qa","files":["a.py"],"task":" "}"#,
+            r#"{"instance":"qa","files":["a.py"],"task":"fix","url":"http://localhost"}"#,
+            r#"{"instance":"qa","files":[],"task":"fix","task":"other"}"#,
+            r#"{"instance":"qa","files":[],"task":"bad\u0000"}"#,
+            r#"{"instance":"","files":[],"task":"fix"}"#,
+            r#"{"files":[],"task":"fix"}"#,
+            &serde_json::json!({"instance":"qa","files":[],"task":"x".repeat(1501)}).to_string(),
+        ] {
+            assert_eq!(posted(&ctx, path, payload).0, 400);
+        }
+        for (files, code) in [
+            (vec![], 409),
+            (vec!["Main_v2-1.py"], 409),
+            (vec!["a.py", "b.py", "c.py", "d.py"], 409),
+            (vec!["-a.py"], 400),
+            (vec![""], 400),
+            (vec!["../mine.py"], 400),
+            (vec!["b.sh"], 400),
+            (vec!["a.py", "a.py"], 400),
+            (vec!["a.py", "b.py", "c.py", "d.py", "e.py"], 400),
+            (vec![&format!("{}.py", "x".repeat(62))], 400),
+        ] {
+            let req = serde_json::json!({"instance":"qa","files":files,"task":"fix 'quotes'"});
+            assert_eq!(posted(&ctx, path, &req.to_string()).0, code);
+        }
+        let adopt = "/api/local-models/adopt";
+        let request = serde_json::json!({"instance":"qa","folder":"~/Creance/proposal-0123456789abcdef12345678","name":"a.py","sha256":"b".repeat(64)});
+        assert_eq!(posted(&ctx, adopt, &request.to_string()).0, 409);
+        for (field, value) in [
+            ("instance", " "),
+            ("folder", "../oops"),
+            ("name", "../bad.py"),
+            ("sha256", "bad"),
+            ("url", "extra"),
+        ] {
+            let mut bad = request.clone();
+            bad[field] = value.into();
+            assert_eq!(posted(&ctx, adopt, &bad.to_string()).0, 400);
+        }
+        for op in [
+            "host/status",
+            "host/install",
+            "host/verify",
+            "adopt",
+            "code",
+        ] {
+            let url = format!("/api/local-models/{op}");
+            assert!(token_required("POST", &url));
+            assert_eq!(route(&ctx, "GET", &url, &[], None).0, 404);
+            for bad in [
+                "[]",
+                r#"{"path":"/tmp"}"#,
+                r#"{"url":"https://example.org"}"#,
+                "null",
+            ] {
+                assert_eq!(posted(&ctx, &url, bad).0, 400);
+            }
+        }
+        std::fs::remove_dir_all(profile).unwrap();
+    }
+
+    #[test]
+    fn host_install_requires_explicit_route_and_only_a_loopback_port() {
+        let (profile, ctx) = own_ctx("host-route");
+        let path = "/api/local-models/host/install";
+        for invalid in [
+            "{}",
+            r#"{"route":"direct","port":7777}"#,
+            r#"{"route":"direct","route":"loopback","port":7777}"#,
+            r#"{"route":"loopback","url":"https://invalid","port":7777}"#,
+            r#"{"route":"loopback","port":7777,"port":8888}"#,
+            r#"{"route":"loopback","port":7777,"host":"127.0.0.2"}"#,
+            r#"{"route":"loopback","port":"7777"}"#,
+            r#"{"route":"loopback","port":0}"#,
+            r#"{"route":"loopback","port":-1}"#,
+            r#"{"route":"loopback","port":1.5}"#,
+            r#"{"route":"loopback","port":65536}"#,
+            r#"{"route":"loopback"}"#,
+            r#"{"route":"auto"}"#,
+        ] {
+            // Reject malformed input before touching a real installer.
+            assert!(
+                serde_json::from_str::<api::HostInstallRequest>(invalid).is_err(),
+                "{invalid}"
+            );
+            assert_eq!(posted(&ctx, path, invalid).0, 400);
+        }
+        // Serde also accepts positional sequences, excluded at the HTTP boundary.
+        assert_eq!(posted(&ctx, path, r#"["loopback",7777]"#).0, 400);
+        for payload in [
+            r#"{"route":"direct"}"#,
+            r#"{"route":"loopback","port":1}"#,
+            r#"{"route":"loopback","port":65535}"#,
+        ] {
+            let req: api::HostInstallRequest = serde_json::from_str(payload).unwrap();
+            assert_eq!(serde_json::to_string(&req).unwrap(), payload);
+            assert_eq!(
+                posted(&ctx, "/api/local-models/host/status", payload).0,
+                400
+            );
+        }
+        std::fs::remove_dir_all(profile).unwrap();
+    }
+
+    #[test]
+    fn local_models_reject_custom_endpoints_and_require_live_guest_and_gate() {
+        let (profile, ctx) = own_ctx("local-models");
+        for op in ["status", "install", "select"] {
+            let path = format!("/api/local-models/{op}");
+            assert!(token_required("POST", &path));
+            assert_eq!(route(&ctx, "GET", &path, &[], None).0, 404);
+            for body in [
+                r#"{"id":"qwen2.5:7b-instruct","url":"http://localhost"}"#,
+                r#"{"id":"../../other"}"#,
+                r#"{"id":"cloud","id":"qwen2.5:7b-instruct"}"#,
+                r#"{"id":"cloud"}"#,
+                "null",
+                "[]",
+                r#"["qwen2.5:7b-instruct"]"#,
+            ] {
+                assert_eq!(posted(&ctx, &path, body).0, 400, "{path} {body}");
+            }
+            let valid = if op == "status" {
+                "{}"
+            } else {
+                r#"{"id":"qwen2.5:7b-instruct"}"#
+            };
+            assert_eq!(posted(&ctx, &path, valid).0, 409);
+        }
+        assert_eq!(
+            posted(&ctx, "/api/local-models/install", r#"{"id":""}"#).0,
+            400
+        );
+        assert_eq!(
+            posted(&ctx, "/api/local-models/select", r#"{"id":""}"#).0,
+            409
+        );
+        std::fs::remove_dir_all(profile).unwrap();
+    }
+
+    #[test]
+    fn local_models_only_modify_managed_opencode_launchers() {
+        for agent in crate::agents::REGISTRY {
+            let script = agent.desktop_script().unwrap_or_else(|| agent.start());
+            assert_eq!(
+                script.contains("OPENCODE_DISABLE_FREE_MODELS"),
+                matches!(agent.id, "opencode" | "opencode-desktop"),
+                "{}",
+                agent.id
+            );
+            if agent.id == "opencode" || agent.id == "opencode-desktop" {
+                assert!(
+                    script.contains("XDG_CONFIG_HOME")
+                        && script.contains("OPENCODE_CONFIG_PROJECT_DISABLE")
+                );
+                assert!(script.contains("/creance/models/selected"));
+            }
+        }
+    }
+
+    #[test]
+    fn desktop_component_actions_reject_overrides_and_need_a_running_guest() {
+        let (profile, ctx) = own_ctx("desktop-components");
+        for path in ["/api/desktop/components", "/api/desktop/components/update"] {
+            assert!(token_required("POST", path));
+            assert_eq!(route(&ctx, "GET", path, &[], None).0, 404);
+            for body in [
+                r#"{"path":"other"}"#,
+                r#"{"revision":"abc","command":"override"}"#,
+                r#"["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]"#,
+                "null",
+                "[]",
+            ] {
+                assert_eq!(posted(&ctx, path, body).0, 400);
+            }
+        }
+        assert_eq!(posted(&ctx, "/api/desktop/components", "{}").0, 409);
+        assert_eq!(posted(&ctx, "/api/desktop/components/update", "{}").0, 400);
+        assert_eq!(
+            posted(
+                &ctx,
+                "/api/desktop/components/update",
+                r#"{"revision":"abc"}"#
+            )
+            .0,
+            400
+        );
+        std::fs::remove_dir_all(profile).unwrap();
+    }
+
+    #[test]
+    fn desktop_status_is_private_and_never_guesses_from_daemon_memory() {
+        let (profile, ctx) = own_ctx("desktop-resume");
+        let path = "/api/desktop/status";
+        assert!(token_required("GET", path));
+        assert!(token_required("GET", "/api/desktop/status?old=1"));
+        assert_eq!(route(&ctx, "GET", path, &[], None).0, 409);
+        std::fs::remove_dir_all(profile).unwrap();
+    }
+
+    #[test]
+    fn desktop_open_validates_mode_before_contacting_a_guest() {
+        let (profile, ctx) = own_ctx("desktop-mode");
+        let path = "/api/desktop/open";
+        let web: api::DesktopOpenRequest = serde_json::from_str(r#"{"instance":"guest"}"#).unwrap();
+        assert!(!web.native);
+        for body in [
+            r#"{"instance":"guest"}"#,
+            r#"{"instance":"guest","native":true}"#,
+            r#"{"instance":"guest","native":false}"#,
+        ] {
+            assert_eq!(posted(&ctx, path, body).0, 409);
+        }
+        for body in [
+            r#"{"instance":"guest","native":"private-value"}"#,
+            "null",
+            r#"{"instance":"guest","native":0}"#,
+        ] {
+            let (code, value) = posted(&ctx, path, body);
+            assert_eq!(code, 400);
+            assert!(!value.to_string().contains("private-value"));
+        }
+        std::fs::remove_dir_all(profile).unwrap();
+    }
+
+    #[test]
+    fn magpie_summary_needs_a_token_and_accepts_no_parameters() {
+        let ctx = test_ctx();
+        let path = "/api/magpie/summary";
+        assert!(token_required("POST", path));
+        assert_eq!(route(&ctx, "GET", path, &[], None).0, 404);
+        assert_eq!(posted(&ctx, &format!("{path}?period=all"), "{}").0, 404);
+        for body in [
+            r#"{"url":"private-value"}"#,
+            r#"{"period":"all"}"#,
+            "null",
+            "[]",
+            "{",
+        ] {
+            let (code, value) = posted(&ctx, path, body);
+            assert_eq!(code, 400);
+            assert!(!value.to_string().contains("private-value"));
+        }
+        let response = roundtrip(&format!(
+            "POST {path} HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\n{{}}"
+        ));
+        assert!(response.starts_with("HTTP/1.1 403"));
+        assert!(ctx.events.lock().unwrap().is_empty());
+    }
+
+    #[test]
     fn desktop_launch_rejects_other_channels_before_touching_the_guest() {
         let (profile, ctx) = own_ctx("agent-channels");
         let path = "/api/agents/launch-desktop";
-        for id in ["terminal", "kiro", "browser", "opencode", "aider", "goose"] {
-            let body = serde_json::json!({"id": id}).to_string();
+        for id in [
+            "terminal", "kiro", "browser", "opencode", "aider", "goose", "copilot",
+        ] {
+            let body = serde_json::json!({"id": id, "instance":"guest"}).to_string();
             assert_eq!(posted(&ctx, path, &body).0, 400, "{id}");
         }
-        assert_eq!(posted(&ctx, path, r#"{"id":"unknown"}"#).0, 404);
+        assert_eq!(
+            posted(&ctx, path, r#"{"id":"unknown","instance":"guest"}"#).0,
+            404
+        );
         for id in [
             "claude-desktop",
             "chatgpt",
             "opencode-desktop",
             "antigravity",
         ] {
-            let body = serde_json::json!({"id": id}).to_string();
+            let body = serde_json::json!({"id": id, "instance":"guest"}).to_string();
             assert_eq!(posted(&ctx, path, &body).0, 409, "{id}");
+            let body = serde_json::json!({"id": id}).to_string();
             let (code, result) = posted(&ctx, "/api/agents/install", &body);
             assert_eq!(code, 409);
             let reason = result["error"].as_str().unwrap();
@@ -3993,7 +4409,12 @@ mod tests {
             );
             let (code, result) = posted(&ctx, "/api/agents/update", &body);
             assert_eq!(code, 409);
-            assert!(result["error"].as_str().unwrap().contains("不支持"));
+            let expected = if matches!(id, "claude-desktop" | "chatgpt") {
+                "网络尚未确认"
+            } else {
+                "不支持"
+            };
+            assert!(result["error"].as_str().unwrap().contains(expected));
         }
         std::fs::remove_dir_all(profile).unwrap();
     }
@@ -4007,7 +4428,7 @@ mod tests {
         assert_eq!(rows, crate::agents::registry_json());
         let rows = rows.as_array().unwrap();
         assert_eq!(rows.iter().filter(|a| a["kind"] == "desktop").count(), 4);
-        assert_eq!(rows.iter().filter(|a| a["updatable"] == true).count(), 7);
+        assert_eq!(rows.iter().filter(|a| a["updatable"] == true).count(), 10);
         for a in rows {
             let cli = a["kind"] == "cli" && a["id"] != "terminal";
             let native = matches!(
@@ -4015,7 +4436,10 @@ mod tests {
                 Some("claude-desktop" | "chatgpt" | "opencode-desktop")
             );
             assert_eq!(a["installable"], cli || native);
-            assert_eq!(a["updatable"], cli);
+            assert_eq!(
+                a["updatable"],
+                cli || matches!(a["id"].as_str(), Some("claude-desktop" | "chatgpt"))
+            );
         }
         std::fs::remove_dir_all(profile).unwrap();
     }
@@ -4171,6 +4595,7 @@ mod tests {
         let (code, v) = posted(&ctx, "/api/proxy/refresh", "{}");
         assert_eq!(code, 200, "{v}");
         assert_eq!(v["refreshed"], 0);
+        assert_eq!(v["status"], "no_sources");
         assert_eq!(v["failed"].as_array().unwrap().len(), 0);
         // A source that cannot be fetched is named with why; the store keeps
         // what it had.
@@ -4180,6 +4605,7 @@ mod tests {
         let (code, v) = posted(&ctx, "/api/proxy/refresh", "");
         assert_eq!(code, 200, "{v}");
         assert_eq!(v["ok"], true);
+        assert_eq!(v["status"], "failed");
         assert_eq!(v["refreshed"], 0);
         let failed = v["failed"].as_array().unwrap();
         assert_eq!(failed.len(), 1);
@@ -4922,7 +5348,7 @@ mod tests {
             v["config_error"]
                 .as_str()
                 .unwrap()
-                .contains("invalid cage JSON")
+                .contains("invalid Creance JSON")
         );
 
         let (status, _, body) = route(&ctx, "POST", "/api/config-reset", b"{}", None);
@@ -5470,22 +5896,14 @@ mod tests {
                 "missing security header {needle} in {r}"
             );
         }
-        // The scratch profile has no config, so / is the next first-run shell:
-        // strict script CSP. The frozen legacy surface remains the one documented
-        // transitional exception until React replaces it.
-        let csp = r.to_ascii_lowercase();
-        assert!(csp.contains("script-src 'self'"), "strict CSP missing: {r}");
-        assert!(
-            !csp.contains("script-src 'self' 'unsafe-inline'"),
-            "first-run must not allow inline scripts: {r}"
-        );
-        let legacy = roundtrip("GET /index.html HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
-        assert!(
-            legacy
-                .to_ascii_lowercase()
-                .contains("script-src 'self' 'unsafe-inline'"),
-            "legacy transitional CSP missing: {legacy}"
-        );
+        for page in ["/", "/index.html", "/desktop.html", "/next.html"] {
+            let response = roundtrip(&format!("GET {page} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"));
+            let headers = response.split("\r\n\r\n").next().unwrap().to_lowercase();
+            assert!(
+                headers.contains("script-src 'self';"),
+                "{page} must only allow same-origin scripts"
+            );
+        }
         // JSON 载荷不纳 CSP，但 nosniff 与 referrer 必须在。
         let j = roundtrip("GET /api/status HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
         assert!(

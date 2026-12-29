@@ -230,7 +230,7 @@ def apt_package(name, arch, release, index, now):
         if field(pkg, "Package") != name or field(pkg, "Architecture") != arch:
             continue
         version = field(pkg, "Version")
-        if not re.fullmatch(r"[0-9]{1,10}\.[0-9]{1,10}\.[0-9]{1,10}", version):
+        if not re.fullmatch(VERSION, version):
             continue
         number = tuple(map(int, version.split(".")))
         if number < floor:
@@ -334,22 +334,50 @@ def sync_directory(path):
         os.close(fd)
 
 
-def publish(staged, live):
-    # Both are on the same filesystem, under a service-only directory
-    # protected by the install lock. Even an empty existing tree is reserved.
-    require(not os.path.lexists(live), "已有安装目录，请检查后再试")
+VERSION = r"[0-9]{1,10}\.[0-9]{1,10}\.[0-9]{1,10}"
+
+
+def read_version(live):
+    record = live / ".creance-version"
+    info = record.lstat() if record.exists() else None
+    require(info and stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid()
+            and not info.st_mode & 0o022 and info.st_size <= 33,
+            "无法确认受管版本，保留现有安装")
+    version = record.read_bytes().decode("ascii", "replace")
+    require(re.fullmatch(VERSION + r"\n", version), "安装记录无效，保留现有安装")
+    return version[:-1]
+
+
+def exchange(staged, live):
+    # RENAME_EXCHANGE switches two non-empty directories in one syscall.
+    # Unsupported filesystems must fail before the current tree is changed.
+    swap = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
+    require(swap is not None, "来宾暂不支持原子更新")
+    at_fdcwd, rename_exchange = -100, 2
+    if swap(at_fdcwd, os.fsencode(staged), at_fdcwd, os.fsencode(live), rename_exchange):
+        raise Refused("无法原子切换应用，已保留原版本")
+
+
+def publish(staged, live, update):
+    if not update:
+        require(not os.path.lexists(live), "已有安装目录，请检查后再试")
     for folder, _, _ in os.walk(staged, topdown=False):
         sync_directory(folder)
-    os.rename(staged, live)
+    if update:
+        exchange(staged, live)
+    else:
+        os.rename(staged, live)
     try:
         sync_directory(live.parent)
+        sync_directory(staged.parent)
     except OSError:
         # The published app may already be in use. Never undo the rename.
-        raise Refused("安装目录已发布，落盘未确认，请重新检查") from None
+        raise Refused("应用已切换，落盘未确认，请重新检查") from None
 
 
-def install(name, root):
+def install(name, root, *, update=False):
     require(name in PROGRAMS, "不支持此桌面客户端")
+    require(not update or name in APT, "此应用不支持在线更新")
     arch = architecture()
     live = root / name
     with (root / ".lock").open("a") as lock:
@@ -368,17 +396,27 @@ def install(name, root):
                     and all(not (live / p).is_symlink() and (live / p).is_file() and
                         os.access(live / p, os.X_OK) for p in PROGRAMS[name]),
                     "已有目录不完整，已保留原文件")
-            return
+            if not update:
+                return
+            before = read_version(live)
+        else:
+            require(not update, "应用尚未安装，无法更新")
         if name == "opencode-desktop":
             # The native window backend loads XKB dynamically, outside ldd.
             try:
                 ctypes.CDLL("libxkbcommon-x11.so.0")
             except OSError:
                 raise Refused("来宾缺少 X11 键盘运行库 libxkbcommon-x11-0") from None
-        with tempfile.TemporaryDirectory(dir=root, prefix=".stage-") as temp:
+        with tempfile.TemporaryDirectory(dir=root, prefix=".stage-", ignore_cleanup_errors=True) as temp:
             work = Path(temp)
             deadline = time.monotonic() + DOWNLOAD_SECONDS
             pkg = resolve(name, arch, work)
+            if update:
+                current = tuple(map(int, before.split(".")))
+                latest = tuple(map(int, pkg.version.split(".")))
+                require(latest >= current, "签名版本较旧，拒绝降级")
+                if latest == current:
+                    return before, before
             cache = resume_directory(root, name, arch, pkg)
             deb = work / "desktop.deb"
             assemble_package(pkg, deb, cache, deadline)
@@ -390,12 +428,20 @@ def install(name, root):
             staged = work / "app"
             staged.mkdir()
             unpack(deb, staged, name, pkg.version, arch)
-            # Commit once, after every fallible content and layout check.
+            # The receipt is owned by the installer, alongside the verified
+            # program and outside the directories imported from the package.
+            with (staged / ".creance-version").open("xb") as record:
+                os.fchmod(record.fileno(), 0o644)
+                record.write((pkg.version + "\n").encode("ascii"))
+                record.flush()
+                os.fsync(record.fileno())
             deb.unlink()
-            publish(staged, live)
+            publish(staged, live, update)
             # Keep recoverable bytes until the rename and directory sync succeed.
             # Cleanup failure must not turn a committed install into a retry.
             shutil.rmtree(cache, ignore_errors=True)
+            if update:
+                return before, read_version(live)
 
 
 def serve():
@@ -404,9 +450,14 @@ def serve():
         try:
             request = connection.makefile("rb").readline(64)
             require(request.endswith(b"\n"), "请求不完整")
-            name = request[:-1].decode("ascii")
-            install(name, ROOT)
-            reply = f"ready {name}"
+            command = request[:-1].decode("ascii")
+            if command.startswith("update "):
+                name = command[7:]
+                before, after = install(name, ROOT, update=True)
+                reply = f"updated {name} {before} {after}"
+            else:
+                install(command, ROOT)
+                reply = f"ready {command}"
         except Refused as error:
             reply = str(error)
         except (OSError, ValueError, TypeError, tarfile.TarError, subprocess.SubprocessError):

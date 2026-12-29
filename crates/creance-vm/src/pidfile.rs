@@ -91,18 +91,27 @@ pub fn process_start_token(_pid: i32) -> String {
 /// own pidfile::stop removes the file, and a file-based wait would read
 /// dead the instant the file goes away, vacuously.
 pub fn process_alive(pid: i32) -> bool {
-    signal_alive(pid)
+    matches!(probe_pid(pid), Ok(()) | Err(libc::EPERM))
 }
 
-fn signal_alive(pid: i32) -> bool {
+fn probe_pid(pid: i32) -> Result<(), i32> {
     if pid <= 0 {
-        return false;
+        return Err(libc::EINVAL);
     }
-    // EPERM means the process exists but belongs to another user: alive.
-    unsafe {
-        libc::kill(pid, 0) == 0
-            || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    // SAFETY: signal 0 probes a single positive PID without delivering a signal.
+    if unsafe { libc::kill(pid, 0) } == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error()
+            .raw_os_error()
+            .unwrap_or(libc::EIO))
     }
+}
+
+/// A missing /proc entry alone can mean restricted access.
+#[cfg(target_os = "linux")]
+pub(crate) fn definitely_absent(pid: i32) -> bool {
+    probe_pid(pid) == Err(libc::ESRCH)
 }
 
 /// Whether `pid` is a child of the caller that has exited without being
@@ -125,7 +134,7 @@ pub fn entry_alive(entry: &Entry) -> bool {
     if reaped_zombie(entry.pid) {
         return false;
     }
-    if !signal_alive(entry.pid) {
+    if !process_alive(entry.pid) {
         return false;
     }
     if entry.started.is_empty() {
@@ -220,7 +229,7 @@ pub(crate) fn reap_later(entry: Entry) {
             // else's to wait on.
             let still_ours =
                 entry.started.is_empty() || process_start_token(entry.pid) == entry.started;
-            if !still_ours || reaped_zombie(entry.pid) || !signal_alive(entry.pid) {
+            if !still_ours || reaped_zombie(entry.pid) || !process_alive(entry.pid) {
                 return;
             }
             if std::time::Instant::now() >= deadline {
@@ -417,11 +426,18 @@ mod tests {
     #[test]
     fn legacy_bare_pid_files_load_pid_only() {
         let file = tmp_file("legacy");
-        std::fs::write(&file, "12345\n").unwrap();
+        // An arbitrary PID may be in use. Check both states of our own child.
+        let mut child = spawn_sleep();
+        let pid = child.id() as i32;
+        std::fs::write(&file, format!("{pid}\n")).unwrap();
         let entry = load(&file).expect("legacy file loads");
-        assert_eq!(entry.pid, 12345);
+        assert_eq!(entry.pid, pid);
         assert_eq!(entry.started, "", "legacy entries carry no start token");
-        assert!(!alive(&file), "no such process running");
+        let live = alive(&file);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(live);
+        assert!(!alive(&file), "the reaped child must not look alive");
         std::fs::remove_file(&file).unwrap();
     }
 

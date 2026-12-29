@@ -6,8 +6,7 @@
 //! environment reported as ready. The guest is now asked directly what is
 //! there — once per `up`, in the guest user's own shell, through the audit
 //! that also stamps the first boot — and the answer is kept on the host for
-//! the status to show. It is asked again rather than remembered from the
-//! first boot: an agent CLI can still be installed from the workbench.
+//! the status to show. The workbench checks selected agents independently.
 
 use std::time::Duration;
 
@@ -18,7 +17,7 @@ const AUDIT_BUDGET: Duration = Duration::from_secs(20);
 
 /// Last line of an answer that ran to its end. Without it there is no
 /// answer: a guest that said nothing is not a complete toolchain.
-const AUDIT_END: &str = "creance-toolchain-audit v1";
+const AUDIT_END: &str = "creance-toolchain-audit v2";
 
 pub use guest::Missing;
 
@@ -28,9 +27,13 @@ pub use guest::Missing;
 /// installed part (F-149) — closed by a last line.
 fn probe() -> String {
     format!(
-        "{}{}\necho \"{AUDIT_END}\"\n",
+        "{}{}\n{}\necho \"{AUDIT_END}\"\n",
         guest::TRUSTED_PATH_PREAMBLE,
-        guest::AUDIT
+        creance_vm::display::SELECT,
+        guest::AUDIT.replace(
+            "/usr/local/bin/creance-display --check",
+            r#""$display_program" --check </dev/null"#
+        )
     )
 }
 
@@ -71,8 +74,9 @@ fn publish_audit(profile: &str, answer: Result<Missing, String>) -> Result<Missi
 /// The last answer. `None` when no environment of this profile has been
 /// asked yet, or when the last question got no answer.
 pub fn recorded(profile: &str) -> Option<Missing> {
-    // The live audit tolerates unrelated shell output. The saved record
-    // contains only complete "missing" lines, or zero bytes for no gaps.
+    // A complete record includes the audit revision even when no tool is
+    // missing. Older, unversioned records never tested the display encoder.
+    // Leave those records alone until a live audit publishes a fresh result.
     let text = std::fs::read_to_string(record_path(profile)).ok()?;
     let missing = guest::classify(&text);
     (record_text(&missing) == text).then_some(missing)
@@ -96,15 +100,21 @@ fn record_text(missing: &Missing) -> String {
     missing
         .required
         .iter()
-        .chain(&missing.agents)
         .map(|what| format!("missing {what}\n"))
+        .chain(std::iter::once(format!("{AUDIT_END}\n")))
         .collect()
 }
 
 /// What `up` tells the user, one line each. Nothing when nothing is missing.
 pub fn warnings(missing: &Missing) -> Vec<String> {
     let mut lines = Vec::new();
-    if !missing.required.is_empty() {
+    if missing.required == ["creance-display"] {
+        return vec![
+            "工作台桌面不可用，来宾缺少显示程序或编码器。终端仍可使用。".to_owned(),
+            "请在应用页检查并更新显示组件。如缺少编译依赖，请先备份，再另建环境。".to_owned(),
+        ];
+    }
+    if !missing.is_complete() {
         lines.push(format!(
             "警告：环境已启动，但工具链不完整——首次创建时没有装完。缺少：{}。",
             missing.required.join("、")
@@ -113,12 +123,6 @@ pub fn warnings(missing: &Missing) -> Vec<String> {
             "环境内无法补装这些需要管理员权限的工具。请先备份磁盘和工作区，再在独立的新环境中安装。"
                 .to_owned(),
         );
-    }
-    if !missing.agents.is_empty() {
-        lines.push(format!(
-            "未安装的 Agent：{}——可以在工作台的 Agent 面板里联网安装。",
-            missing.agents.join("、")
-        ));
     }
     lines
 }
@@ -133,13 +137,13 @@ mod tests {
     }
 
     #[test]
-    fn failed_refresh_withdraws_the_old_agent_result() {
+    fn failed_refresh_withdraws_the_old_result() {
         let root = std::env::temp_dir().join(format!("tc-refresh-{}", creance_vm::token()));
         let profile = root.to_str().unwrap();
         let file = record_path(profile);
         std::fs::create_dir_all(std::path::Path::new(&file).parent().unwrap()).unwrap();
-        std::fs::write(&file, "missing claude\n").unwrap();
-        assert!(recorded(profile).is_some());
+        publish_audit(profile, Ok(Missing::default())).unwrap();
+        assert_eq!(recorded(profile), Some(Missing::default()));
         assert!(publish_audit(profile, Err("fixture".to_owned())).is_err());
         assert!(recorded(profile).is_none());
         std::fs::remove_dir_all(root).unwrap();
@@ -150,7 +154,7 @@ mod tests {
         assert!(read(&answer("")).unwrap().is_complete());
         let missing = read(&answer("missing creance-egress\nmissing claude\n")).unwrap();
         assert_eq!(missing.required, ["creance-egress"]);
-        assert_eq!(missing.agents, ["claude"]);
+        assert_eq!(record_text(&missing), answer("missing creance-egress\n"));
         // Whatever else came back is no answer — the audit did not run to
         // its end, so nothing may be concluded from it.
         for silent in ["", "missing Xvnc\n", "creance-toolchain-audit v"] {
@@ -163,14 +167,16 @@ mod tests {
     }
 
     #[test]
-    fn the_question_is_the_first_boot_audit_closed_by_the_last_line() {
+    fn runtime_audit_uses_the_bridge_selector_and_keeps_system_tools_on_the_trusted_path() {
         let question = probe();
         assert!(
             question.starts_with(guest::TRUSTED_PATH_PREAMBLE),
             "{question}"
         );
         assert!(
-            question[guest::TRUSTED_PATH_PREAMBLE.len()..].starts_with(guest::AUDIT),
+            question[guest::TRUSTED_PATH_PREAMBLE.len()..].starts_with(creance_vm::display::SELECT)
+                && question.contains(r#""$display_program" --check"#)
+                && !question.contains("/usr/local/bin/creance-display --check"),
             "{question}"
         );
         assert!(
@@ -183,14 +189,12 @@ mod tests {
     fn a_program_planted_by_the_session_user_is_not_an_installed_part() {
         // F-149, executed with the real question: the channel's PATH holds
         // two of the product's own parts, planted in a directory of the
-        // session user's making — and so does the one directory under the
-        // home directory the audit looks in. The answer still says they are
-        // missing.
+        // session user's making. A user installation must not affect the answer.
         let root = std::env::temp_dir().join(format!("creance-planted-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let dir = root.join("on-the-path");
         let home = root.join("home");
-        let home_bin = home.join(guest::AGENT_HOME_BIN);
+        let home_bin = home.join(".local/bin");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::create_dir_all(&home_bin).unwrap();
         let executable = |p: &std::path::Path| {
@@ -226,18 +230,10 @@ mod tests {
             String::from_utf8_lossy(&out.stdout).into_owned()
         };
         let missing = |text: &str| read(text).expect("the audit ran to its end");
-        // The agent CLI the workbench installs is on no PATH: it is under
-        // the home directory, and the answer knows it (F-153). The strict
-        // before-and-after is the audit's own test; here `/usr/local/bin`
-        // is the machine's, and it may hold an agent.
         let before = missing(&ask(&dir));
-        assert!(
-            before.agents.iter().all(|a| a == guest::AGENT),
-            "{before:?}"
-        );
-        executable(&home_bin.join(guest::AGENT));
+        executable(&home_bin.join("claude"));
         let after = missing(&ask(&dir));
-        assert!(after.agents.is_empty(), "{after:?}");
+        assert_eq!(before, after);
         for part in ["creance-egress", "creance-browser"] {
             for answer in [&before, &after] {
                 assert!(
@@ -253,7 +249,7 @@ mod tests {
     fn the_user_is_told_what_is_missing_and_what_can_still_be_done() {
         let broken = read(&answer("missing creance-egress\nmissing claude\n")).unwrap();
         let lines = warnings(&broken);
-        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert_eq!(lines.len(), 2, "{lines:?}");
         assert!(
             lines[0].starts_with("警告：环境已启动，但工具链不完整"),
             "{lines:?}"
@@ -263,12 +259,7 @@ mod tests {
             lines[1].contains("备份") && !lines[1].contains("creance setup"),
             "{lines:?}"
         );
-        // An agent that is not installed is not a broken environment: it
-        // can still be installed.
-        let lines = warnings(&read(&answer("missing claude\n")).unwrap());
-        assert_eq!(lines.len(), 1, "{lines:?}");
-        assert!(lines[0].starts_with("未安装的 Agent：claude"), "{lines:?}");
-        assert!(lines[0].contains("Agent 面板"), "{lines:?}");
+        assert!(warnings(&read(&answer("missing claude\n")).unwrap()).is_empty());
         assert!(warnings(&read(&answer("")).unwrap()).is_empty());
     }
 
@@ -279,13 +270,23 @@ mod tests {
         std::fs::create_dir_all(vm::state_dir(profile)).unwrap();
         let record = record_path(profile);
         assert_eq!(recorded(profile), None);
-        std::fs::write(&record, "").unwrap();
+        publish_audit(profile, Ok(Missing::default())).unwrap();
         assert_eq!(recorded(profile), Some(Missing::default()));
-        let missing = read(&answer("missing claude\nmissing Xvnc\n")).unwrap();
-        std::fs::write(&record, record_text(&missing)).unwrap();
+        let missing = read(&answer("missing Xvnc\n")).unwrap();
+        publish_audit(profile, Ok(missing.clone())).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&record).unwrap(),
+            answer("missing Xvnc\n")
+        );
         assert_eq!(recorded(profile), Some(missing));
-        for broken in ["corrupt\n", "missing Xvnc\npartial", "missing \n"] {
-            std::fs::write(&record, broken).unwrap();
+        for broken in [
+            "corrupt\n",
+            "missing Xvnc\npartial",
+            "missing \n",
+            "missing unknown\n",
+            "missing claude\npartial",
+        ] {
+            std::fs::write(&record, answer(broken)).unwrap();
             assert_eq!(recorded(profile), None);
         }
         std::fs::remove_dir_all(root).unwrap();
@@ -294,7 +295,7 @@ mod tests {
     #[test]
     fn the_record_holds_the_answer_in_the_audit_s_words() {
         let missing = read(&answer("missing claude\nmissing Xvnc\n")).unwrap();
-        assert_eq!(record_text(&missing), "missing Xvnc\nmissing claude\n");
+        assert_eq!(record_text(&missing), answer("missing Xvnc\n"));
         assert_eq!(
             guest::classify(&record_text(&missing)),
             missing,
@@ -330,8 +331,8 @@ mod tests {
             .expect("setup forgets the last answer")
             + setup;
         assert!(setup < stale && stale < setup_end);
-        // An agent installed from the workbench changes the answer, so the
-        // handler asks again instead of leaving it stale.
+        // The installer must check its own receipt and refresh the cached
+        // system observation under the same environment binding.
         let serve = include_str!("serve.rs")
             .split("#[cfg(test)]")
             .next()
@@ -348,6 +349,36 @@ mod tests {
             .find("crate::toolchain::refresh(&ctx.profile, &instance)")
             .expect("the install handler asks the guest again")
             + install;
-        assert!(install < again && again < end);
+        let receipt = serve[install..end]
+            .find("!updating && out.stdout != format!(\"ready {}\\n\", agent.id)")
+            .expect("every selected installer must confirm its own command")
+            + install;
+        assert!(install < receipt && receipt < again && again < end);
+        assert!(serve[again..end].contains("install_binding(ctx).as_ref() != Some(&binding)"));
+    }
+
+    #[test]
+    fn previous_toolchain_audits_cannot_certify_the_display_runtime() {
+        let root = std::env::temp_dir().join(format!("tc-display-{}", creance_vm::token()));
+        let profile = root.to_str().unwrap();
+        std::fs::create_dir_all(vm::state_dir(profile)).unwrap();
+        let record = record_path(profile);
+        for old in [
+            "",
+            "missing claude\n",
+            "missing Xvnc\n",
+            "missing Xvnc\nmissing claude\n",
+            "creance-toolchain-audit v1\n",
+        ] {
+            std::fs::write(&record, old).unwrap();
+            assert_eq!(recorded(profile), None, "{old:?}");
+            assert_eq!(std::fs::read_to_string(&record).unwrap(), old);
+        }
+        let missing = read(&answer("missing creance-display\n")).unwrap();
+        assert_eq!(missing.required, ["creance-display"]);
+        assert!(warnings(&missing)[0].contains("终端"));
+        publish_audit(profile, Ok(missing.clone())).unwrap();
+        assert_eq!(recorded(profile), Some(missing));
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

@@ -1,5 +1,5 @@
 import { readWithTimeout } from './operations';
-import type { NodeInfo, ReadinessResponse, StatusResponse } from './types.gen';
+import type { NodeInfo, ReadinessActionId, ReadinessResponse, StatusResponse } from './types.gen';
 
 export async function readStatus(signal?: AbortSignal) {
   const status = await readWithTimeout<StatusResponse>('/api/status', signal);
@@ -26,4 +26,17 @@ export function readinessText(verdict?: ReadinessResponse | null) {
       ? verdict.reminders.filter(text => typeof text === 'string' && text !== verdict.reason)
       : [],
   };
+}
+
+// Only render operations with an explicit handler in the workbench.
+export function workbenchCommand(id?: ReadinessActionId) {
+  switch (id) {
+    case 'connect':
+    case 'reconnect':
+    case 'reauthorize': return 'check';
+    case 'run_security_check': return 'security-check';
+    case 'start_environment': return 'up';
+    case 'refresh_status': return 'refresh';
+    default: return null;
+  }
 }

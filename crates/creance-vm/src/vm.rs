@@ -843,12 +843,9 @@ fn ssh_target_until(
         let Some(port) = port else {
             return Err(format!("instance {instance} is not running"));
         };
-        let user = crate::guestprofile::Profile::load_or_create(profile)
-            .map_err(|e| format!("guest profile unavailable: {e}"))?
-            .username;
         Ok(SshTarget {
             port,
-            user,
+            user: crate::guestprofile::Profile::ssh_user(profile)?,
             key: paths::join(&home, "_config/user"),
             known_hosts: paths::join(&home, &format!("{instance}/ssh.known_hosts")),
             host_key_alias: host_key_alias(instance),

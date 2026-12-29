@@ -203,12 +203,12 @@ pub fn load(profile: &str) -> Result<Store, String> {
 /// store. Only `load` can turn a missing file into a fresh local store.
 pub fn decode_store(bytes: &[u8]) -> Result<Store, String> {
     if bytes.len() > MAX_STORE_SIZE {
-        return Err("Cage 代理配置无效，请恢复私有配置备份".to_owned());
+        return Err("Creance 代理配置无效，请恢复私有配置备份".to_owned());
     }
     let s: Store = serde_json::from_slice(bytes)
-        .map_err(|_| "Cage 代理配置无效，请恢复私有配置备份".to_owned())?;
+        .map_err(|_| "Creance 代理配置无效，请恢复私有配置备份".to_owned())?;
     if s.version != 1 || !(1024..=65535).contains(&s.port) || s.auth.len() != 48 {
-        return Err("Cage 代理配置无效，请恢复私有配置备份".to_owned());
+        return Err("Creance 代理配置无效，请恢复私有配置备份".to_owned());
     }
     Ok(s)
 }
@@ -771,6 +771,7 @@ mod tests {
 
     #[test]
     fn restore_decoding_matches_disk_validation_without_defaulting() {
+        assert!(decode_store(b"{}").unwrap_err().contains("Creance"));
         let root = std::env::temp_dir().join(format!("creance-decode-{}", token()));
         let profile = root.to_str().unwrap();
         let fresh = load(profile).unwrap();

@@ -2,15 +2,29 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
+<link rel="icon" type="image/png" href="./assets/creance-6eLjYgUF.png">
+<meta name="color-scheme" content="light dark">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>creance 桌面</title>
-  <script type="module" crossorigin src="./assets/desktop-rvGUkOWD.js"></script>
-  <link rel="modulepreload" crossorigin href="./assets/modulepreload-polyfill-B5Qt9EMX.js">
-  <link rel="stylesheet" crossorigin href="./assets/desktop-BGTngy4Z.css">
+  <script type="module" crossorigin src="./assets/desktop-D2kcipHa.js"></script>
+  <link rel="modulepreload" crossorigin href="./assets/theme-eJ7ePp0s.js">
+  <link rel="stylesheet" crossorigin href="./assets/theme-Ba4Lx2A1.css">
+  <link rel="stylesheet" crossorigin href="./assets/desktop-CDSog-a0.css">
 </head>
 <body>
 <div id="desktop-root">
-  <div id="desktop-status">正在连接…</div>
+  <div id="desktop-toolbar">
+    <span id="desktop-status" role="status">正在连接…</span>
+    <button id="desktop-scale" class="c-button c-button--sm" disabled>实际大小</button>
+    <button id="desktop-fullscreen" class="c-button c-button--sm" hidden>全屏</button>
+    <button id="desktop-refresh" class="c-button c-button--sm" title="画面停滞或黑屏时，重新连接查看器并保留来宾窗口" disabled>刷新画面</button>
+    <button id="desktop-close-window" class="c-button c-button--sm" title="向来宾当前窗口发送 Alt+F4，保留共享桌面" disabled>关闭当前窗口</button>
+    <button id="desktop-pause" class="c-button c-button--sm" title="只断开当前画面，保留来宾窗口">暂停查看</button>
+  </div>
+  <div id="desktop-recovery" hidden>
+    <p id="desktop-message"></p>
+    <button id="desktop-reconnect" class="c-button c-button--primary">重新连接</button>
+  </div>
   <div id="desktop-screen"></div>
 </div>
 </body>

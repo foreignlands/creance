@@ -1,5 +1,4 @@
 //! Desktop presentation and command mapping, independent of the webview.
-use creance::api::{CoreState, StoreState};
 use creance::lifecycle::{Failure, Operation};
 
 pub(crate) fn up(execute: impl FnOnce(Operation) -> Result<(), Failure>) -> i32 {
@@ -18,18 +17,6 @@ pub(crate) fn exit_code(result: Result<(), Failure>) -> i32 {
             failure.exit_code()
         }
     }
-}
-
-pub(crate) fn tray_tip(core: CoreState, store: StoreState, nodes: usize, instance: &str) -> String {
-    let core = match core {
-        CoreState::Running => "运行中",
-        CoreState::Unknown => "状态未知",
-    };
-    let count = match store {
-        StoreState::Empty | StoreState::Loaded => nodes.to_string(),
-        StoreState::Unknown => "未知".to_owned(),
-    };
-    format!("creance — 核心{core} · 节点 {count} · {instance}")
 }
 
 /// The gate supervisor re-executes the current binary. A desktop child

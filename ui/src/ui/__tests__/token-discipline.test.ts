@@ -12,7 +12,7 @@ function* walk(dir: string): Generator<string> {
   for (const entry of readdirSync(dir)) {
     const p = join(dir, entry);
     if (statSync(p).isDirectory()) {
-      if (!entry.startsWith('__') && !WHITELIST_DIRS.has(entry)) yield* walk(p);
+      if (!entry.startsWith('__')) yield* walk(p);
     } else if (entry.endsWith('.css')) {
       yield p;
     }
@@ -25,9 +25,6 @@ const COLOR_LITERAL =
   /#[0-9a-fA-F]{3,8}\b|\brgba?\s*\(|\bhsla?\s*\(|\b(white|black|red|green|blue|yellow|orange|gray|grey)\b(?![-\w])/g;
 
 const WHITELIST_FILES = new Set(['tokens.css']);
-// legacy/ 是阶段 0 原样迁移的旧界面，已在替换流程上（DESIGN-SPEC §2 的
-// 反模式清单就是它的罪状）——新规只管新组件，扫它是误伤。
-const WHITELIST_DIRS = new Set(['legacy']);
 // 逐行豁免：在行尾注释里写 token-ok 的，视为有意为之（应极少）。
 const WHITELIST_MARK = 'token-ok';
 

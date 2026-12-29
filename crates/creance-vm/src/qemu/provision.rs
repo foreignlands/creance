@@ -8,7 +8,7 @@
 //! issues it), and the single 9p workspace mount is wired by runcmd
 //! (Lima mounts before boot; QEMU mounts inside it).
 
-use crate::provision::guest_bootstrap;
+use crate::provision::{FirstBoot, ToolchainBudget, guest_bootstrap};
 use crate::vm::SetupOptions;
 use serde_yaml::{Mapping, Value as Yaml};
 
@@ -44,7 +44,10 @@ pub fn user_data(options: &SetupOptions, ssh_pubkey: &str) -> Result<String, Str
         // QEMU slirp: host alias .2, DNS/DHCP .3 — /32 only (F-073:
         // 10.0.2.0/24 is slirp's own, but any foreign range routes out
         // the host NIC).
-        crate::vm::NAT_HOSTS_QEMU,
+        FirstBoot {
+            nat_allows: crate::vm::NAT_HOSTS_QEMU,
+            budget: ToolchainBudget::QEMU,
+        },
     );
     root.insert(
         "runcmd".into(),

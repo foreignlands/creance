@@ -172,7 +172,7 @@ function Kit() {
             <EmptyState
               icon={<Terminal size={24} />}
               title="从一个终端开始"
-              desc="或者选一个 Agent，第一次点会自动安装"
+              desc="也可以选择应用，确认后再安装"
               primary={<Button variant="primary">打开终端</Button>}
               secondary={<Button>查看 Agent</Button>}
             />

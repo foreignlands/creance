@@ -846,6 +846,8 @@ dependencies = [
  "creance-gate",
  "creance-proxy",
  "creance-vm",
+ "glib",
+ "rustix",
  "serde_json",
  "tauri",
  "tauri-build",

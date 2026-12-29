@@ -2,41 +2,130 @@
 <html lang="zh">
 <head>
 <meta charset="utf-8">
+<link rel="icon" type="image/png" href="./src/creance.png">
+<meta name="color-scheme" content="light dark">
 <title>creance</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <script type="module" src="/src/main.ts"></script>
 </head>
-<body>
-<header>
-  <h1>creance</h1>
-  <span class="sub">contained workspace</span>
-  <span class="live off" id="live">连接中…</span>
-</header>
-
-<div class="wizard-mask" id="wizard" style="display:none">
-  <div class="wizard">
-    <h2 id="wiz-title">欢迎使用 creance</h2>
-    <div class="wiz-sub" id="wiz-sub">三步完成初始配置，之后此向导不再出现。</div>
-    <div class="wiz-steps"><span id="ws1" class="on"></span><span id="ws2"></span><span id="ws3"></span></div>
-    <div id="wiz-body"></div>
-    <div class="err" id="wiz-err"></div>
-    <div class="wiz-actions">
-      <button class="ghost" id="wiz-skip" onclick="closeWizard()">稍后再说</button>
-      <button id="wiz-next" onclick="wizNext()">下一步</button>
-    </div>
-  </div>
-</div>
-
-<div class="shell">
-<nav class="sidebar">
-  <h3>Agents</h3>
-  <div id="agent-list"><div class="empty" style="padding:8px">加载中…</div></div>
-  <h3>系统</h3>
-  <div class="side-item" onclick="document.getElementById('proxy-cards').scrollIntoView({behavior:'smooth'})"><span class="ico" style="background:#0071e3">网</span>节点网络</div>
+<body class="wb">
+<!-- Icon artwork from the bundled Lucide set (ISC). -->
+<nav id="workbench-rail" class="rail" aria-label="Creance">
+  <div class="wordmark">Creance</div>
+  <h3>工作区</h3>
+  <button id="nav-apps" aria-current="page"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" > <path d="M2.97 12.92A2 2 0 0 0 2 14.63v3.24a2 2 0 0 0 .97 1.71l3 1.8a2 2 0 0 0 2.06 0L12 19v-5.5l-5-3-4.03 2.42Z" /> <path d="m7 16.5-4.74-2.85" /> <path d="m7 16.5 5-3" /> <path d="M7 16.5v5.17" /> <path d="M12 13.5V19l3.97 2.38a2 2 0 0 0 2.06 0l3-1.8a2 2 0 0 0 .97-1.71v-3.24a2 2 0 0 0-.97-1.71L17 10.5l-5 3Z" /> <path d="m17 16.5-5-3" /> <path d="m17 16.5 4.74-2.85" /> <path d="M17 16.5v5.17" /> <path d="M7.97 4.42A2 2 0 0 0 7 6.13v4.37l5 3 5-3V6.13a2 2 0 0 0-.97-1.71l-3-1.8a2 2 0 0 0-2.06 0l-3 1.8Z" /> <path d="M12 8 7.26 5.15" /> <path d="m12 8 4.74-2.85" /> <path d="M12 13.5V8" /> </svg>应用</button>
+  <button id="nav-desktop"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" > <rect x="2" y="4" width="20" height="16" rx="2" /> <path d="M10 4v4" /> <path d="M2 8h20" /> <path d="M6 4v4" /> </svg>来宾桌面</button>
+  <button id="nav-terminal"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" > <polyline points="4 17 10 11 4 5" /> <line x1="12" x2="20" y1="19" y2="19" /> </svg>来宾终端</button>
+  <h3>管理</h3>
+  <button id="nav-network"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" > <circle cx="12" cy="12" r="10" /> <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20" /> <path d="M2 12h20" /> </svg>网络与环境</button>
+  <button id="nav-mcp"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" > <path d="M12 8V4H8" /> <rect width="16" height="12" x="4" y="8" rx="2" /> <path d="M2 14h2" /> <path d="M20 14h2" /> <path d="M15 13v2" /> <path d="M9 13v2" /> </svg>MCP 工具</button>
+  <button id="nav-usage"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" > <circle cx="12" cy="8" r="5" /> <path d="M20 21a8 8 0 0 0-16 0" /> </svg>用量与额度</button>
+  <button id="nav-log"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" > <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" /> <circle cx="12" cy="12" r="3" /> </svg>操作记录</button>
+  <div class="rail-foot"><span class="live off" id="live">连接中…</span></div>
 </nav>
-<div class="maincol">
+<main>
+  <section class="pane" id="apps-page">
+    <div class="apps-heading">
+      <h1>应用</h1>
+      <div class="search-box">
+        <input type="search" id="app-search" aria-label="搜索应用" autocomplete="off" placeholder="搜索应用">
+      </div>
+      <div class="views" role="group" aria-label="应用布局">
+        <button id="view-launcher" aria-pressed="true">启动台</button>
+        <button id="view-list" aria-pressed="false">列表</button>
+      </div>
+    </div>
+    <div class="environment-strip">
+      <strong id="app-state">正在读取环境…</strong>
+      <button id="view-environment">查看环境 ›</button>
+    </div>
+    <div id="shortcuts"></div>
+    <div class="guest-components" id="guest-components" hidden>
+      <div role="status">
+        <strong>来宾显示组件</strong>
+        <span id="component-state"></span>
+        <p id="component-detail"></p>
+        <p id="installer-detail"></p>
+      </div>
+      <div class="component-actions">
+        <button id="desktop-resume" hidden>回到已有桌面</button>
+        <button class="ghost" id="component-check" disabled>重新检查</button>
+        <button id="component-update" hidden>更新组件</button>
+      </div>
+    </div>
+    <section class="local-models" aria-label="OpenCode 本地模型">
+      <button id="models-toggle" class="models-toggle" aria-expanded="false" aria-controls="models-controls" disabled>
+        <strong>本地模型</strong><span>OpenCode</span><span id="models-current" class="model-summary">等候来宾</span>
+      </button>
+      <fieldset id="models-controls" hidden>
+        <div class="models-actions">
+          <strong id="models-runtime"></strong>
+          <button class="ghost" id="models-refresh">刷新状态</button>
+        </div>
+        <p class="models-caption">本地对话在来宾内运行，有可用的来宾 GPU 时会自动加速。</p>
+        <p id="models-message" role="status"></p>
+        <div id="models-list"></div>
+        <p class="models-caption">每个模型使用独立配置和会话。切换只影响新开的 OpenCode，请先保存工作并退出旧窗口或终端。恢复原配置会保留模型和会话。</p>
+        <div class="models-actions" id="models-launch" hidden>
+          <button id="models-desktop">打开 OpenCode Desktop</button>
+          <button class="ghost" id="models-cli">打开 OpenCode CLI</button>
+          <button class="ghost" id="models-restore">恢复原配置</button>
+        </div>
+      </fieldset>
+      <details id="code-trial">
+        <summary>GPU 编程试用 <span>OpenCode CLI · Python · Qwen2.5 7B</span></summary>
+        <div class="host-setup">
+          <div class="models-actions">
+            <strong>主机 GPU <span id="host-memory"></span></strong>
+            <button type="button" class="ghost" id="host-check">检查主机</button>
+            <button type="button" class="ghost" id="host-verify" hidden>复核私有权重</button>
+          </div>
+          <div class="host-assets"><span id="host-runtime"></span><span id="host-weight"></span></div>
+          <div class="host-route" id="host-route" hidden>
+            <label><input type="checkbox" id="host-loopback" autocomplete="off">通过本机 HTTP 代理下载</label>
+            <label id="host-port-label" hidden>127.0.0.1:<input type="text" inputmode="numeric" aria-label="HTTP 代理端口" id="host-port" aria-describedby="host-port-error" autocomplete="off" placeholder="端口"></label>
+            <button type="button" class="ghost" id="host-install" hidden>下载缺少的组件</button>
+            <span id="host-port-error" class="failed" role="alert"></span>
+          </div>
+          <p class="models-caption" id="host-note" role="status">无需启动来宾即可检查 Linux 主机上的 NVIDIA 显卡和模型。下载需要单独授权。</p>
+          <p class="models-caption" id="host-review" role="status"></p>
+        </div>
+        <p id="code-empty" class="models-caption">启动环境后，就可以交给 OpenCode 编写代码。</p>
+        <fieldset id="code-controls" hidden>
+          <p class="models-caption">来宾需安装 OpenCode CLI 2.6.7。授权后，任务和代码经 SSH 发给 Linux 主机的 NVIDIA GPU 推理。只生成副本，不覆盖原件或运行代码。</p>
+          <label for="code-files">来宾文件（可选，每行一个文件名）</label>
+          <textarea id="code-files" rows="2" placeholder="cart.py&#10;orders.py" autocomplete="off" spellcheck="false" aria-describedby="code-files-hint"></textarea>
+          <p class="models-caption" id="code-files-hint">取自 ~/Creance，最多 4 个 .py 文件，单个 8 KiB，合计 16 KiB。留空新建 solution.py。</p>
+          <label for="code-task">编程任务（必填，最多 1500 字）</label>
+          <textarea id="code-task" rows="3" required maxlength="1500" autocomplete="off" spellcheck="false" placeholder="例如，修复合计金额并同步调整订单校验。"></textarea>
+          <div class="models-actions">
+            <button type="button" id="code-run">授权本次 GPU 编程</button>
+            <p id="code-result" role="status"></p>
+          </div>
+          <div id="code-changes"></div>
+        </fieldset>
+      </details>
+    </section>
+    <p id="search-result" role="status"></p>
+    <div id="agent-list"><div class="empty">正在读取应用…</div></div>
+  </section>
+  <section class="session" id="desktop-page" hidden>
+    <div id="desk-card" style="display:none">
+      <div class="session-bar"><h2 id="desk-title">来宾桌面</h2><button class="ghost" aria-controls="workbench-rail" aria-expanded="true" id="focus-desktop">收起侧栏</button><button class="ghost" id="desk-apps">打开应用</button><button class="ghost" id="btn-close-desk">结束共享桌面会话</button></div>
+      <iframe id="desk-frame" title="来宾共享桌面" allowfullscreen hidden></iframe>
+    </div>
+  </section>
+  <section class="session" id="terminal-page" hidden>
+    <div id="term-card" style="display:none">
+      <div class="session-bar"><h2 id="term-title">来宾终端</h2><button class="ghost" aria-controls="workbench-rail" aria-expanded="true" id="focus-terminal">收起侧栏</button><button class="ghost" id="btn-shell">打开 Bash</button><button class="ghost" id="btn-close-term">结束终端</button></div>
+      <div id="term-box"></div>
+    </div>
+  </section>
+  <section class="pane" id="network-page" hidden>
+    <h1>网络与环境</h1>
+    <p class="lede">先检查环境和出口。更换节点前请保存正在进行的工作。</p>
 <div class="grid" id="proxy-cards">
-  <div class="card">
+  <div class="card full">
     <h2>状态</h2>
     <section aria-label="环境就绪状态">
       <strong id="readiness-label">正在读取就绪状态…</strong>
@@ -53,10 +142,11 @@
     <div class="row"><span class="k">闸门</span><span class="v" id="st-gate">—</span></div>
     <div class="row"><span class="k">出口证据</span><span class="v" id="st-exit">—</span></div>
     <div class="actions">
-      <button id="btn-start" onclick="act(this,'/api/proxy/start','核心已启动')">启动核心</button>
-      <button class="ghost" id="btn-stop" onclick="act(this,'/api/proxy/stop','核心已停止')">停止核心</button>
-      <button class="ghost" id="btn-check" onclick="act(this,'/api/check','出口链路正常','核心不可达或出口异常')">出口检查</button>
+      <button id="btn-start">启动核心</button>
+      <button class="ghost" id="btn-stop">停止核心</button>
+      <button class="ghost" id="btn-check">出口检查</button>
     </div>
+    <button type="button" class="ghost" id="btn-stop-environment" hidden>停止环境</button>
     <div class="err" id="status-err"></div>
     <div class="hint">出口检查经托管核心请求 1.1.1.1，最长 25 秒。</div>
   </div>
@@ -69,7 +159,7 @@
     <input id="sub-url" placeholder="https://example.com/sub" autocomplete="off" spellcheck="false">
     <label class="ck"><input type="checkbox" id="sub-hostdl"> 通过主机网络下载（首次配置尚无可用代理时勾选）</label>
     <div class="hint" id="hostdl-hint">勾选后本次下载直连本机网络，仅用于获取订阅文本；下载完成即恢复代理约束。</div>
-    <div class="actions"><button id="btn-import" onclick="importSub(this)">导入</button></div>
+    <div class="actions"><button id="btn-import">导入</button></div>
     <div class="err" id="import-err"></div>
   </div>
 
@@ -80,8 +170,8 @@
     <label for="paste-content">粘贴 Clash YAML 或分享链接（ss://、vmess://、vless://、trojan://、hysteria2://，每行一条）</label>
     <textarea id="paste-content" rows="4" placeholder="vless://… 或 proxies: 开头 YAML" spellcheck="false"></textarea>
     <div class="actions">
-      <button id="btn-paste" onclick="importPaste(this)">导入粘贴内容</button>
-      <button class="ghost" onclick="document.getElementById('file-pick').click()">选择文件…</button>
+      <button id="btn-paste">导入粘贴内容</button>
+      <button class="ghost" id="btn-file">选择文件…</button>
       <input type="file" id="file-pick" accept=".yaml,.yml,.txt" style="display:none">
     </div>
     <div class="err" id="paste-err"></div>
@@ -90,7 +180,7 @@
   <div class="card full">
     <h2>迁移 · 本机已有配置</h2>
     <div class="hint">自动检测本机 Clash Verge / Mihomo / Clash 的配置文件，一键迁移。</div>
-    <div class="actions"><button class="ghost" id="btn-scan" onclick="scanLocal(this)">扫描本机配置</button></div>
+    <div class="actions"><button class="ghost" id="btn-scan">扫描本机配置</button></div>
     <div id="scan-list"></div>
     <div class="err" id="scan-err"></div>
   </div>
@@ -100,25 +190,36 @@
     <div class="nodes" id="node-list"><div class="empty">暂无节点 — 先在上方导入订阅</div></div>
   </div>
 
-  <div class="card full" id="desk-card" style="display:none">
-    <h2 id="desk-title">桌面</h2>
-    <div class="hint">guest 内桌面流——直接键鼠交互。应用窗口在 guest 的隔离桌面里运行。</div>
-    <iframe id="desk-frame" style="width:100%;height:560px;border:1px solid var(--line);border-radius:9px;background:#222"></iframe>
-    <div class="actions"><button class="ghost" onclick="closeDesk()">结束共享桌面会话</button></div>
-  </div>
-
-  <div class="card full" id="term-card" style="display:none">
-    <h2 id="term-title">终端</h2>
-    <div id="term-box" style="height:380px;background:#000;border-radius:9px;padding:6px"></div>
-    <div class="actions"><button class="ghost" onclick="closeTerm()">关闭终端</button></div>
-  </div>
-
-  <div class="card full">
-    <h2>操作日志</h2>
+</div>
+  </section>
+  <section class="pane" id="usage-page" hidden>
+    <h1>用量与额度</h1>
+    <p class="lede">数据来自宿主机 Magpie，可能包含其他应用。这里无法单独统计来宾用量。</p>
+    <div class="callout"><strong>本机 Magpie</strong><span>仅在点击时读取 · 不保存</span><button id="read-usage">读取统计</button></div>
+    <p class="hint">仅查看默认端口 3425 的网关汇总和已缓存订阅窗口。读数可能滞后，以供应商为准。</p>
+    <div id="usage-results" aria-live="polite"></div>
+  </section>
+  <section class="pane" id="mcp-page" hidden>
+    <h1>MCP 工具</h1>
+    <p class="lede">仅本次启动指定来宾内的 Magpie 路由。Creance 不会转发宿主端口、工具或凭据。</p>
+    <div class="card">
+      <h2>先在来宾中准备</h2>
+      <p>先安装所选 CLI 和独立的 Magpie。在来宾 Magpie 中确认分配给该助手的工具，再启用 MCP 路由。启用路由可能改写来宾客户端配置。</p>
+      <p class="hint">使用来宾的 127.0.0.1:3425。只连接可信服务，工具可能读取来宾文件或联网。路由可能额外提供 run_code。路由名无法区分来宾进程，请在助手中核对完整工具列表后再授权。</p>
+      <button type="button" id="mcp-terminal" class="ghost">前往来宾终端</button>
+    </div>
+    <div class="group-heading"><h2>启动带 MCP 的会话</h2></div>
+    <div class="catalog">
+      <div class="entry"><img class="app-mark plated" src="./src/workbench/art/claude-code.png" alt=""><div class="description"><strong>Claude Code</strong><small>本次使用指定的 MCP 配置</small></div><button id="mcp-claude-code">启动 Claude Code</button></div>
+      <div class="entry"><img class="app-mark square" src="./src/workbench/art/codex.png" alt=""><div class="description"><strong>Codex CLI</strong><small>本次追加路由，保留已有的其他 MCP 配置</small></div><button id="mcp-codex">启动 Codex</button></div>
+    </div>
+  </section>
+  <section class="pane" id="log-page" hidden>
+    <h1>操作记录</h1>
+    <p class="lede">本窗口最近 200 条消息。可在「网络与环境」核对上次操作结果。</p>
     <div id="log"></div>
-  </div>
-</div>
-</div>
-</div>
+  </section>
+</main>
+<div id="notice" role="status" hidden></div>
 </body>
 </html>

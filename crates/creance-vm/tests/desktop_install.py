@@ -82,15 +82,15 @@ class Installation(unittest.TestCase):
             with self.assertRaises(desktop.Refused):
                 parse(valid, f)
 
-    def package(self):
-        tree = self.root / "fixture"
+    def package(self, version="19.56994.1"):
+        tree = self.root / ("fixture-" + version)
         exe = tree / self.name
         exe.parent.mkdir(parents=True)
         shutil.copyfile("/bin/true",exe)
         exe.chmod(0o755)
         (tree/"DEBIAN").mkdir()
         (tree/"DEBIAN/control").write_text(
-            f"Package: {self.app}\nVersion: 19.56994.1\nArchitecture: {desktop.architecture()}\n"
+            f"Package: {self.app}\nVersion: {version}\nArchitecture: {desktop.architecture()}\n"
             "Maintainer: Test <test@example.invalid>\nDescription: Test\n")
         postinst = tree/"DEBIAN/postinst"
         postinst.write_text(f"#!/bin/sh\ntouch '{self.root}/must-not-run'\n")
@@ -99,7 +99,7 @@ class Installation(unittest.TestCase):
         subprocess.run(["dpkg-deb","--build",tree,data],check=True,stdout=subprocess.DEVNULL)
         content = data.read_bytes()
         pkg = desktop.Package("https://example.invalid/fixture",hashlib.sha256(content).hexdigest(),
-                              len(content),"19.56994.1")
+                              len(content),version)
         return pkg, content
 
     def test_download_unpack_and_publication_failures_leave_no_live_tree(self):
@@ -135,6 +135,115 @@ class Installation(unittest.TestCase):
             (self.dest/self.name).unlink()
             with self.assertRaises(desktop.Refused):
                 desktop.install(self.app,self.root)
+
+    def fresh_install(self):
+        pkg, content = self.package()
+        with patch.object(desktop, "resolve", return_value=pkg), self.responses(content)[1]:
+            desktop.install(self.app, self.root)
+        return pkg
+
+    def test_update_exchanges_only_a_managed_version_under_the_same_lock(self):
+        first = self.fresh_install()
+        receipt = self.dest / ".creance-version"
+        self.assertEqual(receipt.read_bytes(), b"19.56994.1\n")
+        old = self.dest.stat().st_ino
+        new, content = self.package("19.56994.10")
+        def update():
+            return desktop.install(self.app, self.root, update=True)
+        with patch.object(desktop, "resolve", return_value=new):
+            with patch.object(desktop, "assemble_package") as assemble:
+                def corrupt(pkg, path, *args):
+                    path.write_bytes(b"bad data")
+                assemble.side_effect = corrupt
+                with self.assertRaisesRegex(desktop.Refused, "摘要"):
+                    update()
+                self.assertEqual(self.dest.stat().st_ino, old)
+            calls, download = self.responses(content)
+            with download:
+                with patch.object(desktop, "exchange", side_effect=OSError("unsupported")), self.assertRaises(OSError):
+                    update()
+                self.assertEqual(self.dest.stat().st_ino, old)
+                self.assertEqual(receipt.read_text(), first.version + "\n")
+                self.assertEqual(update(), (first.version, new.version))
+                self.assertEqual(calls, [(0, len(content) - 1)])
+            self.assertNotEqual(self.dest.stat().st_ino, old)
+            self.assertTrue((self.dest / "launch").is_file())
+            self.assertEqual(receipt.read_text(), new.version + "\n")
+            self.assertFalse(list(self.root.glob(".stage-*")))
+        with patch.object(desktop, "assemble_package", side_effect=AssertionError("no downloads")):
+            with patch.object(desktop, "resolve", return_value=new):
+                self.assertEqual(update(), (new.version, new.version))
+            with patch.object(desktop, "resolve", return_value=first), self.assertRaisesRegex(desktop.Refused, "降级"):
+                update()
+            with patch.object(desktop, "resolve", side_effect=desktop.Refused("签名")), self.assertRaisesRegex(desktop.Refused, "签名"):
+                update()
+            self.assertEqual(receipt.read_text(), new.version + "\n")
+        self.assertFalse((self.root/"must-not-run").exists())
+
+    def test_post_exchange_sync_failure_is_unconfirmed_and_retry_detects_commit(self):
+        initial = self.fresh_install()
+        new, content = self.package("20.1.1")
+        sync = desktop.sync_directory
+
+        def fail_parent(path):
+            if path == self.root:
+                raise OSError("directory not synced")
+            sync(path)
+
+        with patch.object(desktop, "resolve", return_value=new):
+            with self.responses(content)[1], patch.object(desktop, "sync_directory", side_effect=fail_parent):
+                with self.assertRaisesRegex(desktop.Refused, "落盘未确认"):
+                    desktop.install(self.app, self.root, update=True)
+            self.assertNotEqual(initial.version, new.version)
+            self.assertEqual(desktop.read_version(self.dest), new.version)
+            with patch.object(desktop, "assemble_package", side_effect=AssertionError("duplicate download")):
+                pair = desktop.install(self.app, self.root, update=True)
+            self.assertEqual(pair, (new.version, new.version))
+
+    def test_update_rejects_unknown_or_unsupported_installs_before_download(self):
+        with patch.object(desktop, "resolve", side_effect=AssertionError("no downloads")):
+            for app in (self.app, "opencode-desktop", "bad"):
+                with self.assertRaises(desktop.Refused):
+                    desktop.install(app, self.root, update=True)
+        self.fresh_install()
+        receipt = self.dest / ".creance-version"
+        old = self.dest.stat().st_ino
+        with patch.object(desktop, "resolve", side_effect=AssertionError("no downloads")):
+            receipt.unlink()
+            for data in (None, "", "1.2\n", "1.2.3\n4.5.6\n", "1.2.3\x00\n", "../foo\n"):
+                if data is not None:
+                    receipt.write_text(data)
+                    receipt.chmod(0o644)
+                with self.assertRaises(desktop.Refused):
+                    desktop.install(self.app, self.root, update=True)
+            receipt.unlink()
+            alt = self.root / "other"
+            alt.write_text("19.56994.1\n")
+            receipt.symlink_to(alt)
+            with self.assertRaises(desktop.Refused):
+                desktop.install(self.app, self.root, update=True)
+            self.assertEqual(self.dest.stat().st_ino, old)
+            self.assertEqual(alt.read_text(), "19.56994.1\n")
+
+    def test_desktop_update_request_and_reply_are_bound_to_the_name_and_versions(self):
+        import contextlib
+        import io
+        with patch("socket.socket") as channel, patch.object(sys, "argv", ["update-v1", self.app]):
+            conn = channel.return_value.__enter__.return_value
+            receive = conn.makefile.return_value.readline
+            request = self.root / "update-v1"
+            request.symlink_to(Path(desktop.__file__).with_name("request"))
+            for reply in (b"ready claude-desktop\n", b"updated chatgpt 1.2.3 1.2.4\n",
+                          b"updated claude-desktop 1.2.3 1.2.x\n", b""):
+                receive.return_value = reply
+                with self.assertRaises(SystemExit):
+                    runpy.run_path(str(request))
+            receive.return_value = b"updated claude-desktop 1.2.3 1.2.4\n"
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                runpy.run_path(str(request))
+            conn.sendall.assert_called_with(b"update claude-desktop\n")
+            self.assertEqual(buf.getvalue(), "1.2.3 1.2.4\n")
 
     def responses(self, data, reply=None):
         calls = []
@@ -344,6 +453,22 @@ class Installation(unittest.TestCase):
                 reply.return_value = msg.encode() + b"\n"
                 with self.assertRaisesRegex(SystemExit, "^creance: " + msg):
                     runpy.run_path(str(Path(desktop.__file__).with_name("request")))
+
+    def test_worker_update_returns_rechecked_version_pair(self):
+        first = self.fresh_install()
+        new, content = self.package("20.1.1")
+        with patch.object(desktop, "ROOT", self.root), patch("socket.socket") as channel, \
+                patch.object(desktop, "resolve", return_value=new), self.responses(content)[1]:
+            conn = channel.return_value.__enter__.return_value
+            receive = conn.makefile.return_value.readline
+            receive.return_value = b"update claude-desktop\n"
+            desktop.serve()
+            expected = f"updated {self.app} {first.version} {new.version}\n".encode()
+            conn.sendall.assert_called_once_with(expected)
+            for line in (b"update claude-desktop other\n", b"update ../other\n", b"update claude-desktop"):
+                receive.return_value = line
+                desktop.serve()
+                self.assertFalse(conn.sendall.call_args.args[0].startswith((b"ready ", b"updated ")))
 
     def test_opencode_requires_runtime_loaded_x11_library_before_download(self):
         with patch("ctypes.CDLL", side_effect=OSError("missing")) as load, \

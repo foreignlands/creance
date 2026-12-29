@@ -11,6 +11,15 @@
 /// The Ubuntu LTS release every fresh environment installs.
 pub const UBUNTU_RELEASE: &str = "24.04";
 
+pub(crate) const NODE_X64: &str =
+    "9d942932535988091034dc94cc5f42b6dc8784d6366df3a36c4c9ccb3996f0c2";
+pub(crate) const MIHOMO_X64: &str =
+    "223fab877e5795ce780ba39902e5f0b1113c1256ae244a7160f1165e017e9ccc";
+pub(crate) const CHROME_X64: &str =
+    "59e3b43f8b3aaa292238fbdcfb36a93127debd53e212510dcdc2cc8812b4b57e";
+pub(crate) const CORE_X64: &str =
+    "0a68807c7c93963bb66d07717fe0f3ac3945b422b525f8a1e19438d278d7ae11";
+
 /// The guest bootstrap: fingerprint (timezone/locale) first, then the tool
 /// chain. Guest networking is not yet gated (see ROADMAP); the apt step
 /// runs on the VM's NAT until the cage network layer is in place.
@@ -41,6 +50,46 @@ pub fn rules_v4_text(nat_allows: &[&str]) -> String {
     out
 }
 
+/// The first-boot toolchain leg's deadlines. The backend that owns the
+/// wait around this script picks the pair: QEMU's `up` can wait for a slow
+/// host link, while `limactl start` gives up after ten minutes and so keeps
+/// the smaller budget it has always had.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ToolchainBudget {
+    /// Hard deadline for the whole leg, boot and lockdown excluded.
+    pub total_secs: u64,
+    /// Only `apt-get update` has its own deadline. Package installs
+    /// still share the overall budget.
+    pub apt_update_secs: u64,
+}
+
+impl ToolchainBudget {
+    /// QEMU's wait is sized above this budget (see `CLOUD_INIT_WAIT`).
+    pub const QEMU: Self = Self {
+        total_secs: 3600,
+        apt_update_secs: 900,
+    };
+    /// `limactl start` only waits ten minutes; this leaves room for boot
+    /// and the lockdown that follow the leg.
+    pub const LIMA: Self = Self {
+        total_secs: 300,
+        apt_update_secs: 90,
+    };
+}
+
+/// The backend-specific inputs of the guest's network lock and first boot.
+/// Grouped so `guest_bootstrap` does not grow one parameter per backend.
+#[derive(Clone, Copy, Debug)]
+pub struct FirstBoot<'a> {
+    /// NAT endpoints excluded from TUN routing, allowed for DHCP and ICMP.
+    pub nat_allows: &'a [&'a str],
+    /// Deadlines for the first-boot toolchain leg.
+    pub budget: ToolchainBudget,
+}
+
+/// Shell fragment shared by the guest desktop and interactive SSH launches.
+pub const SESSION_UTF8: &str = include_str!("display/utf8.sh");
+
 pub fn guest_bootstrap(
     locale: &str,
     timezone: &str,
@@ -48,8 +97,10 @@ pub fn guest_bootstrap(
     session_token: &str,
     hostname: &str,
     username: &str,
-    nat_allows: &[&str],
+    first_boot: FirstBoot<'_>,
 ) -> String {
+    let nat_allows = first_boot.nat_allows;
+    let budget = first_boot.budget;
     let rules_v4 = rules_v4_text(nat_allows);
     // TUN 出口核心的路由排除：NAT 宿主机端点不进代理捕获（控制面/
     // wire 走的是它们）——按后端参数化，QEMU 与 Lima 各自的宿主段。
@@ -65,6 +116,27 @@ pub fn guest_bootstrap(
     // S1: the stamp under the toolchain leg and the host's status read one
     // audit — two lists of what a complete toolchain is would drift.
     let toolchain_audit = crate::toolchain::AUDIT;
+    let toolchain_budget = budget.total_secs;
+    let apt_update_timeout = budget.apt_update_secs;
+    let seed_mount = if budget == ToolchainBudget::QEMU {
+        r#"  if mount -t vfat -o ro,nodev,nosuid,noexec LABEL=CIDATA "$work/seed"; then
+    seed="$work/seed"
+    trap "umount \"$seed\" && rm -rf -- \"$work\"" EXIT
+  fi"#
+    } else {
+        ""
+    };
+    let fetch_pinned = include_str!("fetch-pinned.sh");
+    let (node_secs, network_secs, chrome_secs) = if budget == ToolchainBudget::LIMA {
+        (45, 45, 90)
+    } else {
+        (240, 180, 600)
+    };
+    // Only the base64 alphabet crosses both nested shell parsers. Keep the
+    // C literals out of Rust format strings and the guest shell entirely.
+    use base64::Engine as _;
+    let display_build =
+        base64::engine::general_purpose::STANDARD.encode(crate::display::first_boot());
     let desktop_setup = include_str!("desktop/setup.sh")
         .replace("@SESSION@", username)
         .replace("@INSTALLER@", include_str!("desktop/installer.py"))
@@ -102,24 +174,30 @@ TL="${{HOME:-/tmp}}/creance-oauth.log"
 . /etc/profile.d/session-env.sh 2>/dev/null || true
 case "${{1:-start}}" in
   start)
-    if pgrep -f 'Xvnc :99' >/dev/null 2>&1; then
-      echo 'oauth channel already up'
-      exit 0
+    export LANG="$SESSION_LOCALE"
+    {SESSION_UTF8}
+    if ! pgrep -f 'Xvnc :99' >/dev/null 2>&1; then
+      # setsid: the invoking ssh session ends right after start; background
+      # children must outlive its hangup to keep the channel alive.
+      setsid Xvnc :99 -geometry {screen_width}x{screen_height} -depth 24 -rfbport 5900 -localhost -SecurityTypes None >>"$TL" 2>&1 &
+      sleep 1
+      # Keyring prompts belong on the guest display. Do not export the SSH
+      # session, its environment, or host credentials into activated services.
+      dbus-update-activation-environment --systemd DISPLAY=:99 || true
+      setsid env DISPLAY=:99 openbox-session >>"$TL" 2>&1 &
     fi
-    # setsid: the invoking ssh session ends right after start; background
-    # children must outlive its hangup to keep the channel alive.
-    setsid Xvnc :99 -geometry {screen_width}x{screen_height} -depth 24 -rfbport 5900 -localhost -SecurityTypes None >>"$TL" 2>&1 &
-    sleep 1
-    setsid env DISPLAY=:99 openbox-session >>"$TL" 2>&1 &
-    # Timezone-follow: a gate-open observation may have parked the exit
-    # canonical zone in ~/.creance-tz — it wins over the provision-time
-    # SESSION_TZ.
-    CREANCE_TZ="$(cat "${{HOME:-/tmp}}/.creance-tz" 2>/dev/null || echo "$SESSION_TZ")"
-    setsid env TZ="$CREANCE_TZ" DISPLAY=:99 LANG="$SESSION_LOCALE" \
-      /usr/local/bin/creance-browser --lang="$SESSION_LANGUAGE" \
-      --start-maximized about:blank >>"$TL" 2>&1 &
+    # A browser can join a native-only session later. Do not launch two.
+    if [ "${{2:-}}" != native ] && ! pgrep -f '^/usr/local/bin/creance-browser( |$)' >/dev/null 2>&1; then
+      # Timezone-follow: a gate-open observation may have parked the exit
+      # canonical zone in ~/.creance-tz — it wins over the provision-time
+      # SESSION_TZ.
+      CREANCE_TZ="$(cat "${{HOME:-/tmp}}/.creance-tz" 2>/dev/null || echo "$SESSION_TZ")"
+      setsid env TZ="$CREANCE_TZ" DISPLAY=:99 \
+        /usr/local/bin/creance-browser --lang="$SESSION_LANGUAGE" \
+        --start-maximized about:blank >>"$TL" 2>&1 &
+    fi
     # STRICT-REVIEW §5.3 第二层：guest 不再有 websockify/Python 串流面——
-    # Xvnc:5900 由宿主 Rust 桥经 ssh -W 直抵，noVNC 资产宿主内嵌。
+    # Desktop reads X11 :99 directly. Only native OAuth clients need port 5900.
     echo 'oauth channel up (Xvnc :99 rfb 5900, host-bridged)'
     ;;
   stop)
@@ -127,6 +205,9 @@ case "${{1:-start}}" in
     pkill -f 'openbox' 2>/dev/null
     pkill -f 'Xvnc :99' 2>/dev/null
     echo 'oauth channel down'
+    ;;
+  keyring)
+    if [ -x /usr/bin/gnome-keyring-daemon ]; then echo gnome-libsecret; fi
     ;;
   status)
     pgrep -f 'Xvnc :99' >/dev/null 2>&1 && echo up || echo down
@@ -326,15 +407,17 @@ NEEDRESTART
 # `up`. Every network step carries its own deadline, and the whole
 # toolchain leg is wrapped in one hard budget so the contract section
 # is always reached.
-# The budget also has to leave room inside the wait of the provisioner:
-# limactl gives a start ten minutes, and a leg allowed to run as long
-# leaves nothing for the boot and the lockdown — tried on a real machine
-# with 600s, `limactl start` gave up while the guest was still installing
-# and `up` failed over a guest that went on provisioning. A host that
-# never answers is made cheap instead of the leg long: each download
-# below also carries a connect timeout, so it costs half a minute rather
-# than the two the kernel takes to give up on it.
-TOOLCHAIN_BUDGET=300
+# The budget also has to leave room inside the wait of the backend that
+# starts the VM. The QEMU `up` wait covers this budget, but `limactl start`
+# gives up after ten minutes, and a leg allowed to run as long leaves
+# nothing for the boot and the lockdown — tried on a real machine with
+# 600s, `limactl start` gave up while the guest was still installing and
+# `up` failed over a guest that went on provisioning. The caller therefore
+# supplies the pair (`ToolchainBudget`): QEMU raises it for a slow link,
+# Lima keeps 300s. A host that never answers is made cheap instead of the
+# leg long: retries share a per-archive deadline and each connection has
+# a 30s timeout.
+TOOLCHAIN_BUDGET={toolchain_budget}
 fresh_desktop=no
 APT_OPTS="-o Acquire::http::Timeout=20 -o Acquire::Retries=1"
 # The toolchain leg is best-effort, but never invisible: every step's
@@ -370,6 +453,12 @@ timeout "$TOOLCHAIN_BUDGET" sh -c '
   echo "toolchain start $(date -u +%FT%TZ)" >> /var/log/creance-toolchain.log
   ARCH=$(case "$(uname -m)" in aarch64) echo arm64;; *) echo x64;; esac)
   echo "arch=$ARCH" >> /var/log/creance-toolchain.log
+  work=$(mktemp -d) || exit 1
+  trap "rm -rf -- \"$work\"" EXIT
+  seed=
+  mkdir "$work/seed" || exit 1
+{seed_mount}
+{fetch_pinned}
   # node comes FIRST and with zero extra dependencies — curl and tar -z
   # ship in the base cloud image — so a fast nodejs.org wins even when the
   # apt mirror crawls (a crawling mirror used to eat the whole budget
@@ -380,44 +469,48 @@ timeout "$TOOLCHAIN_BUDGET" sh -c '
   # curl ships in the base cloud image and its TLS stack survives
   # networks that fingerprint-filter python (live lesson: urllib died
   # with UNEXPECTED_EOF where curl sailed through).
-  curl -fsSL --connect-timeout 30 -m 240 -o /tmp/creance-node.tar.gz https://nodejs.org/dist/v22.14.0/node-v22.14.0-linux-$ARCH.tar.gz >> /var/log/creance-toolchain.log 2>&1
-  echo "node download rc=$?" >> /var/log/creance-toolchain.log
   # Supply chain: the pinned tarball must match the recorded sha256
   # (nodejs.org/dist/v22.14.0/SHASUMS256.txt). A substituted tarball is
   # refused, not unpacked — the apt fallback below stays the way out.
   case "$ARCH" in
-    x64)   CREANCE_NODE_SHA256=9d942932535988091034dc94cc5f42b6dc8784d6366df3a36c4c9ccb3996f0c2 ;;
+    x64)   CREANCE_NODE_SHA256={NODE_X64} ;;
     arm64) CREANCE_NODE_SHA256=8cf30ff7250f9463b53c18f89c6c606dfda70378215b2c905d0a9a8b08bd45e0 ;;
     *)     CREANCE_NODE_SHA256= ;;
   esac
-  if [ -n "$CREANCE_NODE_SHA256" ]; then
-    echo "$CREANCE_NODE_SHA256  /tmp/creance-node.tar.gz" | sha256sum -c - >> /var/log/creance-toolchain.log 2>&1 || rm -f /tmp/creance-node.tar.gz
-  fi
+  fetch_pinned {node_secs} "https://nodejs.org/dist/v22.14.0/node-v22.14.0-linux-$ARCH.tar.gz" "$CREANCE_NODE_SHA256" "$work/creance-node.tar.gz" >> /var/log/creance-toolchain.log 2>&1
+  echo "node download rc=$?" >> /var/log/creance-toolchain.log
   # F-148: `$?` after `A && B || rm -f …` is the status of the rm — 0, every
   # time. The outcome is named before the cleanup arm gets its turn.
   node_install=ok
-  [ -f /tmp/creance-node.tar.gz ] && tar -xzf /tmp/creance-node.tar.gz -C /tmp >> /var/log/creance-toolchain.log 2>&1 \
-    && mv /tmp/node-v22.14.0-linux-$ARCH/bin/node /usr/local/bin/node.new 2>> /var/log/creance-toolchain.log \
+  [ -f "$work/creance-node.tar.gz" ] && tar -xzf "$work/creance-node.tar.gz" -C "$work" >> /var/log/creance-toolchain.log 2>&1 \
+    && mv "$work/node-v22.14.0-linux-$ARCH/bin/node" /usr/local/bin/node.new 2>> /var/log/creance-toolchain.log \
     && mv /usr/local/bin/node.new /usr/local/bin/node 2>> /var/log/creance-toolchain.log \
-    || {{ node_install=failed; rm -f /usr/local/bin/node.new /tmp/creance-node.tar.gz; }}
+    || {{ node_install=failed; rm -f /usr/local/bin/node.new "$work/creance-node.tar.gz"; }}
   echo "node install $node_install path=$(command -v /usr/local/bin/node 2>/dev/null || echo none)" >> /var/log/creance-toolchain.log
   # creance-egress（0.9.4）：guest 侧 mihomo——TUN 透明出口。与宿主核心
   # 同版本同钉板纪律；篡改的压缩包拒绝解压，install 失败不致命
   # （best-effort 腿）但会在日志里留 missing。
   case "$ARCH" in
-    x64)   CREANCE_MH_SHA256=223fab877e5795ce780ba39902e5f0b1113c1256ae244a7160f1165e017e9ccc; CREANCE_MH_ARCH=amd64 ;;
+    x64)   CREANCE_MH_SHA256={MIHOMO_X64}; CREANCE_MH_ARCH=amd64 ;;
     arm64) CREANCE_MH_SHA256=daaf78a6240a282cdfd75bcbf98fe321f6bd52765cc29e79f344191198f0b50f; CREANCE_MH_ARCH=arm64 ;;
     *)     CREANCE_MH_SHA256=; CREANCE_MH_ARCH= ;;
   esac
   if [ -n "$CREANCE_MH_SHA256" ]; then
-    curl -fsSL --connect-timeout 30 -m 180 -o /tmp/creance-mihomo.gz "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.34/mihomo-linux-$CREANCE_MH_ARCH-v1.19.34.gz" >> /var/log/creance-toolchain.log 2>&1
-    echo "mihomo download rc=$?" >> /var/log/creance-toolchain.log
-    echo "$CREANCE_MH_SHA256  /tmp/creance-mihomo.gz" | sha256sum -c - >> /var/log/creance-toolchain.log 2>&1 || rm -f /tmp/creance-mihomo.gz
+    if [ "$ARCH" = x64 ] && [ -n "$seed" ] && [ -f "$seed/{CORE_X64}" ]; then
+      fetch_pinned {network_secs} "" "{CORE_X64}" "$work/egress" >> /var/log/creance-toolchain.log 2>&1
+      echo "mihomo seed rc=$?" >> /var/log/creance-toolchain.log
+    else
+      fetch_pinned {network_secs} "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.34/mihomo-linux-$CREANCE_MH_ARCH-v1.19.34.gz" "$CREANCE_MH_SHA256" "$work/creance-mihomo.gz" >> /var/log/creance-toolchain.log 2>&1
+      echo "mihomo download rc=$?" >> /var/log/creance-toolchain.log
+      if [ -f "$work/creance-mihomo.gz" ]; then
+        gunzip -c "$work/creance-mihomo.gz" > "$work/egress" 2>> /var/log/creance-toolchain.log || rm -f "$work/egress"
+      fi
+    fi
     mihomo_install=ok
-    [ -f /tmp/creance-mihomo.gz ] && gunzip -c /tmp/creance-mihomo.gz > /usr/local/bin/creance-egress.new 2>> /var/log/creance-toolchain.log \
+    [ -s "$work/egress" ] && mv "$work/egress" /usr/local/bin/creance-egress.new 2>> /var/log/creance-toolchain.log \
       && chmod +x /usr/local/bin/creance-egress.new \
       && mv /usr/local/bin/creance-egress.new /usr/local/bin/creance-egress 2>> /var/log/creance-toolchain.log \
-      || {{ mihomo_install=failed; rm -f /usr/local/bin/creance-egress.new /tmp/creance-mihomo.gz; }}
+      || {{ mihomo_install=failed; rm -f /usr/local/bin/creance-egress.new "$work/creance-mihomo.gz"; }}
     echo "mihomo install $mihomo_install bin=$(command -v creance-egress || echo missing)" >> /var/log/creance-toolchain.log
   fi
   chmod +x /usr/local/bin/node /usr/local/bin/creance-call /usr/local/bin/creance-oauth /usr/local/bin/creance-browser 2>/dev/null || true
@@ -429,7 +522,7 @@ timeout "$TOOLCHAIN_BUDGET" sh -c '
   # when it stalls: seen on a real machine with the resolver not answering,
   # it sat on the whole budget and nothing after it ran.
   apt_update=ok
-  timeout 90 apt-get update -qq >> /var/log/creance-toolchain.log 2>&1 || apt_update=failed
+  timeout {apt_update_timeout} apt-get update -qq >> /var/log/creance-toolchain.log 2>&1 || apt_update=failed
   echo "apt update $apt_update" >> /var/log/creance-toolchain.log
   # socat is not optional tooling: the own-wire/gatewire forwarders exec
   # it. It goes EARLY — the extras line at the tail can die to a spent
@@ -444,44 +537,42 @@ timeout "$TOOLCHAIN_BUDGET" sh -c '
   # node tarball above. A substituted zip is refused, not unpacked. The
   # runtime deps come from apt (best-effort, like the rest of this leg).
   case "$ARCH" in
-    x64)   CREANCE_CFT_SHA256=59e3b43f8b3aaa292238fbdcfb36a93127debd53e212510dcdc2cc8812b4b57e; CREANCE_CFT_DIR=linux64 ;;
+    x64)   CREANCE_CFT_SHA256={CHROME_X64}; CREANCE_CFT_DIR=linux64 ;;
     arm64) CREANCE_CFT_SHA256=91669b5de79af808d498037dd974e4b09461776a1b5240b3bb656abd17e5d3ab; CREANCE_CFT_DIR=linux-arm64 ;;
     *)     CREANCE_CFT_SHA256=; CREANCE_CFT_DIR= ;;
   esac
   if [ -n "$CREANCE_CFT_SHA256" ]; then
-    curl -fsSL --connect-timeout 30 -m 240 -o /tmp/creance-chrome.zip "https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.88/$CREANCE_CFT_DIR/chrome-$CREANCE_CFT_DIR.zip" >> /var/log/creance-toolchain.log 2>&1
+    fetch_pinned {chrome_secs} "https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.88/$CREANCE_CFT_DIR/chrome-$CREANCE_CFT_DIR.zip" "$CREANCE_CFT_SHA256" "$work/creance-chrome.zip" >> /var/log/creance-toolchain.log 2>&1
     echo "chrome download rc=$?" >> /var/log/creance-toolchain.log
-    echo "$CREANCE_CFT_SHA256  /tmp/creance-chrome.zip" | sha256sum -c - >> /var/log/creance-toolchain.log 2>&1 || rm -f /tmp/creance-chrome.zip
     chrome_install=ok
-    [ -f /tmp/creance-chrome.zip ] && apt-get install '"$APT_OPTS"' -y -qq unzip >> /var/log/creance-toolchain.log 2>&1 \
-      && unzip -q -o /tmp/creance-chrome.zip -d /tmp >> /var/log/creance-toolchain.log 2>&1 \
-      && mv "/tmp/chrome-$CREANCE_CFT_DIR" /usr/local/lib/creance-chrome 2>> /var/log/creance-toolchain.log \
+    [ -f "$work/creance-chrome.zip" ] && apt-get install '"$APT_OPTS"' -y -qq unzip >> /var/log/creance-toolchain.log 2>&1 \
+      && unzip -q -o "$work/creance-chrome.zip" -d "$work" >> /var/log/creance-toolchain.log 2>&1 \
+      && mv "$work/chrome-$CREANCE_CFT_DIR" /usr/local/lib/creance-chrome 2>> /var/log/creance-toolchain.log \
       && ln -sf /usr/local/lib/creance-chrome/chrome /usr/local/bin/creance-browser 2>> /var/log/creance-toolchain.log \
       && chown root:root /usr/local/lib/creance-chrome/chrome_sandbox 2>> /var/log/creance-toolchain.log \
       && chmod 4755 /usr/local/lib/creance-chrome/chrome_sandbox 2>> /var/log/creance-toolchain.log \
-      || {{ chrome_install=failed; rm -rf "/tmp/chrome-$CREANCE_CFT_DIR" /tmp/creance-chrome.zip; }}
+      || {{ chrome_install=failed; rm -rf "$work/chrome-$CREANCE_CFT_DIR" "$work/creance-chrome.zip"; }}
     apt-get install '"$APT_OPTS"' -y -qq libnss3 libnspr4 libasound2t64 libatk-bridge2.0-0 libatk1.0-0 libcups2 libdrm2 libgbm1 libgtk-3-0 libxcomposite1 libxdamage1 libxkbcommon0 libxrandr2 libxfixes3 libpango-1.0-0 libcairo2 xdg-utils fonts-liberation >> /var/log/creance-toolchain.log 2>&1 || true
     apt-get install '"$APT_OPTS"' -y -qq tigervnc-standalone-server openbox >> /var/log/creance-toolchain.log 2>&1 || true
     echo "chrome install $chrome_install browser=$(command -v creance-browser || echo missing) vnc=$(command -v Xvnc || echo missing)" >> /var/log/creance-toolchain.log
   fi
   # Guest desktop runtimes only. The actual clients are downloaded on demand.
-  apt-get install '"$APT_OPTS"' -y -qq python3 gpgv openssl curl dbus-x11 xdg-desktop-portal-gtk libsecret-1-0 libxtst6 libnotify4 libpipewire-0.3-0t64 libx11-xcb1 libxcb-dri3-0 libxkbcommon-x11-0 libgl1 libusb-1.0-0 libtss2-esys-3.0.2-0t64 libtss2-mu-4.0.1-0t64 libtss2-tcti-device0t64 mesa-vulkan-drivers >> /var/log/creance-toolchain.log 2>&1 || true
-  # Last, because the desktop does not wait for it and it is the one
-  # download without a checksum: a leg cut by its budget loses this and
-  # nothing the product itself needs. The installer is fetched before it
-  # runs. What that URL hands out is not always a script — on an
-  # intercepting network it answered with a web page, which was then piped
-  # to bash word for word.
-  curl -fsSL --connect-timeout 30 -m 120 -o /tmp/creance-claude-install.sh https://claude.ai/install.sh >> /var/log/creance-toolchain.log 2>&1
-  echo "claude installer download rc=$?" >> /var/log/creance-toolchain.log
-  if [ -s /tmp/creance-claude-install.sh ] && head -n 1 /tmp/creance-claude-install.sh | grep -q "^#!"; then
-    bash /tmp/creance-claude-install.sh >> /var/log/creance-toolchain.log 2>&1 || echo "claude installer failed rc=$?" >> /var/log/creance-toolchain.log
-  else
-    echo "claude installer refused: the download is not a script" >> /var/log/creance-toolchain.log
-    rm -f /tmp/creance-claude-install.sh
-  fi
+  apt-get install '"$APT_OPTS"' -y -qq python3 gpgv openssl curl dbus-x11 xdg-desktop-portal-gtk libsecret-1-0 gnome-keyring libxtst6 libnotify4 libpipewire-0.3-0t64 libx11-xcb1 libxcb-dri3-0 libxkbcommon-x11-0 libgl1 libusb-1.0-0 libtss2-esys-3.0.2-0t64 libtss2-mu-4.0.1-0t64 libtss2-tcti-device0t64 mesa-vulkan-drivers >> /var/log/creance-toolchain.log 2>&1 || true
   apt-get install '"$APT_OPTS"' -y -qq git socat xz-utils >> /var/log/creance-toolchain.log 2>&1 || true
-  echo "toolchain end $(date -u +%FT%TZ) node=$(/usr/local/bin/node -v 2>/dev/null || command -v node || echo missing) claude=$(command -v claude || echo missing)" >> /var/log/creance-toolchain.log
+  # Guest display build.
+  # A dropped archive can strand the whole compiler after lockdown. Only
+  # reacquire packages, never replay dpkg or run a build on a partial set.
+  display_packages() {{
+    /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get install '"$APT_OPTS"' -y -qq --no-install-recommends "$1" gcc libc6-dev libxdamage-dev libxfixes-dev libxext-dev libx11-dev libxtst-dev libavcodec-dev libavutil-dev >> /var/log/creance-toolchain.log 2>&1
+  }}
+  if (display_packages --download-only || display_packages --download-only) &&
+     display_packages --no-download &&
+     /usr/bin/printf "%s" "{display_build}" | /usr/bin/base64 -d | /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C /bin/sh -eu >> /var/log/creance-toolchain.log 2>&1; then
+    echo "display installed" >> /var/log/creance-toolchain.log
+  else
+    echo "display install failed" >> /var/log/creance-toolchain.log
+  fi
+  echo "toolchain end $(date -u +%FT%TZ) node=$(/usr/local/bin/node -v 2>/dev/null || command -v node || echo missing)" >> /var/log/creance-toolchain.log
 ' || leg=cut
   # The outcome is read off the disk, the same way whether the leg ran to
   # its end or was cut: a leg that ended with a download failed is no more
@@ -765,7 +856,7 @@ GUEST_HOME=$(getent passwd {username} | cut -d: -f6)
 mod tests {
     use super::*;
 
-    fn script() -> String {
+    fn script_with(budget: ToolchainBudget) -> String {
         guest_bootstrap(
             "en_US.UTF-8",
             "Asia/Shanghai",
@@ -773,8 +864,78 @@ mod tests {
             "a".repeat(48).as_str(),
             "nitro-012a",
             "dev0123abcd",
-            &["10.0.2.2", "10.0.2.3"],
+            FirstBoot {
+                nat_allows: &["10.0.2.2", "10.0.2.3"],
+                budget,
+            },
         )
+    }
+
+    /// The script as QEMU ships it: the slow-link budget.
+    fn script() -> String {
+        script_with(ToolchainBudget::QEMU)
+    }
+
+    #[test]
+    fn browser_is_started_only_when_requested_and_can_join_a_native_desktop() {
+        let bootstrap = script();
+        let channel = bootstrap
+            .split_once("<<'OAUTHCHAN'\n")
+            .unwrap()
+            .1
+            .split_once("\nOAUTHCHAN")
+            .unwrap()
+            .0;
+        // Run the shipped start branch with inert stand-ins, never a real X server.
+        let channel = channel
+            .replace("dbus-update-activation-environment", "dbus_update")
+            .replace(". /etc/profile.d/session-env.sh", ":")
+            .replace(">>\"$TL\" 2>&1 &", "")
+            .replace("sleep 1", ":");
+        let run = |mode: &str, running: &str| {
+            let commands = format!(
+                r#"
+                pgrep() {{ case "$2" in
+                    *Xvnc*) test "$RUNNING" != none ;;
+                    *creance-browser*) test "$RUNNING" = both ;;
+                    *) exit 3 ;;
+                esac; }}
+                dbus_update() {{ echo "session-bus $*"; }}
+                setsid() {{ echo "$*"; }}
+                {channel}"#
+            );
+            let out = std::process::Command::new("sh")
+                .args(["-c", &commands, "test", "start", mode])
+                .env_clear()
+                .env("RUNNING", running)
+                .env("HOME", "/dev/null")
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let native = run("native", "none");
+        assert!(native.contains("Xvnc :99"));
+        assert!(native.contains("openbox-session"));
+        assert!(
+            native.contains("session-bus --systemd DISPLAY=:99"),
+            "{native}"
+        );
+        assert!(!native.contains("--all"));
+        assert!(channel.contains("keyring)"));
+        assert!(channel.contains("-x /usr/bin/gnome-keyring-daemon"));
+        assert!(
+            bootstrap
+                .lines()
+                .any(|l| l.contains("apt-get install") && l.contains(" gnome-keyring "))
+        );
+        assert!(!native.contains("creance-browser"));
+        assert!(run("", "none").contains("creance-browser"));
+        let join = run("", "desktop");
+        assert!(join.contains("creance-browser"));
+        assert!(!join.contains("openbox-session"));
+        assert!(!run("", "both").contains("creance-browser"));
+        assert!(!run("native", "desktop").contains("creance-browser"));
     }
 
     #[test]
@@ -1144,13 +1305,16 @@ mod tests {
         for tool in [
             "node",
             "creance-egress",
-            "claude",
             "creance-browser",
             "Xvnc",
             "openbox",
         ] {
             executable(&dir.join("full").join(tool), "#!/bin/sh\nexit 0\n");
         }
+        executable(
+            &dir.join("full/creance-display"),
+            "#!/bin/sh\n[ \"$1\" = --check ]\n",
+        );
         // The walkthrough's guest: the browser in place, none of its
         // libraries.
         std::fs::create_dir_all(dir.join("no-libs")).unwrap();
@@ -1164,6 +1328,11 @@ mod tests {
         // The lookup path is the toolbox plus whichever of the test's own
         // directories the case names, colon-separated.
         let run = |leg: &str, dirs: &str| {
+            let block = if dirs.split(':').any(|d| d == "full") {
+                block.replace("/nowhere/creance-display", "/full/creance-display")
+            } else {
+                block.clone()
+            };
             let path = std::iter::once(format!("{}/toolbox", dir.display()))
                 .chain(
                     dirs.split(':')
@@ -1197,7 +1366,7 @@ mod tests {
             budget.trim_start_matches("TOOLCHAIN_BUDGET=")
         );
         let ended = "the first-boot leg ended with tools missing";
-        let nothing = "missing node\nmissing creance-egress\nmissing claude\nmissing creance-browser\nmissing Xvnc\nmissing openbox\n";
+        let nothing = "missing node\nmissing creance-egress\nmissing creance-browser\nmissing Xvnc\nmissing openbox\nmissing creance-display\n";
         for (leg, path, listed, header) in [
             ("cut", "empty", nothing, cut.as_str()),
             ("ok", "empty", nothing, ended),
@@ -1227,6 +1396,76 @@ mod tests {
     }
 
     #[test]
+    fn pinned_bootstrap_recovers_partial_tls_failures_and_refuses_bad_bytes() {
+        // Exercise the actual sh fragment embedded in both cloud-init and Lima.
+        let s = script();
+        let start = s
+            .find("fetch_pinned() (")
+            .expect("bounded first-boot downloader");
+        let end = start + s[start..].find("\n)").unwrap() + 2;
+        let body = &s[start..end];
+        assert!(!body.contains('\''));
+        let cases = r#"
+set -eu
+if ! command -v sha256sum >/dev/null; then sha256sum() { shasum -a 256 "$@"; }; fi
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+cd "$work"
+sleep() { :; }
+curl() {
+  test "$1" = -q || return 91
+  case " $* " in *" -C - "*) ;; *) return 92;; esac
+  while [ "$1" != -o ]; do shift; done
+  part=$2
+  n=$((n + 1))
+  echo "$n" > count
+  case "$mode:$n" in
+    recover:1) return 35;;
+    recover:2|range:1) printf a > "$part"; return 18;;
+    recover:3) test "$(cat "$part")" = a || return 93; printf bc >> "$part";;
+    range:2) return 33;;
+    range:3) test ! -s "$part" || return 94; printf abc > "$part";;
+    corrupt:*) printf broken > "$part";;
+    dead:*) return 28;;
+    cert:*) return 60;;
+    *) return 95;;
+  esac
+}
+pin=ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+seed="$work/seed"
+mkdir "$seed"
+printf abc > "$seed/$pin"
+mode=no_network
+fetch_pinned 60 https://example.invalid "$pin" cached
+test "$(cat cached)" = abc
+test ! -e count
+printf bogus > "$seed/$pin"
+if fetch_pinned 60 https://example.invalid "$pin" tampered; then exit 7; fi
+test ! -e tampered
+test ! -e count
+seed=
+for mode in recover range corrupt dead cert; do
+  n=0
+  rc=0
+  fetch_pinned 60 https://example.invalid "$pin" "$mode" || rc=$?
+  case "$mode" in
+    recover|range) test "$rc" = 0 && test "$(cat "$mode")" = abc && test "$(cat count)" = 3 || exit 1;;
+    dead) test "$rc" = 28 && test "$(cat count)" = 5 || exit 2;;
+    cert) test "$rc" = 60 && test "$(cat count)" = 1 || exit 3;;
+    corrupt) test "$rc" != 0 && test "$(cat count)" = 1 || exit 4;;
+  esac
+  if [ "$rc" != 0 ]; then test ! -e "$mode"; fi
+  test ! -e "$mode.part"
+done
+"#;
+        let run = std::process::Command::new("/bin/sh")
+            .args(["-c", &format!("{body}\n{cases}")])
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{run:?}");
+    }
+
+    #[test]
     fn every_download_fails_fast_on_a_dead_host() {
         // F-054 keeps its hard budget; S1 gives a slow network room to
         // finish by making a host that never answers cost a connect
@@ -1234,14 +1473,21 @@ mod tests {
         let s = script();
         let leg = s.find("timeout \"$TOOLCHAIN_BUDGET\" sh -c '").unwrap();
         let end = s[leg..].find("\n' || leg=cut\n").unwrap() + leg;
-        let downloads: Vec<&str> = s[leg..end]
+        let leg = &s[leg..end];
+        assert_eq!(leg.matches("curl -q -fsSL ").count(), 1);
+        assert!(leg.contains(r#"--connect-timeout 30 -m "$remaining" "#));
+        assert!(leg.contains("--proto =https --proto-redir =https"));
+        let calls: Vec<_> = leg
             .lines()
-            .filter(|l| l.contains("curl -fsSL"))
+            .filter(|l| l.trim_start().starts_with("fetch_pinned "))
             .collect();
-        assert_eq!(downloads.len(), 4, "{downloads:?}");
-        for l in downloads {
-            assert!(l.contains("--connect-timeout 30 "), "{l}");
-            assert!(l.contains(" -m "), "{l}");
+        assert_eq!(calls.len(), 4);
+        assert!(calls[1].contains(CORE_X64));
+        for (line, pin) in [calls[0], calls[2], calls[3]]
+            .iter()
+            .zip(["NODE", "MH", "CFT"])
+        {
+            assert!(line.contains(&format!("$CREANCE_{pin}_SHA256")), "{line}");
         }
     }
 
@@ -1255,16 +1501,8 @@ mod tests {
         let end = s[start..].find("\n  # creance-egress").unwrap() + start;
         let dir = std::env::temp_dir().join(format!("creance-f148-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        // The temp directory may itself sit under /tmp (on Linux it
-        // does), so the block's /tmp/ is rewritten first: after that, the
-        // paths put in place of the others are not rewritten a second
-        // time. (They were, once, on the hosted Linux runner: the install's
-        // destination came out doubled, and the install failed.) The
-        // archive is unpacked into the scratch directory too, not into the
-        // host's /tmp.
         let block = s[start..end]
-            .replace("/tmp/", &format!("{}/tmp/", dir.display()))
-            .replace(" -C /tmp ", &format!(" -C {}/tmp ", dir.display()))
+            .replace("$work", &format!("{}/tmp", dir.display()))
             .replace("/usr/local/bin/", &format!("{}/bin/", dir.display()))
             .replace(
                 "/var/log/creance-toolchain.log",
@@ -1346,7 +1584,11 @@ mod tests {
             );
             checked += 1;
         }
-        assert!(checked >= 4, "the downloads still log their rc: {checked}");
+        let downloaded = lines
+            .iter()
+            .filter(|l| l.trim_start().starts_with("fetch_pinned "))
+            .count();
+        assert_eq!(checked, downloaded, "each first-boot download logs its rc");
     }
 
     /// The leg's budget, as the script spells the line.
@@ -1368,7 +1610,7 @@ mod tests {
         let s = script();
         assert!(
             s.contains(
-                "\n  timeout 90 apt-get update -qq >> /var/log/creance-toolchain.log 2>&1 || apt_update=failed\n"
+                "\n  timeout 900 apt-get update -qq >> /var/log/creance-toolchain.log 2>&1 || apt_update=failed\n"
             ),
             "{s}"
         );
@@ -1383,10 +1625,35 @@ mod tests {
         // have to fit around the leg. A leg of 600s was tried on a real
         // machine: `limactl start` gave up while the guest was still
         // installing, and `up` failed over a guest that went on provisioning.
-        let budget: u64 = budget_line().split('=').nth(1).unwrap().parse().unwrap();
+        let s = script_with(ToolchainBudget::LIMA);
+        let budget: u64 = s
+            .lines()
+            .find(|l| l.starts_with("TOOLCHAIN_BUDGET="))
+            .unwrap()
+            .split('=')
+            .nth(1)
+            .unwrap()
+            .parse()
+            .unwrap();
         assert!(
             budget + 180 <= 600,
             "a leg of {budget}s leaves the boot and the lockdown less than three of the ten minutes"
+        );
+    }
+
+    #[test]
+    fn qemu_raises_the_budget_for_a_slow_host_link() {
+        // 2026-12-25: the first boot spent 23 minutes in this leg on a slow
+        // link; the 300s Lima budget cut it before Xvnc/openbox could land.
+        // The QEMU wait is sized above the leg it starts.
+        let s = script();
+        assert!(
+            s.contains("TOOLCHAIN_BUDGET=3600\n"),
+            "QEMU keeps the slow-link budget"
+        );
+        assert!(
+            s.contains("\n  timeout 900 apt-get update -qq"),
+            "the read-only apt refresh gets its own longer bound"
         );
     }
 
@@ -1478,37 +1745,13 @@ mod tests {
     }
 
     #[test]
-    fn claude_installer_is_checked_before_it_runs() {
-        // S1: on an intercepting network the installer URL answered with a
-        // web page, which was piped to bash word for word.
-        let s = script();
-        assert!(!s.contains("https://claude.ai/install.sh | bash"), "{s}");
-        let download = s
-            .find(
-                "curl -fsSL --connect-timeout 30 -m 120 -o /tmp/creance-claude-install.sh https://claude.ai/install.sh",
-            )
-            .unwrap();
-        let check = s
-            .find("head -n 1 /tmp/creance-claude-install.sh | grep -q \"^#!\"")
-            .unwrap();
-        let run = s.find("bash /tmp/creance-claude-install.sh").unwrap();
-        assert!(download < check && check < run, "download, check, run: {s}");
-        assert!(
-            s[check..run].contains("then"),
-            "the run must sit behind the check: {s}"
-        );
-        // It is the last download: the desktop does not wait for it, so a
-        // leg cut by its budget loses the agent and nothing the product
-        // itself needs.
-        let desktop = s
-            .find("apt-get install '\"$APT_OPTS\"' -y -qq tigervnc-standalone-server openbox")
-            .unwrap();
-        let end = s.find("\n' || leg=cut\n").unwrap();
-        assert!(desktop < download && download < end, "{s}");
-        assert!(
-            s.contains("claude installer refused: the download is not a script"),
-            "{s}"
-        );
+    fn first_boot_does_not_install_or_audit_an_optional_cli() {
+        for budget in [ToolchainBudget::QEMU, ToolchainBudget::LIMA] {
+            let s = script_with(budget);
+            let leg = s.find("TOOLCHAIN_BUDGET=").unwrap();
+            let end = s.find("touch /var/lib/creance-toolchain-done").unwrap();
+            assert!(!s[leg..end].contains("claude"));
+        }
     }
 
     #[test]
@@ -2013,14 +2256,6 @@ mod tests {
             "[ -n \"$GUEST_HOME\" ] && rm -f \"$GUEST_HOME/password\" || true\n",
         );
         assert_eq!(&s[apply..], expected_tail, "{s}");
-        // F-084/F-087/F-091: a bad node checksum must never be unpacked —
-        // the conditional's full line (a `&& false` append breaks it),
-        // the rm gate, exactly one nodejs.org download.
-        assert!(
-            s.contains("if [ -n \"$CREANCE_NODE_SHA256\" ]; then\n"),
-            "{s}"
-        );
-        assert!(s.contains("sha256sum -c - >> /var/log/creance-toolchain.log 2>&1 || rm -f /tmp/creance-node.tar.gz"), "{s}");
         assert_eq!(
             s.matches("nodejs.org/dist/v22.14.0/node-v22.14.0-linux")
                 .count(),
@@ -2523,5 +2758,65 @@ echo "$2:x:1000:1000::{root}/home/$2:/bin/sh"
             s.contains("fonts-liberation"),
             "fonts must ride the toolchain"
         );
+    }
+
+    #[test]
+    fn display_packages_retry_downloads_only_and_never_replay_dpkg() {
+        let s = script();
+        let start = s.find("# Guest display build.").unwrap();
+        let end = s[start..].find("/usr/bin/printf").unwrap() + start;
+        // Run the generated branch with a recording APT. Never execute a host install.
+        let apt = "/usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get";
+        let branch = s[start..end]
+            .replace(apt, "sim_apt")
+            .replace(">> /var/log/creance-toolchain.log 2>&1", "")
+            .replace("'\"$APT_OPTS\"'", "");
+        assert!(!branch.contains("apt-get"));
+        let program = format!(
+            r#"
+            downloads=0
+            sim_apt() {{
+                case " $* " in
+                    *" --download-only "*) echo get
+                        downloads=$((downloads+1))
+                        test "$downloads" -gt "$FAILS" ;;
+                    *" --no-download "*) echo install; test "$FAIL_INSTALL" = no ;;
+                    *) echo unexpected; return 1 ;;
+                esac
+            }}
+            {branch} echo build; then :; else echo failed; fi"#
+        );
+        for (failures, fail_install, expected) in [
+            ("1", "no", "get\nget\ninstall\nbuild\n"),
+            ("2", "no", "get\nget\nfailed\n"),
+            ("0", "yes", "get\ninstall\nfailed\n"),
+            ("0", "no", "get\ninstall\nbuild\n"),
+        ] {
+            let result = std::process::Command::new("sh")
+                .args(["-c", &program])
+                .env("FAILS", failures)
+                .env("FAIL_INSTALL", fail_install)
+                .output()
+                .unwrap();
+            assert!(result.status.success(), "{result:?}");
+            assert_eq!(String::from_utf8(result.stdout).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn display_bootstrap_is_bounded_and_uses_the_shared_builder() {
+        for budget in [ToolchainBudget::LIMA, ToolchainBudget::QEMU] {
+            let s = script_with(budget);
+            // Linux MAX_ARG_STRLEN is 32 pages, including the NUL terminator.
+            assert!(s.len() < 32 * 4096, "bootstrap is {} bytes", s.len());
+            let start = s.find("timeout \"$TOOLCHAIN_BUDGET\" sh -c '").unwrap();
+            let end = s.find("\n' || leg=cut\n").unwrap();
+            let leg = &s[start..end];
+            assert!(leg.contains("libxdamage-dev libxfixes-dev"));
+            assert!(leg.contains("libavcodec-dev libavutil-dev"));
+            assert!(leg.contains("/usr/bin/base64 -d | /usr/bin/env -i"));
+            assert!(crate::toolchain::AUDIT.contains("/usr/local/bin/creance-display --check"));
+            assert!(crate::toolchain::REQUIRED.contains(&"creance-display"));
+        }
     }
 }

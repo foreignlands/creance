@@ -338,7 +338,11 @@ fn environment_row(f: &Facts, reminders: &mut Reminders) -> Line {
                     "运行中 · 暂时无法确认工具是否齐全。下次启动环境时会再次核对。",
                 );
             };
-            if !missing.required.is_empty() {
+            if missing.required == ["creance-display"] {
+                reminders.note(crate::toolchain::warnings(missing).join(""), None);
+                return Line::new(ReadinessState::Attention, "运行中 · 工作台桌面不可用");
+            }
+            if !missing.is_complete() {
                 let what = parts(&missing.required);
                 return Line::new(ReadinessState::Down, &format!("运行中 · 缺少{what}"))
                     .fault(
@@ -348,19 +352,6 @@ fn environment_row(f: &Facts, reminders: &mut Reminders) -> Line {
                         ),
                     )
                     .with(act(ReadinessActionId::RefreshStatus, "重新检查"));
-            }
-            if !missing.agents.is_empty() {
-                reminders.note(
-                    format!(
-                        "还没有安装 {}；可以在 Agent 面板里联网安装。",
-                        agents(&missing.agents)
-                    ),
-                    act(ReadinessActionId::OpenAgents, "打开 Agent 面板"),
-                );
-                return Line::new(
-                    ReadinessState::Attention,
-                    &format!("运行中 · 还没有安装 {}", agents(&missing.agents)),
-                );
             }
             Line::new(ReadinessState::Ok, "运行中 · 完整")
         }
@@ -517,25 +508,11 @@ fn parts(names: &[String]) -> String {
             "creance-browser" => "浏览器",
             "creance-browser runtime libraries" => "浏览器的运行库",
             "Xvnc" | "openbox" => "桌面",
+            "creance-display" => "桌面显示程序或编码器",
             other => other,
         })
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
-        .collect::<Vec<_>>()
-        .join("、")
-}
-
-fn agents(ids: &[String]) -> String {
-    ids.iter()
-        .map(|id| {
-            // Guest audit rows contain command names, while the panel uses IDs.
-            crate::agents::REGISTRY
-                .iter()
-                .find(|agent| agent.kind == "cli" && (agent.launch == id || agent.id == id))
-                .map(|agent| agent.name)
-                .unwrap_or(id.as_str())
-                .to_owned()
-        })
         .collect::<Vec<_>>()
         .join("、")
 }
@@ -575,10 +552,9 @@ mod tests {
         }
     }
 
-    fn missing(required: &[&str], agents: &[&str]) -> Missing {
+    fn missing(required: &[&str]) -> Missing {
         Missing {
             required: required.iter().map(|s| s.to_string()).collect(),
-            agents: agents.iter().map(|s| s.to_string()).collect(),
         }
     }
 
@@ -614,7 +590,7 @@ mod tests {
         // F-147 as it happened: the first boot did not install the egress
         // core, `creance up` recorded it, the workbench said ready.
         let verdict = judge(&with(&ready(), |f| {
-            f.toolchain = Some(missing(&["creance-egress"], &[]));
+            f.toolchain = Some(missing(&["creance-egress"]));
         }));
         assert_eq!(verdict.shield, ReadinessState::Down);
         assert_eq!(verdict.label, "环境不完整");
@@ -634,24 +610,15 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_agent_cli_is_a_reminder() {
+    fn optional_agents_do_not_affect_readiness() {
         let verdict = judge(&with(&ready(), |f| {
             f.toolchain = Some(creance_vm::toolchain::classify(
                 "missing claude\nmissing codex\n",
             ));
         }));
-        assert_eq!(verdict.shield, ReadinessState::Attention);
-        assert_eq!(verdict.label, "可用，1 项提醒");
-        assert!(
-            verdict.reason.contains("Claude Code CLI、Codex CLI"),
-            "{}",
-            verdict.reason
-        );
-        assert_eq!(
-            verdict.action.map(|a| a.id),
-            Some(ReadinessActionId::OpenAgents)
-        );
-        assert_eq!(verdict.reminders.len(), 1);
+        assert_eq!(verdict.shield, ReadinessState::Ok);
+        assert!(verdict.action.is_none());
+        assert!(verdict.reminders.is_empty());
     }
 
     #[test]
@@ -679,7 +646,7 @@ mod tests {
         // A desktop that did not install is incomplete too: it cannot be
         // added later, and in doubt red.
         let no_desktop = with(&ready(), |f| {
-            f.toolchain = Some(missing(&["Xvnc", "openbox"], &[]));
+            f.toolchain = Some(missing(&["Xvnc", "openbox"]));
         });
         assert_eq!(judge(&no_desktop).label, "环境不完整");
         assert_eq!(judge(&no_desktop).rows[0].evidence, "运行中 · 缺少桌面");
@@ -926,25 +893,25 @@ mod tests {
     #[test]
     fn reminders_are_counted_and_the_worst_leads() {
         let verdict = judge(&with(&ready(), |f| {
-            f.toolchain = Some(missing(&[], &["claude-code"]));
+            f.gate.as_mut().unwrap().lease_remaining = Some(EXPIRING_SOON);
             f.security_check = None;
         }));
         assert_eq!(verdict.label, "可用，2 项提醒");
         assert_eq!(verdict.reminders.len(), 2);
-        assert!(verdict.reminders[0].contains("Claude Code"));
+        assert!(verdict.reminders[0].contains("网络授权"));
         assert!(verdict.reminders[1].contains("安全检查"));
 
         // Red outranks amber: one red line and the shield is red, with
         // that line's own words and action.
         let verdict = judge(&with(&ready(), |f| {
-            f.toolchain = Some(missing(&[], &["claude-code"]));
-            f.vm = api::VmState::Stopped;
+            f.toolchain = Some(missing(&["Xvnc"]));
+            f.security_check = None;
         }));
         assert_eq!(verdict.shield, ReadinessState::Down);
-        assert_eq!(verdict.label, "环境已停止");
+        assert_eq!(verdict.label, "环境不完整");
         assert_eq!(
             verdict.action.map(|a| a.id),
-            Some(ReadinessActionId::StartEnvironment)
+            Some(ReadinessActionId::RefreshStatus)
         );
     }
 
@@ -1000,7 +967,7 @@ mod tests {
             security: None,
             runtime: None,
         };
-        let facts = Facts::from_status(&status, Some(missing(&["creance-egress"], &[])), now());
+        let facts = Facts::from_status(&status, Some(missing(&["creance-egress"])), now());
         assert!(facts.gate.is_none(), "no epoch means no daemon");
         assert_eq!(facts.transition, Some(Transition::Creating));
         assert_eq!(facts.vm, api::VmState::Running);
@@ -1065,5 +1032,23 @@ mod tests {
         assert_eq!(json["shield"], "ok");
         assert_eq!(json["rows"][1]["id"], "network");
         assert!(json.get("action").is_none(), "ready has nothing to do");
+    }
+
+    #[test]
+    fn a_missing_display_does_not_disqualify_the_existing_terminal() {
+        let verdict = judge(&with(&ready(), |f| {
+            f.toolchain = Some(missing(&["creance-display"]));
+        }));
+        assert_eq!(verdict.shield, ReadinessState::Attention);
+        assert!(verdict.reason.contains("桌面"));
+        assert!(verdict.reason.contains("终端"));
+        assert!(verdict.reason.contains("应用页检查并更新显示组件"));
+        assert_eq!(verdict.rows[0].state, ReadinessState::Attention);
+
+        let mixed = judge(&with(&ready(), |f| {
+            f.toolchain = Some(missing(&["creance-display", "creance-egress"]));
+        }));
+        assert_eq!(mixed.shield, ReadinessState::Down);
+        assert!(mixed.reason.contains("出口核心"));
     }
 }

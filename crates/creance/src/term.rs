@@ -151,6 +151,16 @@ pub struct TermParams {
     pub rows: u16,
 }
 
+fn guest_command(params: &TermParams) -> String {
+    format!(
+        "{}export TERM=xterm-256color; stty rows {} cols {} 2>/dev/null; {}",
+        creance_vm::provision::SESSION_UTF8,
+        params.rows,
+        params.cols,
+        params.launch
+    )
+}
+
 /// 校验+提取 ws 握手参数；key 缺失或非 base64-ish 即拒绝。
 pub fn handshake_key(fields: &[(String, String)]) -> Option<String> {
     let mut upgrade = false;
@@ -204,10 +214,7 @@ pub fn run(
         // -tt 强制 guest 侧 pty——TUI agent 的硬需求；host 侧无需 tty
         .arg("-tt")
         .arg("127.0.0.1")
-        .arg(format!(
-            "export TERM=xterm-256color; stty rows {} cols {} 2>/dev/null; {}",
-            params.rows, params.cols, params.launch
-        ));
+        .arg(guest_command(&params));
     cmd.stderr(Stdio::null());
     // ssh 把本地终端的设置原样带给客体的伪终端，也只在本地有终端时转告窗口
     // 尺寸：它的标准输入和输出是宿主侧伪终端的从端。
@@ -311,6 +318,31 @@ mod tests {
     use super::*;
     use std::net::TcpStream;
     use std::time::{Duration, Instant};
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn guest_terminal_preserves_utf8_and_repairs_unusable_locales() {
+        let cmd = guest_command(&TermParams {
+            launch: r#"printf '%s ' "$LC_ALL"; /usr/bin/locale charmap"#.into(),
+            cols: 80,
+            rows: 24,
+        });
+        for (locale, expected) in [
+            ("C", "C.UTF-8"),
+            ("C.utf8", "C.utf8"),
+            ("invalid.UTF-8", "C.UTF-8"),
+        ] {
+            let out = std::process::Command::new("/bin/sh")
+                .args(["-c", &cmd])
+                .env_clear()
+                .env("LC_ALL", locale)
+                .stdin(std::process::Stdio::null())
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            assert_eq!(out.stdout, format!("{expected} UTF-8\n").as_bytes());
+        }
+    }
 
     /// A process standing in for ssh: it says when it is up, and says so
     /// again when it is told the window changed.

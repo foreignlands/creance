@@ -1,17 +1,15 @@
+import '../theme';
 import { createRoot } from 'react-dom/client';
-import { ConfigRepair, FirstRun, OperationReview } from './FirstRun';
+import { ConfigRepair, FirstRun, onboardingComplete, OperationReview } from './FirstRun';
 import type { StatusResponse } from '../api/types.gen';
 import { pendingOperation, readWithTimeout, recentHistory, reviewOperation } from '../api/operations';
-import '../ui/tokens.css';
+import '../ui/components/base.css';
 import './first-run.css';
 
 async function boot() {
   const el = document.getElementById('root');
   if (!el) return;
   const root = createRoot(el);
-  // Boot probe: if this is not visible in the real WKWebView, the bundle
-  // itself is not executing (not a first-run logic problem).
-  root.render(<div style={{ padding: 40, color: '#f2f2f4', fontSize: 14 }}>creance booting…</div>);
   try {
     const pending = pendingOperation();
     if (pending) {
@@ -27,10 +25,7 @@ async function boot() {
     if (typeof status?.onboarding_complete !== 'boolean') {
       throw new Error('状态响应不完整');
     }
-    const ready = status.onboarding_complete;
-    if (ready) {
-      // The legacy workbench owns the post-onboarding experience; first-run
-      // stays reachable until the environment has completed one full up.
+    if (onboardingComplete(status)) {
       window.location.replace('/');
       return;
     }

@@ -399,7 +399,6 @@ pub enum ReadinessActionId {
     CreateEnvironment,
     StartEnvironment,
     RebuildEnvironment,
-    OpenAgents,
     Connect,
     Reconnect,
     Reauthorize,
@@ -689,10 +688,20 @@ pub struct SourceFailure {
     pub error: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum RefreshStatus {
+    NoSources,
+    Completed,
+    Partial,
+    Failed,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 pub struct RefreshResponse {
-    /// The request ran; whether every source came back is in `failed`.
+    /// The batch finished. Read `status` for the outcome across subscriptions.
     pub ok: bool,
+    pub status: RefreshStatus,
     pub refreshed: usize,
     pub failed: Vec<SourceFailure>,
 }
@@ -741,6 +750,25 @@ pub struct ExitBindResponse {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct DesktopOpenRequest {
+    pub instance: String,
+    /// Browser mode is the default when native is omitted.
+    #[serde(default)]
+    pub native: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct DesktopLaunchRequest {
+    pub id: String,
+    pub instance: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct DesktopCloseRequest {
+    pub instance: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
 pub struct DesktopOpenResponse {
     pub ok: bool,
     pub port: u16,
@@ -748,7 +776,60 @@ pub struct DesktopOpenResponse {
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 pub struct DesktopStatusResponse {
+    pub instance: String,
     pub open: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+pub enum DesktopInstaller {
+    Current,
+    Legacy,
+    Unavailable,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+pub enum DisplayState {
+    Current,
+    Outdated,
+    Missing,
+    Unavailable,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+pub enum DesktopSource {
+    System,
+    Managed,
+    Absent,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct DesktopAppStatus {
+    pub id: String,
+    pub installed: bool,
+    pub source: DesktopSource,
+    pub version: Option<String>,
+    pub updatable: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct DesktopComponentsResponse {
+    /// A failed X connection is distinct from a confirmed absent display.
+    pub desktop_open: Option<bool>,
+    pub installer: DesktopInstaller,
+    pub revision: String,
+    pub display: DisplayState,
+    pub can_update: bool,
+    pub message: String,
+    pub apps: Vec<DesktopAppStatus>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct DesktopUpdateRequest {
+    pub revision: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
@@ -767,6 +848,110 @@ pub struct AgentIdRequest {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct LocalModelRequest {
+    pub id: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct LocalCodeRequest {
+    pub instance: String,
+    pub files: Vec<String>,
+    pub task: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct CodeChange {
+    pub name: String,
+    pub diff: String,
+    pub sha256: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct LocalCodeResponse {
+    pub folder: String,
+    pub changes: Vec<CodeChange>,
+    pub gpu_mib: u32,
+    pub edits: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct CodeAdoptRequest {
+    pub instance: String,
+    pub folder: String,
+    pub name: String,
+    pub sha256: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct CodeAdoptResponse {
+    pub file: String,
+}
+
+// Keep each route strict: neither accepts URLs, credentials or arbitrary proxy hosts.
+// ts-rs supports deny_unknown_fields on structs, not on the outer tagged enum.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct HostDirectDownload {}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct HostLoopbackDownload {
+    pub port: std::num::NonZeroU16,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(tag = "route", rename_all = "lowercase")]
+pub enum HostInstallRequest {
+    Direct(HostDirectDownload),
+    Loopback(HostLoopbackDownload),
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+pub enum HostWeightReview {
+    Missing,
+    Partial,
+    Verified,
+    Mismatch,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct HostModelStatus {
+    pub total_mib: u32,
+    pub free_mib: u32,
+    pub runtime: bool,
+    pub weight: bool,
+    pub cached_mib: u32,
+    pub busy: bool,
+    #[serde(default)]
+    pub recommendation: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct LocalModelInfo {
+    pub id: String,
+    pub name: String,
+    pub size: String,
+    pub installed: bool,
+    pub acceleration: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct LocalModelsResponse {
+    pub runtime: bool,
+    pub runtime_cached_mib: u32,
+    pub selected: String,
+    pub models: Vec<LocalModelInfo>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
 pub struct AgentDetectResponse {
     pub installed: bool,
 }
@@ -777,6 +962,43 @@ pub struct AgentUpdateResponse {
     pub before: String,
     pub after: String,
     pub changed: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+pub enum MagpieState {
+    Available,
+    Partial,
+    Empty,
+    Unavailable,
+    Unsupported,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct MagpieUsage {
+    pub requests: Option<u64>,
+    pub tokens: Option<u64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct MagpieWindow {
+    pub name: String,
+    pub used_percent: Option<f64>,
+    pub resets_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct MagpieQuota {
+    pub provider: String,
+    pub windows: Vec<MagpieWindow>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct MagpieSummaryResponse {
+    pub usage_state: MagpieState,
+    pub quota_state: MagpieState,
+    pub usage: Option<MagpieUsage>,
+    pub quotas: Vec<MagpieQuota>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
@@ -874,17 +1096,45 @@ pub fn typescript_declarations() -> String {
     decl::<RemoveSourceRequest>(&mut out, &cfg);
     decl::<RemovedResponse>(&mut out, &cfg);
     decl::<SourceFailure>(&mut out, &cfg);
+    decl::<RefreshStatus>(&mut out, &cfg);
     decl::<RefreshResponse>(&mut out, &cfg);
     decl::<SecurityCheckStateResponse>(&mut out, &cfg);
     decl::<NetworkVerifyRequest>(&mut out, &cfg);
     decl::<NetworkVerifyResponse>(&mut out, &cfg);
     decl::<ExitBindResponse>(&mut out, &cfg);
+    decl::<DesktopOpenRequest>(&mut out, &cfg);
+    decl::<DesktopLaunchRequest>(&mut out, &cfg);
+    decl::<DesktopCloseRequest>(&mut out, &cfg);
     decl::<DesktopOpenResponse>(&mut out, &cfg);
     decl::<DesktopStatusResponse>(&mut out, &cfg);
+    decl::<DisplayState>(&mut out, &cfg);
+    decl::<DesktopSource>(&mut out, &cfg);
+    decl::<DesktopAppStatus>(&mut out, &cfg);
+    decl::<DesktopInstaller>(&mut out, &cfg);
+    decl::<DesktopComponentsResponse>(&mut out, &cfg);
+    decl::<DesktopUpdateRequest>(&mut out, &cfg);
     decl::<AgentInfo>(&mut out, &cfg);
     decl::<AgentIdRequest>(&mut out, &cfg);
+    decl::<LocalModelRequest>(&mut out, &cfg);
+    decl::<HostDirectDownload>(&mut out, &cfg);
+    decl::<HostLoopbackDownload>(&mut out, &cfg);
+    decl::<HostInstallRequest>(&mut out, &cfg);
+    decl::<HostWeightReview>(&mut out, &cfg);
+    decl::<HostModelStatus>(&mut out, &cfg);
+    decl::<CodeChange>(&mut out, &cfg);
+    decl::<CodeAdoptRequest>(&mut out, &cfg);
+    decl::<CodeAdoptResponse>(&mut out, &cfg);
+    decl::<LocalCodeRequest>(&mut out, &cfg);
+    decl::<LocalCodeResponse>(&mut out, &cfg);
+    decl::<LocalModelInfo>(&mut out, &cfg);
+    decl::<LocalModelsResponse>(&mut out, &cfg);
     decl::<AgentDetectResponse>(&mut out, &cfg);
     decl::<AgentUpdateResponse>(&mut out, &cfg);
+    decl::<MagpieState>(&mut out, &cfg);
+    decl::<MagpieUsage>(&mut out, &cfg);
+    decl::<MagpieWindow>(&mut out, &cfg);
+    decl::<MagpieQuota>(&mut out, &cfg);
+    decl::<MagpieSummaryResponse>(&mut out, &cfg);
     decl::<DoctorStatus>(&mut out, &cfg);
     decl::<DoctorCheck>(&mut out, &cfg);
     // ts-rs emits inline-documented fields as `<field>, \n/** ... */`;
@@ -904,6 +1154,19 @@ pub fn typescript_path() -> std::path::PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_update_accepts_only_an_observed_revision() {
+        for body in [
+            r#"{}"#,
+            r#"{"revision":"abc","path":"/tmp/foreign"}"#,
+            r#"{"revision":"abc","command":"no"}"#,
+        ] {
+            assert!(serde_json::from_str::<DesktopUpdateRequest>(body).is_err());
+        }
+        assert!(typescript_declarations().contains("DesktopComponentsResponse"));
+        assert!(typescript_declarations().contains("DesktopAppStatus"));
+    }
 
     #[test]
     fn typescript_types_are_fresh() {

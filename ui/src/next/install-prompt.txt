@@ -1,0 +1,5 @@
+请按 Creance 随包的 agent.md 帮我安装或复用桌面版。没有随包说明时参考 https://github.com/foreignlands/creance/blob/main/agent.md 。
+先在默认位置查找可信 CLI 和应用菜单，运行 creance agent capabilities，核对 protocol、status 和 data.operations。
+缺少所需能力时，只用来源可信且通过 SHA-256 校验的适配安装包，升级后重新探测。从源码构建前、系统授权前、迁移或提交 issue 前先征得我的同意。
+保留现有账户、项目、虚拟机和自定义菜单。检查 creance doctor，复用已有环境。只导入我指定的 [配置文件]，按 [中转 → 出口] 核对线路，验证来宾公网出口 [预期 IP]。
+按需安装 [Agent]，由我在应用内输入订阅和登录。不要索取或输出凭据。陪我验证首条回复和关闭重开。超时先查原任务，无法确认时停止并说明原因和下一步。

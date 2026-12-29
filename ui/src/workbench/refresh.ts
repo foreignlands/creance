@@ -3,6 +3,7 @@ import type { NodeInfo, StatusResponse } from '../api/types.gen';
 
 type RefreshView = {
   status: (status: StatusResponse | null) => void;
+  wantsNodes?: () => boolean;
   nodes: (status: StatusResponse, nodes: NodeInfo[] | null) => void;
 };
 
@@ -14,7 +15,7 @@ export function createWorkbenchRefresh(view: RefreshView) {
     const status = await readStatus();
     if (turn !== requested) return;
     view.status(status);
-    if (!status) return;
+    if (!status || view.wantsNodes?.() === false) return;
     const nodes = await readNodes();
     if (turn === requested) view.nodes(status, nodes);
   };

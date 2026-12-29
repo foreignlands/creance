@@ -11,7 +11,8 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.resetModules();
   render.mockClear();
-  vi.stubGlobal('document', { getElementById: () => ({}), querySelector: () => ({ getAttribute: () => 'local' }) });
+  vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), {matches: false}));
+  vi.stubGlobal('document', { documentElement: {dataset: {}}, getElementById: () => ({}), querySelector: () => ({ getAttribute: () => 'local' }) });
   vi.stubGlobal('window', { location: { reload: vi.fn(), replace: vi.fn() } });
 });
 afterEach(() => {

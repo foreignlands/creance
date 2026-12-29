@@ -4,6 +4,8 @@
 //! (override with `CREANCE_CONFIG` or the legacy `CLAUDE_CAGE_CONFIG`).
 //! Unsafe environment variables are stripped before anything runs.
 
+mod installer_agent;
+
 use clap::Parser;
 use creance::{diagnose, serve};
 use creance_proxy::service;
@@ -25,6 +27,7 @@ fn main() {
     }
     let cli = Cli::parse();
     std::process::exit(match cli.command {
+        Commands::Agent(command) => installer_agent::run(command),
         Commands::Init => cmd_init(),
         Commands::ControlStdio { cid, port } => {
             match creance_vm::vsockctl::stdio_bridge(cid, port) {
@@ -157,6 +160,9 @@ struct ExportArgs {
 
 #[derive(clap::Subcommand)]
 enum Commands {
+    /// Inspect installer capabilities or print the static AI setup prompt.
+    #[command(subcommand)]
+    Agent(installer_agent::Command),
     /// Create a private profile configuration.
     Init,
     /// Experimental ssh ProxyCommand stdio bridge over AF_VSOCK.

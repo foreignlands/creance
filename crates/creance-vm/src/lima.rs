@@ -1,13 +1,13 @@
 //! Generation of the per-instance Lima configuration: an Ubuntu LTS cloud
 //! image sized for the profile, mounting exactly the environment directory,
 //! provisioned with the guest fingerprint (timezone, locale) the profile
-//! promises and the tool chain Claude Code needs.
+//! promises and the shared guest toolchain.
 //!
 //! The generated YAML is staged at `<state>/setup/<instance>.yaml` and handed
 //! to `limactl create`, which owns the instance directory; instance naming
 //! stays compatible with the Go build.
 
-use crate::provision::{UBUNTU_RELEASE, guest_bootstrap};
+use crate::provision::{FirstBoot, ToolchainBudget, UBUNTU_RELEASE, guest_bootstrap};
 use serde_yaml::{Mapping, Value as Yaml};
 
 use crate::vm::SetupOptions;
@@ -56,7 +56,10 @@ pub fn generate_lima_yaml(options: &SetupOptions) -> Result<Vec<u8>, String> {
             &options.guest.username,
             // Lima usernet: gateway .2, internal DNS/DHCP .3 — /32 only
             // (F-073: a foreign backend's subnet is a live egress).
-            crate::vm::NAT_HOSTS_LIMA,
+            FirstBoot {
+                nat_allows: crate::vm::NAT_HOSTS_LIMA,
+                budget: ToolchainBudget::LIMA,
+            },
         )),
     );
 
@@ -224,6 +227,10 @@ mod tests {
         assert!(script.contains("export SESSION_TZ=Etc/UTC"), "{script}");
         assert!(script.contains("export SESSION_LOCALE=en_US.UTF-8"));
         assert!(script.contains("export SESSION_LANGUAGE=en-US"));
+        let desktop = script.split("<<'OAUTHCHAN'").nth(1).unwrap();
+        let before_openbox = desktop.split("openbox-session").next().unwrap();
+        assert!(before_openbox.contains("/usr/bin/locale charmap"));
+        assert!(before_openbox.contains("export LC_ALL=C.UTF-8"));
         assert!(!script.contains("cage"), "no brand strings reach the guest");
         // F-031: installation failures must not abort the script before the
         // lockdown and privilege retirement land.
@@ -250,7 +257,24 @@ mod tests {
             script.contains("TOOLCHAIN_BUDGET=300"),
             "hard budget on the toolchain leg"
         );
-        assert!(script.contains("-m 120"), "curl carries its own deadline");
+        assert!(
+            script.contains("timeout 90 apt-get update"),
+            "Lima's first boot keeps its own apt bound"
+        );
+        let limits: Vec<_> = script
+            .lines()
+            .filter_map(|line| line.trim_start().strip_prefix("fetch_pinned "))
+            .map(|args| {
+                args.split_whitespace()
+                    .next()
+                    .unwrap()
+                    .parse::<u64>()
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(limits, [45, 45, 45, 90]);
+        assert!(!script.contains("LABEL=CIDATA"));
+        assert!(script.contains(r#"-m "$remaining""#));
         assert!(!script.contains("[["), "dash has no [[ ]]");
         // F-055: ARCH is an INNER-script variable — the URL must expand it
         // inside the single-quoted block, never through a cross-quote

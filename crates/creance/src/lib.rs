@@ -12,6 +12,7 @@ pub mod escape;
 pub mod evidence;
 pub mod gateopen;
 pub mod lifecycle;
+mod magpie;
 pub mod readiness;
 pub mod serve;
 pub mod term;

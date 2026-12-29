@@ -1,3 +1,4 @@
+import { Launcher } from './launcher';
 // S1–S6 + W 静态高保真稿（DESIGN-SPEC §8 D3）。写死数据，不接后端。
 // 用法：design-mock.html?s=s2&theme=dark
 import { createRoot } from 'react-dom/client';
@@ -169,7 +170,7 @@ function S3() {
           <EmptyState
             icon={<Bot size={24} />}
             title="让 Agent 开始工作"
-            desc="选一个 Agent，第一次点会自动安装，装好直接打开。终端在侧栏的「高级」里。"
+            desc="选一个应用，或从侧栏打开终端。需要安装时，会先征求你的同意。"
             primary={<Button variant="primary" size="lg">打开 Claude Code</Button>}
             secondary={<Button size="lg">选择其他 Agent</Button>}
             hint={<>按 <span className="mock-kbd">⌘ T</span> 随时新建页签</>}
@@ -362,7 +363,7 @@ function Palette() {
   );
 }
 
-const screens: Record<string, () => JSX.Element> = { s1: S1a, s1b: S1b, s2: S2, s3: S3, s4: S4, s5: S5, s6: S6, w: W, w3: W3, w4: W4, w5: W5, login: Login, first: First, palette: Palette };
+const screens: Record<string, () => JSX.Element> = { launcher: Launcher, s1: S1a, s1b: S1b, s2: S2, s3: S3, s4: S4, s5: S5, s6: S6, w: W, w3: W3, w4: W4, w5: W5, login: Login, first: First, palette: Palette };
 
 function Boot() {
   const params = new URLSearchParams(location.search);

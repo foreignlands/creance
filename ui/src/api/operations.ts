@@ -1,7 +1,7 @@
 import { apiGet, PageExpired, postJson, privateGet } from './client';
 import type {
   AcceptedResponse, OperationAction, OperationError, OperationFailure, OperationState,
-  OperationSummary, RecentOperations, SetupRequest,
+  OperationSummary, RecentOperations, SetupRequest, StopResponse,
 } from './types.gen';
 
 /** An acknowledgement identifies the run; only its matching summary can mark success. */
@@ -15,8 +15,6 @@ export function requireAcceptedRunId(response: AcceptedResponse): number {
 
 const ACK_TIMEOUT_MS = 10_000;
 const EXPIRED_PAGE = '当前页面授权已失效，请刷新页面后重新检查。';
-const MAX_WAIT_MS = 20 * 60_000;
-const POLL_INTERVAL_MS = 2_000;
 const READ_TIMEOUT_MS = 4_000;
 
 function timedScope(parent: AbortSignal | undefined, ms: number) {
@@ -193,8 +191,8 @@ export async function reviewOperation(pending: Pending) {
 }
 
 /** Submit once. Losing the acknowledgement does not cancel a server-side operation. */
-export async function provision(request: 'up' | SetupRequest, options: WaitOptions): Promise<string | null> {
-  const action = request === 'up' ? 'up' : 'setup';
+export async function submitOperation(request: 'up' | 'security-check' | 'stop' | SetupRequest, options: WaitOptions): Promise<string | null> {
+  const action = typeof request === 'string' ? request : 'setup';
   const label = actionLabels[action];
   const unknown = `暂时无法确认${label}结果。该操作待核对，请先重新检查，不要重复提交。`;
   if (pendingOperation() || options.signal.aborted) return unknown;
@@ -202,9 +200,7 @@ export async function provision(request: 'up' | SetupRequest, options: WaitOptio
   const ack = timedScope(options.signal, ACK_TIMEOUT_MS);
   let runId: number;
   try {
-    const response = request === 'up'
-      ? await postJson('/api/up', {}, ack.signal)
-      : await postJson('/api/setup', request, ack.signal);
+    const response = await postJson('/api/' + action, action === 'setup' ? request : {}, ack.signal);
     if (response.status === 403) {
       dismissOperation();
       return EXPIRED_PAGE;
@@ -222,8 +218,16 @@ export async function provision(request: 'up' | SetupRequest, options: WaitOptio
       dismissOperation();
       return failureText(body?.failure, `${label}请求未被接受。请先重新检查环境状态。`);
     }
-    if (response.status !== 202) return unknown;
-    runId = requireAcceptedRunId(await response.json());
+    if (action === 'stop' && response.status === 200) {
+      // The initial stop is synchronous. Its job record is the same as a
+      // 202 attachment, so confirm the numbered outcome in either case.
+      const receipt: StopResponse = await response.json();
+      if (receipt.ok !== true || !Number.isSafeInteger(receipt.run_id) || receipt.run_id <= 0) return unknown;
+      runId = receipt.run_id;
+    } else {
+      if (response.status !== 202) return unknown;
+      runId = requireAcceptedRunId(await response.json());
+    }
     remember({ action, run_id: runId });
   } catch {
     return unknown;
@@ -233,7 +237,7 @@ export async function provision(request: 'up' | SetupRequest, options: WaitOptio
 
   const result = await waitForAcceptedOperation(action, runId, options);
   if (result.kind === 'expired') return EXPIRED_PAGE;
-  if (result.kind === 'timeout') return '已等待 20 分钟，停止等待不会取消后台操作。' + unknown;
+  if (result.kind === 'timeout') return '已停止等待，后台操作可能仍在进行。' + unknown;
   if (result.kind === 'unknown' && result.summary) return describeRecord(result.summary);
   if (result.kind !== 'terminal') return unknown;
   if (result.summary.state === 'failed') return describeRecord(result.summary);
@@ -245,13 +249,18 @@ export async function provision(request: 'up' | SetupRequest, options: WaitOptio
 export async function waitForAcceptedOperation(
   action: OperationAction, runId: number, { signal, onSetupPhase }: WaitOptions,
 ): Promise<WaitOutcome> {
-  const scope = timedScope(signal, MAX_WAIT_MS);
-  const deadline = performance.now() + MAX_WAIT_MS;
+  // Image download may retry a 30-minute transfer. Boot can wait 10 minutes
+  // for SSH and 70 for cloud-init. These limits only bound the UI observer.
+  const minutes = { setup: 135, up: 90, stop: 20, 'security-check': 20 };
+  const waitMs = minutes[action] * 60_000;
+  const scope = timedScope(signal, waitMs);
+  const deadline = performance.now() + waitMs;
   const remaining = () => deadline - performance.now();
   const isWaiting = () => !scope.signal.aborted && remaining() > 0;
   try {
     while (isWaiting()) {
-      await delay(Math.min(POLL_INTERVAL_MS, remaining()), scope.signal);
+      const interval = waitMs - remaining() < 60_000 ? 2_000 : 10_000;
+      await delay(Math.min(interval, remaining()), scope.signal);
       if (!isWaiting()) break;
       const summary = await readOperationPoll(action, runId, scope.signal);
       if (!isWaiting()) break;

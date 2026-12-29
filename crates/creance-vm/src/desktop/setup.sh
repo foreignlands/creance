@@ -86,4 +86,5 @@ cat > "$dir/.request" <<'REQUEST'
 @REQUEST@
 REQUEST
 chmod 755 "$dir/.request"
+ln -s request "$dir/update-v1"
 mv "$dir/.request" "$dir/request"

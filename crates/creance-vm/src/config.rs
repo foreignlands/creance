@@ -1,4 +1,4 @@
-//! The cage profile configuration and its strict validation.
+//! The Creance profile configuration and its strict validation.
 //!
 //! Every profile is one directory; its `config.json` fully determines the
 //! isolation boundary: the proxy endpoint, the DoH resolver, the guest
@@ -145,12 +145,12 @@ fn default_path(home: &str) -> String {
 pub fn load(path: &str) -> Result<Config, String> {
     require_proxy_settled(config_parent(path))?;
     let file =
-        std::fs::File::open(path).map_err(|e| format!("cannot read cage configuration: {e}"))?;
+        std::fs::File::open(path).map_err(|e| format!("cannot read Creance configuration: {e}"))?;
     let mut buf = Vec::new();
     (&file)
         .take(MAX_CONFIG_SIZE + 1)
         .read_to_end(&mut buf)
-        .map_err(|_| "invalid cage JSON configuration".to_owned())?;
+        .map_err(|_| "invalid Creance JSON configuration".to_owned())?;
     require_proxy_settled(config_parent(path))?;
     decode(&buf)
 }
@@ -159,10 +159,10 @@ pub fn load(path: &str) -> Result<Config, String> {
 /// a profile or resolving any keychain references.
 pub fn decode(buf: &[u8]) -> Result<Config, String> {
     if buf.len() as u64 > MAX_CONFIG_SIZE {
-        return Err("invalid cage JSON configuration".to_owned());
+        return Err("invalid Creance JSON configuration".to_owned());
     }
     let mut config: Config =
-        serde_json::from_slice(buf).map_err(|_| "invalid cage JSON configuration".to_owned())?;
+        serde_json::from_slice(buf).map_err(|_| "invalid Creance JSON configuration".to_owned())?;
     config.exit_policy = config.exit_policy.normalized();
     // 首次配置友好（0.8.3 实测发现）：缺省字段用语义默认值补齐而
     // 非报错死路——空 timezone=auto（跟随出口，本就是设计语义），
@@ -320,7 +320,7 @@ fn validate_timezone(tz: &str) -> Result<(), String> {
         return Err("timezone must be an explicit IANA name, e.g. Etc/UTC".to_owned());
     }
     if tz.split('/').any(|c| c.is_empty() || c == "." || c == "..") || tz.contains('\\') {
-        return Err("unknown cage timezone".to_owned());
+        return Err("unknown Creance timezone".to_owned());
     }
     let db = std::path::Path::new("/usr/share/zoneinfo").join(tz);
     // Go's time.LoadLocation reads the file's contents, so a directory name
@@ -329,7 +329,7 @@ fn validate_timezone(tz: &str) -> Result<(), String> {
         return Ok(());
     }
     if std::path::Path::new("/usr/share/zoneinfo").is_dir() {
-        return Err("unknown cage timezone".to_owned());
+        return Err("unknown Creance timezone".to_owned());
     }
     let mut parts = tz.split('/');
     if parts.clone().count() != 2
@@ -338,7 +338,7 @@ fn validate_timezone(tz: &str) -> Result<(), String> {
                 .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
         })
     {
-        return Err("unknown cage timezone".to_owned());
+        return Err("unknown Creance timezone".to_owned());
     }
     Ok(())
 }
@@ -529,7 +529,11 @@ mod tests {
             r#"{"proxy_url":"socks5://1.2.3.4:1080","surprise":1}"#,
         )
         .unwrap();
-        assert!(load(path.to_str().unwrap()).is_err());
+        assert!(
+            load(path.to_str().unwrap())
+                .unwrap_err()
+                .contains("Creance")
+        );
         // A valid profile loads and normalizes its exit policy.
         std::fs::write(&path, r#"{"proxy_url":"socks5://1.2.3.4:1080","dns_url":"https://1.1.1.1/dns-query","timezone":"Etc/UTC","locale":"en_US.UTF-8","browser_language":"en-US"}"#).unwrap();
         let cfg = load(path.to_str().unwrap()).unwrap();

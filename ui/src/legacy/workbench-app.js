@@ -1,13 +1,21 @@
-import { Terminal } from '@xterm/xterm';
-import { FitAddon } from '@xterm/addon-fit';
+import { usagePanel } from '../workbench/usage';
+import { adoptCode, hostModel, reviewHostWeight, localCode, localModels, modelRows } from '../workbench/local-models';
+import { agentRows, launcherTiles, desktopComponents, confirmDesktop, sourceLabel } from '../workbench/launcher';
 import { createWorkbenchRefresh } from '../workbench/refresh';
-import { dismissOperation, pendingOperation, provision, recentHistory, reviewOperation } from '../api/operations';
-import { readinessText } from '../api/status';
+import { dismissOperation, pendingOperation, submitOperation, recentHistory, reviewOperation } from '../api/operations';
+import { readinessText, workbenchCommand } from '../api/status';
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c =>
   ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let noticeTimer;
 function log(m, isErr) {
+  const notice = $('notice');
+  notice.textContent = m;
+  notice.classList.toggle('error', !!isErr);
+  notice.hidden = false;
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => { notice.hidden = true; }, isErr ? 8500 : 4500);
   const d = document.createElement('div');
   if (isErr) d.className = 'err-line';
   const t = document.createElement('span');
@@ -82,13 +90,20 @@ viewCurrent.onclick = () => {
   renderRecommendation();
   void refresh();
 };
-nextAction.onclick = async () => {
-  if (acting || !recommendation || nextAction.disabled) return;
-  if (recommendation.id === 'open_agents') {
-    $('agent-list').tabIndex = -1;
-    $('agent-list').focus();
+const stopEnvironment = $('btn-stop-environment');
+stopEnvironment.onclick = () => {
+  if (acting || stopEnvironment.hidden || stopEnvironment.disabled || needsRecheck) return;
+  if (pendingAgents.size) {
+    $('status-err').textContent = '请等待正在进行的 Agent 操作结束后再停止环境。';
     return;
   }
+  if (window.confirm('停止环境会断开终端和桌面，关闭虚拟机与代理核心。未保存的工作可能丢失，磁盘和配置会保留。确认已保存并停止吗？')) {
+    return runWorkbench('stop');
+  }
+};
+nextAction.onclick = () => runWorkbench(workbenchCommand(recommendation?.id));
+async function runWorkbench(command) {
+  if (acting || !command || nextAction.disabled) return;
   acting = true;
   nextAction.disabled = true;
   ++historyTurn;
@@ -96,8 +111,11 @@ nextAction.onclick = async () => {
   try {
     if (needsRecheck && pendingOperation()) {
       await readHistory();
-    } else if (recommendation.id === 'start_environment') {
-      const failure = await provision('up', { signal: new AbortController().signal });
+    } else if (command === 'check') {
+      await act(nextAction, '/api/check', '出口检查通过，请核对当前网络状态');
+      return;
+    } else if (command === 'up' || command === 'security-check' || command === 'stop') {
+      const failure = await submitOperation(command, { signal: new AbortController().signal });
       void loadHistoryList();
       if (failure) {
         needsRecheck = true;
@@ -112,19 +130,21 @@ nextAction.onclick = async () => {
     acting = false;
     nextAction.disabled = false;
   }
-};
+}
 function renderRecommendation(action) {
   // Background polling must not turn a manual recheck back into a write.
   const next = needsRecheck ? { id: 'refresh_status', label: '重新检查' } : action;
-  recommendation = ['start_environment', 'refresh_status', 'open_agents'].includes(next?.id) ? next : null;
+  recommendation = workbenchCommand(next?.id) ? next : null;
   nextAction.hidden = !recommendation;
-  nextAction.textContent = recommendation?.label || '';
+  $('view-environment').textContent = recommendation?.label ? '前往' + recommendation.label + ' ›' : '查看环境 ›';
+  nextAction.textContent = recommendation?.id === 'run_security_check' ? '运行安全检查' : recommendation?.label || '';
   viewCurrent.hidden = !needsRecheck || !pendingOperation();
 }
 function renderReadiness(readiness) {
   const {title, desc, reminders, action} = readinessText(readiness);
+  $('app-state').textContent = title;
   $('readiness-label').textContent = title;
-  $('readiness-reason').textContent = desc;
+  $('readiness-reason').textContent = desc === title ? '' : desc;
   renderRecommendation(action);
   const rows = Array.isArray(readiness?.rows) ? readiness.rows.filter(row => row && typeof row.evidence === 'string') : [];
   $('readiness-rows').innerHTML = rows.map(row =>
@@ -134,6 +154,8 @@ function renderReadiness(readiness) {
 
 const refresh = createWorkbenchRefresh({
   status(s) {
+    stopEnvironment.hidden = s?.vm_state !== 'running' || needsRecheck;
+    observeGuest(s);
     if (!s) {
       $('live').classList.add('off');
       $('live').textContent = '暂无法读取状态';
@@ -142,17 +164,18 @@ const refresh = createWorkbenchRefresh({
       $('node-list').textContent = '等待状态恢复后读取节点列表';
       return;
     }
+    if (s.vm_state === 'stopped' && !pendingAgents.has(sharedDesktop) && $('desk-card').style.display !== 'none') forgetDesktop();
     renderReadiness(s.readiness);
-    $('node-list').textContent = '正在读取节点列表…';
+    if (!$('network-page').hidden) $('node-list').textContent = '正在读取节点列表…';
     $('live').classList.remove('off');
-    $('live').textContent = 'serve 在线';
+    $('live').textContent = '控制服务在线';
     $('st-instance').textContent = s.instance || '—';
     const storeUnknown = s.store_state === 'unknown';
     $('st-applied').innerHTML = storeUnknown ? dot('none','未知') : s.applied ? dot('ok','已应用') : dot('warn','未确认应用');
     $('st-core').innerHTML = s.core_state === 'running' ? dot('ok','运行中') : dot('none','未知');
     $('st-route').textContent = storeUnknown ? '未知' : (s.route || []).join(' → ') || '—';
     $('st-nodes').textContent = storeUnknown ? '未知' : s.nodes;
-    $('st-tz').textContent = `${s.timezone || ''} · ${s.locale || ''}`;
+    $('st-tz').textContent = [s.timezone, s.locale].filter(Boolean).join(' · ') || '—';
     const gateState = s.gate?.state || 'unknown';
     const lease = typeof s.gate?.lease_remaining_s === 'number' && s.gate.lease_remaining_s > 0
       ? ` · 租约 ${Math.ceil(s.gate.lease_remaining_s / 60)} 分钟`
@@ -185,12 +208,12 @@ const refresh = createWorkbenchRefresh({
       ? `${s.exit.ip || '—'} · ${s.exit.country || '未知'} · ${new Date((s.exit.observed_at || 0) * 1000).toLocaleTimeString()}`
       : '尚未验证';
   },
+  wantsNodes: () => !$('network-page').hidden,
   nodes(s, nodes) {
     if (nodes === null) {
       $('node-list').innerHTML = '<div class="empty">暂无法读取节点列表</div>';
       return;
     }
-    if (wizardShouldShow(s, nodes) && $('wizard').style.display !== 'flex') openWizard();
     $('node-list').innerHTML = nodes.length ? nodes.map(n =>
       `<div class="node ${n.id === s.selected ? 'sel' : ''}" data-id="${esc(n.id)}">
         <span class="n">${esc(n.name)}</span>
@@ -200,7 +223,7 @@ const refresh = createWorkbenchRefresh({
   },
 });
 function busy(btn, on) {
-  document.querySelectorAll('button').forEach(b => b.disabled = on || (b === nextAction && acting));
+  document.querySelectorAll('#proxy-cards button').forEach(b => b.disabled = on || (b === nextAction && acting));
   if (btn) btn.classList.toggle('busy', on);
 }
 async function selectNode(id, name) {
@@ -227,7 +250,7 @@ function advise(e, el, hostdl) {
   if (/代理|proxy|SOCKS/i.test(msg) && !hostdl) {
     msg += '\n→ 还没有可用代理？勾选「通过主机网络下载」重试；已有订阅则在节点列表先选一个节点。';
   } else if (/无法识别订阅格式|YAML/i.test(msg)) {
-    msg += '\n→ 确认链接复制完整；或在右侧用「粘贴或文件」直接导入内容。';
+    msg += '\n→ 确认链接复制完整；或用「粘贴或文件」直接导入内容。';
   } else if (/超时|timeout|连接/i.test(msg) && !hostdl) {
     msg += '\n→ 若是首次配置无代理可用，勾选「通过主机网络下载」。';
   }
@@ -315,6 +338,7 @@ async function act(btn, path, okMsg, errMsg) {
   busy(btn, true);
   try {
     const r = await j(path, {});
+    if (path === '/api/check' && r?.ok !== true) throw Error('未确认出口检查结果，请核对当前状态。');
     log(okMsg || (path + ' 成功'));
     if (Array.isArray(r?.stages)) {
       r.stages.forEach(st => log(`检查 ${st.id}: ${st.state} — ${st.detail}`, st.state === 'failed'));
@@ -358,113 +382,599 @@ $('node-list').addEventListener('click', e => {
   const row = e.target.closest('.node');
   if (row) selectNode(row.dataset.id, row.querySelector('.n')?.textContent);
 });
-const KIND_COLOR = {cli:'#34c759', desktop:'#af52de', web:'#0071e3'};
 let agentsCache = [];
+// Page-local history contains only catalogue IDs, never a command or MCP grants.
+let recentApps = [];
+function rememberApp(app) {
+  if (!app || app.id === 'terminal') return;
+  recentApps = [app.id, ...recentApps.filter(id => id !== app.id)].slice(0, 2);
+  renderTiles();
+}
+const appSearch = $('app-search');
+let listView = false;
+function filterApps() {
+  const query = appSearch.value.trim().toLowerCase();
+  $('shortcuts').hidden = listView || !!query;
+  const counts = { desktop: 0, cli: 0 };
+  for (const app of agentsCache) {
+    if (app.id === 'terminal') continue;
+    const row = $('entry-' + app.id);
+    if (!row) continue;
+    row.hidden = !!query && !app.name.toLowerCase().includes(query) && !app.id.toLowerCase().includes(query);
+    if (!row.hidden) counts[app.kind === 'cli' ? 'cli' : 'desktop']++;
+  }
+  for (const [kind, count] of Object.entries(counts)) {
+    const group = $('apps-' + kind);
+    if (!group) continue;
+    group.hidden = !count;
+    $('count-' + kind).textContent = String(count);
+  }
+  const total = counts.desktop + counts.cli;
+  $('search-result').textContent = !query ? '' : total ? `找到 ${total} 个应用` : '没有找到匹配的应用';
+}
+appSearch.addEventListener('input', filterApps);
+function setListView(compact) {
+  listView = compact;
+  $('agent-list').setAttribute('data-view', compact ? 'list' : 'launcher');
+  filterApps();
+  $('view-launcher').setAttribute('aria-pressed', String(!compact));
+  $('view-list').setAttribute('aria-pressed', String(compact));
+}
+$('view-list').onclick = () => setListView(true);
+$('view-launcher').onclick = () => setListView(false);
 const pendingAgents = new Set();
 // Desktop applications and the browser share one X session.
 const sharedDesktop = Symbol('desktop');
+let guest, inventory, viewerInstance;
+let guestTurn = 0;
+
+const modelRequest = Symbol('local-models');
+const modelPanel = $('models-controls');
+let models;
+function setModelsBusy(busy) {
+  if (busy) pendingAgents.add(modelRequest);
+  else pendingAgents.delete(modelRequest);
+  modelPanel.disabled = $('code-controls').disabled = busy;
+}
+function showModels(data, message = '', failed = false) {
+  models = data;
+  const selected = data?.models.find(m => m.id === data.selected);
+  $('models-current').textContent = selected?.name || (data ? '使用原配置' : guest == null ? '启动环境后可用' : '按需下载');
+  $('models-runtime').textContent = !data ? '' : data.runtime ? 'Ollama 已安装'
+    : data.runtime_cached_mib ? `Ollama 已缓存 ${data.runtime_cached_mib} MiB` : '下载时会安装 Ollama';
+  $('models-list').innerHTML = data ? modelRows(data, esc) : '';
+  $('models-message').textContent = message;
+  $('models-message').classList.toggle('failed', failed);
+  $('models-launch').hidden = $('models-restore').hidden = !selected && !failed;
+  $('models-cli').disabled = $('models-desktop').disabled = !selected?.installed || !data.runtime;
+}
+async function updateModels(action, id = '') {
+  if (guest == null || pendingAgents.has(modelRequest)) return;
+  const model = models?.models.find(m => m.id === id);
+  if (action !== 'status') {
+    if (pendingAgents.has(sharedDesktop) || pendingAgents.has('opencode')) {
+      log('请等待应用操作结束后再管理模型。');
+      return;
+    }
+    if (id && !model) return;
+    if (action === 'install') {
+      const runtime = models.runtime ? '' : '还需下载 Ollama 运行时（约 1.8 GB）。';
+      const request = model.installed ? `为 ${model.name} 安装 Ollama？` : `在来宾中下载 ${model.name}（${model.size}）？`;
+      if (!window.confirm(`${request}\n\n${runtime}请先确认网络已放行。下载完成后可自行切换。`)) return;
+    }
+  }
+  const turn = guestTurn;
+  setModelsBusy(true);
+  $('models-current').textContent = action === 'status' ? '正在检查…' : action === 'install' ? '正在下载…' : '正在切换…';
+  $('models-message').classList.remove('failed');
+  $('models-message').textContent = action === 'install' ? `正在准备 ${model.name}，大文件下载时间取决于网速…`
+    : action === 'select' && model ? `正在加载 ${model.name}…` : '';
+  let polling = false;
+  let progress = action === 'install' && setInterval(async () => {
+    if (turn !== guestTurn) { clearInterval(progress); return; }
+    if (polling || modelPanel.hidden) return;
+    polling = true;
+    try {
+      const state = await localModels('status');
+      if (!progress || turn !== guestTurn) return;
+      $('models-message').textContent = state.runtime
+        ? `正在下载或校验 ${model.name}…`
+        : `正在准备 Ollama · 已缓存 ${state.runtime_cached_mib} MiB`;
+    } catch { /* Only the install receipt can confirm completion. */ }
+    finally { polling = false; }
+  }, 12000);
+  try {
+    const result = await localModels(action, id);
+    if (turn !== guestTurn) return;
+    const message = action === 'status' ? '' : action === 'install' ? `${model.name} 已安装。`
+      : model ? `已选择 ${model.name}，请重新打开 OpenCode。` : '已恢复原配置，模型和会话均已保留。';
+    showModels(result, message);
+    if (message) log(message);
+  } catch (e) {
+    if (turn !== guestTurn) return;
+    showModels(null, e.message, true);
+    $('models-current').textContent = '待核对';
+    log('本地模型 · ' + e.message, true);
+  } finally {
+    if (progress) clearInterval(progress);
+    progress = null;
+    if (turn === guestTurn) setModelsBusy(false);
+  }
+}
+$('models-toggle').onclick = () => {
+  if (guest == null) return;
+  modelPanel.hidden = !modelPanel.hidden;
+  $('models-toggle').setAttribute('aria-expanded', String(!modelPanel.hidden));
+  if (!modelPanel.hidden) return updateModels('status');
+};
+$('models-refresh').onclick = () => updateModels('status');
+$('models-list').addEventListener('click', event => {
+  const id = event.target.closest('button[data-model]')?.dataset.model;
+  const model = models?.models.find(m => m.id === id);
+  if (model) return updateModels(model.installed && models.runtime ? 'select' : 'install', id);
+});
+$('models-restore').onclick = () => !$('models-restore').hidden && updateModels('select');
+$('models-cli').onclick = () => models?.selected && activate('opencode');
+$('models-desktop').onclick = () => models?.selected && activate('opencode-desktop');
+
+
+// Host preparation works before the guest starts. It never polls or joins guest operations.
+const hostCheck = $('host-check');
+const hostInstall = $('host-install');
+const hostNote = $('host-note');
+const hostVerify = $('host-verify');
+const hostReview = $('host-review');
+const hostLoopback = $('host-loopback');
+const hostPort = $('host-port');
+function showPortError(message) {
+  $('host-port-error').textContent = message;
+  hostPort.setAttribute('aria-invalid', String(!!message));
+}
+hostPort.addEventListener('input', () => showPortError(''));
+hostLoopback.addEventListener('change', () => {
+  showPortError('');
+  $('host-port-label').hidden = !hostLoopback.checked;
+  if (hostLoopback.checked) hostPort.focus();
+});
+let hostRevision = 0;
+function showHost(data) {
+  $('host-memory').textContent = data.total_mib
+    ? `可用显存 ${data.free_mib} / ${data.total_mib} MiB` : '未检测到可用显卡';
+  $('host-runtime').textContent = 'Ollama 运行时 · ' + (data.runtime ? '已找到' : '未找到');
+  $('host-weight').textContent = 'Qwen2.5 7B · ' + (data.weight ? '已找到，文件大小匹配' : '未找到');
+  hostVerify.hidden = data.busy;
+  $('host-route').hidden = hostInstall.hidden = !data.total_mib || data.busy || (data.runtime && data.weight);
+  hostNote.classList.remove('failed');
+  hostNote.textContent = [
+    data.busy ? '主机正在准备组件，可点击「检查主机」刷新。' : '',
+    data.cached_mib ? `已缓存 ${data.cached_mib} MiB。` : '',
+    data.recommendation,
+  ].filter(Boolean).join(' ');
+}
+async function updateHost(install) {
+  if (hostCheck.disabled) return;
+  let request;
+  if (install) {
+    if (hostInstall.disabled || hostInstall.hidden) return;
+    const via = hostLoopback.checked;
+    const port = hostPort.value.trim();
+    if (via && (!/^[1-9][0-9]{0,4}$/.test(port) || Number(port) > 65535)) {
+      showPortError('请输入 1 到 65535 之间的 HTTP 代理端口。');
+      hostPort.focus();
+      return;
+    }
+    showPortError('');
+    request = via ? { route: 'loopback', port: Number(port) } : { route: 'direct' };
+    const route = via ? '本机 HTTP 代理 127.0.0.1:' + port : '直接连接';
+    if (!window.confirm('通过主机网络下载缺少的组件？\n本次使用' + route + '，不经过来宾。\n\nOllama 运行时约 1.76 GB，Qwen2.5 7B 权重约 4.68 GB。文件保存在 ~/.local/share/creance/gpu，现有安装和模型会保留。')) return;
+  }
+  if (install) hostLoopback.disabled = hostPort.disabled = true;
+  hostVerify.hidden = true;
+  hostReview.textContent = '';
+  hostReview.classList.remove('failed');
+  const revision = hostRevision;
+  const button = install ? hostInstall : hostCheck;
+  button.disabled = true;
+  hostNote.classList.remove('failed');
+  hostNote.textContent = install ? '正在准备主机组件，点击「检查主机」可查看下载进度。' : '正在检查主机显存和本地文件…';
+  try {
+    const data = await hostModel(request);
+    if (revision === hostRevision) showHost(data);
+  } catch (e) {
+    if (revision !== hostRevision) return;
+    $('host-route').hidden = hostInstall.hidden = true;
+    $('host-memory').textContent = $('host-runtime').textContent = $('host-weight').textContent = '';
+    hostNote.classList.add('failed');
+    hostNote.textContent = `${e.message} 请重新检查主机状态。`;
+  } finally {
+    button.disabled = false;
+    // An outstanding status read must never replace the final install receipt.
+    if (install) {
+      hostLoopback.disabled = hostPort.disabled = false;
+      ++hostRevision;
+    }
+  }
+}
+hostVerify.onclick = async () => {
+  if (hostVerify.hidden || hostVerify.disabled || hostCheck.disabled || hostInstall.disabled) return;
+  hostVerify.disabled = hostCheck.disabled = hostInstall.disabled = true;
+  hostReview.classList.remove('failed');
+  hostReview.textContent = '正在只读复核 Creance 私有权重，不会下载或修改文件…';
+  try {
+    const {state, text} = await reviewHostWeight();
+    hostReview.textContent = text;
+    if (state === 'mismatch') hostReview.classList.add('failed');
+  } catch (e) {
+    hostReview.classList.add('failed');
+    hostReview.textContent = e.message;
+  } finally {
+    hostVerify.disabled = hostCheck.disabled = hostInstall.disabled = false;
+  }
+};
+hostCheck.onclick = () => updateHost(false);
+hostInstall.onclick = () => updateHost(true);
+
+function previewCode(receipt, instance, turn) {
+  const list = $('code-changes');
+  for (const {name, diff, sha256} of receipt.changes) {
+    const row = document.createElement('section');
+    const title = document.createElement('h3');
+    title.textContent = name;
+    const preview = document.createElement('pre');
+    preview.tabIndex = 0;
+    preview.setAttribute('aria-label', name + ' 修改预览');
+    preview.textContent = diff;
+    const accept = document.createElement('button');
+    accept.type = 'button';
+    accept.className = 'ghost';
+    accept.textContent = '采纳为新副本';
+    accept.setAttribute('aria-label', '采纳为新副本 ' + name);
+    const message = document.createElement('p');
+    message.setAttribute('role', 'status');
+    accept.onclick = async () => {
+      if (accept.disabled || turn !== guestTurn || pendingAgents.has(modelRequest)) return;
+      if (!window.confirm(`在「${instance}」中采纳 ${name}？\n\n将预览的版本另存到来宾 ~/Creance，不覆盖原件，也不会运行代码。`)) return;
+      if (turn !== guestTurn) return;
+      accept.disabled = true;
+      setModelsBusy(true);
+      message.textContent = '正在核对预览版本…';
+      try {
+        const file = await adoptCode({instance, folder:receipt.folder, name, sha256});
+        if (turn === guestTurn) message.textContent = `已另存为 ${file}`;
+      } catch (e) {
+        if (turn !== guestTurn) return;
+        message.classList.add('failed');
+        message.textContent = e.message;
+      } finally {
+        if (turn === guestTurn) setModelsBusy(false);
+      }
+    };
+    row.append(title, preview, accept, message);
+    list.append(row);
+  }
+}
+
+$('code-run').onclick = async () => {
+  if (guest == null || pendingAgents.has(modelRequest)) return;
+  const result = $('code-result');
+  const instance = guest;
+  const turn = guestTurn;
+  if (typeof instance !== 'string' || !instance.trim()) {
+    result.classList.add('failed');
+    result.textContent = '尚未确认来宾实例，请检查环境状态。';
+    return;
+  }
+  const files = $('code-files').value.split('\n').map(name => name.trim()).filter(Boolean);
+  const task = $('code-task').value.trim();
+  if (!task || pendingAgents.has('opencode')) {
+    result.classList.add('failed');
+    result.textContent = task ? '请等待 OpenCode CLI 操作结束。' : '请填写编程任务。';
+    if (!task) $('code-task').focus();
+    return;
+  }
+  const source = files.length ? '在来宾中编辑以下文件的副本\n' + files.map(name => '~/Creance/' + name).join('\n')
+    : '在来宾中新建 solution.py 副本';
+  if (!window.confirm(`授权「${instance}」本次使用 GPU 编程？\n\n任务和代码将通过 SSH 交给 Linux 主机，使用 Ollama、Qwen2.5 7B 和 NVIDIA GPU 推理。\n\nOpenCode CLI ${source}`)) return;
+  if (turn !== guestTurn) return;
+  setModelsBusy(true);
+  $('code-changes').replaceChildren();
+  result.classList.remove('failed');
+  result.textContent = '正在准备本地模型并生成副本…';
+  try {
+    const receipt = await localCode({instance, files, task});
+    if (turn !== guestTurn) return;
+    result.textContent = `已生成 ${receipt.folder} · 显存 ${receipt.gpu_mib} MiB · 已确认 ${receipt.edits} 次修改。未运行测试，请检查完整文件后再采纳。`;
+    previewCode(receipt, instance, turn);
+  } catch (e) {
+    if (turn !== guestTurn) return;
+    result.classList.add('failed');
+    result.textContent = e.message;
+  } finally {
+    if (turn === guestTurn) {
+      $('code-task').value = '';
+      setModelsBusy(false);
+    }
+  }
+};
+
+function appStatus(a) {
+  return inventory?.apps.find(app => app.id === a.id);
+}
+function mayUpdate(a) {
+  if (a.kind === 'cli') return a.updatable;
+  const app = appStatus(a);
+  return a.kind === 'desktop' && app?.installed && app.source === 'managed' && app.updatable;
+}
+function renderTiles() {
+  $('shortcuts').innerHTML = launcherTiles(agentsCache, recentApps, esc);
+  for (const a of agentsCache) {
+    if (!$('pick-' + a.id)) continue;
+    $('hint-' + a.id).textContent = sourceLabel(appStatus(a)) || (recentApps.includes(a.id) ? '本次已使用' : '按需下载');
+    $('pick-' + a.id).textContent = $('run-' + a.id)?.textContent || '打开';
+  }
+}
+function installerMissing(a) {
+  return a.kind === 'desktop' && a.installable && inventory?.installer === 'unavailable';
+}
+function renderApp(a, installed) {
+  const canInstall = a.installable && !installerMissing(a);
+  const label = installed === false ? (canInstall ? '安装' : '检查') : '打开';
+  const badge = $('ast-' + a.id);
+  badge.textContent = installed ? '已装' : '';
+  if (installed) badge.classList.add('inst');
+  else badge.classList.remove('inst');
+  $('run-' + a.id).textContent = label;
+  $('run-' + a.id).setAttribute('aria-label', label + ' ' + a.name);
+  if ($('pick-' + a.id)) $('pick-' + a.id).textContent = label;
+  $('source-' + a.id).textContent = sourceLabel(appStatus(a));
+  $('update-' + a.id).hidden = !mayUpdate(a);
+}
+function renderInventory() {
+  for (const a of agentsCache) {
+    if (a.kind === 'desktop') renderApp(a, appStatus(a)?.installed);
+  }
+  renderTiles();
+}
+function observeGuest(status) {
+  const current = status?.vm_state === 'running' ? (status.instance || '') : null;
+  if (current === guest) return;
+  // A temporary unknown state keeps the frame, but never retargets it.
+  if (viewerInstance && current && viewerInstance !== current) forgetDesktop();
+  guest = current;
+  ++guestTurn;
+  setModelsBusy(false);
+  modelPanel.hidden = true;
+  $('code-controls').hidden = guest === null;
+  $('code-empty').hidden = guest !== null;
+  $('code-files').value = '';
+  $('code-changes').replaceChildren();
+  $('code-task').value = '';
+  $('code-result').textContent = '';
+  $('models-toggle').disabled = guest === null;
+  $('models-toggle').setAttribute('aria-expanded', 'false');
+  showModels(null);
+  inventory = null;
+  $('guest-components').hidden = guest === null;
+  $('component-check').disabled = guest === null;
+  $('component-update').hidden = true;
+  $('component-state').textContent = '待检查';
+  $('component-detail').textContent = '';
+  $('installer-detail').textContent = '';
+  $('desktop-resume').hidden = true;
+  recentApps = [];
+  for (const a of agentsCache) {
+    if (a.id === 'terminal') continue;
+    $('result-' + a.id).textContent = '';
+    renderApp(a);
+  }
+  renderTiles();
+  if (guest !== null && !pendingAgents.has(sharedDesktop)) void checkComponents();
+}
+function canUpdateComponents() {
+  return inventory?.can_update && inventory.revision;
+}
+// A guest can change while a desktop request holds the shared lock. Run the
+// deferred read now, after releasing the lock, never replay the old action.
+function releaseDesktop(turn, recheck = false) {
+  pendingAgents.delete(sharedDesktop);
+  if (guest != null && (recheck || turn !== guestTurn)) return checkComponents();
+}
+async function checkComponents(updating = false) {
+  if (guest == null) return;
+  if (pendingAgents.has(sharedDesktop)) {
+    log('来宾桌面正在处理另一项操作，请稍后再试');
+    return;
+  }
+  if (updating && (!canUpdateComponents() ||
+    !window.confirm('确认更新来宾显示组件？当前桌面会继续运行，更新仅对新连接生效。'))) return;
+  const turn = guestTurn;
+  pendingAgents.add(sharedDesktop);
+  $('component-check').disabled = true;
+  $('component-update').disabled = true;
+  $('component-state').classList.remove('current', 'failed');
+  $('component-state').textContent = updating ? '正在更新…' : '正在检查…';
+  $('component-detail').textContent = '';
+  $('installer-detail').textContent = '';
+  $('desktop-resume').hidden = true;
+  try {
+    const {data, label, installer} = await desktopComponents(updating ? {revision:inventory.revision} : undefined);
+    if (turn !== guestTurn) return;
+    inventory = data;
+    $('component-state').textContent = label;
+    $('component-state').classList.toggle('current', data.display === 'current');
+    $('component-detail').textContent = data.message + (data.desktop_open === null ? ' 无法确认已有桌面，请重新检查。' : '');
+    $('installer-detail').textContent = installer;
+    $('desktop-resume').hidden = data.desktop_open !== true || !['current','outdated'].includes(data.display)
+      || $('desk-card').style.display !== 'none';
+    if (updating) log(data.message);
+  } catch (e) {
+    if (turn !== guestTurn) return;
+    inventory = null;
+    $('component-state').classList.add('failed');
+    $('component-state').textContent = updating ? '更新未确认' : '检查失败';
+    $('component-detail').textContent = e.message;
+    log('来宾显示组件 · ' + e.message, true);
+  } finally {
+    $('component-check').disabled = guest === null;
+    $('component-update').disabled = false;
+    $('component-update').hidden = !canUpdateComponents();
+    if (turn === guestTurn) renderInventory();
+    await releaseDesktop(turn);
+  }
+}
+$('component-check').onclick = () => checkComponents();
+$('component-update').onclick = () => checkComponents(true);
 async function refreshAgents() {
   try {
     agentsCache = await j('/api/agents');
-    $('agent-list').innerHTML = agentsCache.map(a =>
-      `<div class="side-item" data-id="${esc(a.id)}" title="${esc(a.note)}">
-        <span class="ico" style="background:${KIND_COLOR[a.kind]||'#86868b'}">${esc(a.name.slice(0,1).toUpperCase())}</span>
-        ${esc(a.name)}<span class="st" id="ast-${esc(a.id)}"></span>${a.updatable ? `<button type="button" class="ghost agent-update" data-update="1" aria-label="检查并更新 ${esc(a.name)}">更新</button>` : ''}</div>`).join('');
-  } catch (e) { $('agent-list').innerHTML = '<div class="empty" style="padding:8px">加载失败</div>'; }
+    $('agent-list').innerHTML = agentRows(agentsCache, esc);
+    filterApps();
+    renderInventory();
+  } catch (e) { $('agent-list').textContent = '无法读取应用列表，请刷新工作台。'; }
 }
-$('agent-list').addEventListener('click', async e => {
-  const row = e.target.closest('.side-item');
-  if (!row || !row.dataset.id) return;
-  const a = agentsCache.find(x => x.id === row.dataset.id);
-  if (!a) return;
+async function selectApp(event) {
+  const button = event.target.closest('button[data-id]');
+  if (button) await activate(button.dataset.id, !!button.dataset.update);
+}
+$('agent-list').addEventListener('click', selectApp);
+$('shortcuts').addEventListener('click', selectApp);
+async function activate(id, updating = false, magpie = false) {
+  if ((id === 'opencode' || id === 'opencode-desktop') && pendingAgents.has(modelRequest)) {
+    log('本地模型正在处理中，请稍后打开 OpenCode。');
+    return;
+  }
+  const a = agentsCache.find(x => x.id === id);
+  if (!a) {
+    log('应用列表尚未就绪，请稍后重试。', true);
+    return;
+  }
+  const row = id === 'terminal' ? $('nav-terminal') : $('entry-' + id);
   const key = a.kind === 'cli' ? a.id : sharedDesktop;
   if (pendingAgents.has(key)) {
     if (key === sharedDesktop) log('来宾桌面正在处理另一项操作，请稍后再试');
     return;
   }
-  const updating = Boolean(e.target.closest('[data-update]')?.dataset?.update);
-  if (updating && !a.updatable) return;
-  if (updating && activeTerminal?.agentId === a.id && activeTerminal.socket.readyState < 2) {
-    log(a.name + ' 正在终端中运行，请先结束会话再更新。', true);
-    return;
+  if (updating && !mayUpdate(a)) return;
+  if (activeTerminal?.agentId === a.id && terminalInUse()) {
+    if (updating) {
+      log(a.name + ' 正在终端中运行，请先结束会话再更新。', true);
+      return;
+    }
+    if (activeTerminal.magpie === magpie) {
+      showPage('terminal');
+      return;
+    }
   }
   pendingAgents.add(key);
   row.classList.add('busy');
+  const turn = guestTurn;
+  const requestedInstall = a.installable && appStatus(a)?.installed === false;
+  let changed = false;
   try {
-    // 懒安装逻辑：先检测；未装→安装；已装→启动
-    const d = await j('/api/agents/detect', {id: a.id});
-    if (typeof d.installed !== 'boolean') throw Error('无法确认安装状态，请重新检查');
-    if (!d.installed) {
-      $('ast-' + a.id).textContent = '';
-      $('ast-' + a.id).classList.remove('inst');
-      if (updating) {
-        log(a.name + ' 尚未安装，请先点击 Agent 名称安装。', true);
+    if (id !== 'terminal') appMessage(a, '');
+    const {installed} = await j('/api/agents/detect', {id});
+    if (turn !== guestTurn) return;
+    if (typeof installed !== 'boolean') throw Error('无法确认安装状态，请重新检查');
+    if (id === 'terminal') {
+      if (!installed) throw Error('无法打开来宾 Bash。');
+      return await openTerm(a, false);
+    }
+    if (!installed && appStatus(a)?.installed) inventory.apps = inventory.apps.filter(app => app.id !== id);
+    renderApp(a, installed);
+    if (!installed) {
+      if (updating || magpie) {
+        appMessage(a, '尚未安装，请先前往应用安装。', true);
+        return;
+      }
+      if (installerMissing(a)) {
+        appMessage(a, '桌面安装服务不可用，请先重新检查来宾组件。已有应用和终端不受影响。', true);
         return;
       }
       if (!a.installable) {
-        log(a.name + (a.kind === 'web'
-          ? ' 的桌面通道不可用，请检查来宾桌面组件。'
-          : ' 需在来宾中预装或手工安装。' + a.note), true);
+        appMessage(a, a.kind === 'web' ? '桌面通道不可用，请检查来宾显示组件。' : '需在来宾中预装或手工安装。' + a.note, true);
         return;
       }
-      log(a.kind === 'desktop'
-        ? '正在来宾中下载并验证 ' + a.name + '，完成后请再次点击启动。'
-        : '正在安装 ' + a.name + '（guest 内执行，可能需要几分钟）…');
-      $('ast-' + a.id).textContent = '安装中';
-      const result = await j('/api/agents/install', {id: a.id});
+      if (!window.confirm(`要在来宾中安装 ${a.name} 吗？\n\n${a.note || ''}\n\n完成后可选择打开。`)) return;
+      changed = true;
+      appMessage(a, a.kind === 'desktop' ? '正在来宾中下载并验证…' : '正在来宾中安装，可能需要几分钟…');
+      const result = await j('/api/agents/install', {id});
+      if (turn !== guestTurn) return;
       if (result.ok !== true) throw Error('尚未确认安装结果，请重新检查');
-      log(a.name + ' 安装完成——再次点击启动');
-      $('ast-' + a.id).textContent = '已装';
-      $('ast-' + a.id).classList.add('inst');
+      renderApp(a, true);
+      appMessage(a, '安装完成，可以打开了。');
     } else if (updating) {
-      $('ast-' + a.id).textContent = '更新中';
-      const result = await j('/api/agents/update', {id: a.id});
+      const instructions = a.kind === 'desktop' ? '请先保存工作并结束共享桌面会话。' : '请先保存工作并退出应用。';
+      if (!window.confirm(`${instructions}\n\n确认检查并更新 ${a.name} 吗？`)) return;
+      changed = true;
+      appMessage(a, '正在检查并更新…');
+      const result = await j('/api/agents/update', {id});
+      if (turn !== guestTurn) return;
       if (result.ok !== true || typeof result.before !== 'string' || typeof result.after !== 'string' || typeof result.changed !== 'boolean') {
         throw Error('尚未确认更新结果，请重新检查');
       }
-      $('ast-' + a.id).textContent = '已装';
-      $('ast-' + a.id).classList.add('inst');
-      log(a.name + (result.changed ? ' 版本变化：' + result.before + ' → ' + result.after : ' 更新检查完成，版本未变：' + result.after));
+      appMessage(a, result.changed ? '版本变化：' + result.before + ' → ' + result.after : '更新检查完成，版本未变：' + result.after);
+    } else if (requestedInstall) {
+      appMessage(a, '检测到已安装，可以打开了。');
+      changed = true;
+    } else if (a.kind === 'cli') {
+      await openTerm(a, magpie);
     } else {
-      $('ast-' + a.id).textContent = '已装';
-      $('ast-' + a.id).classList.add('inst');
-      if (a.kind === 'cli') {
-        openTerm(a);
-      } else {
-        await openDesk(a);
-      }
+      await openDesk(a);
     }
-  } catch (e2) {
-    log(a.name + ': ' + e2.message, true);
-    $('ast-' + a.id).textContent = '';
-    $('ast-' + a.id).classList.remove('inst');
-    if (updating) {
+  } catch (error) {
+    if (turn !== guestTurn) return;
+    if (id === 'terminal') return log(a.name + ': ' + error.message, true);
+    appMessage(a, error.message, true);
+    if (appStatus(a)) inventory.apps = inventory.apps.filter(app => app.id !== id);
+    renderApp(a);
+    if (updating && a.kind === 'cli') {
       try {
-        if ((await j('/api/agents/detect', {id: a.id})).installed === true) {
-          $('ast-' + a.id).textContent = '已装';
-          $('ast-' + a.id).classList.add('inst');
-        }
+        const {installed} = await j('/api/agents/detect', {id});
+        if (turn === guestTurn && installed === true) renderApp(a, true);
       } catch (_) { /* do not report stale installation state */ }
     }
   } finally {
-    pendingAgents.delete(key);
     row.classList.remove('busy');
+    if (key === sharedDesktop) await releaseDesktop(turn, changed);
+    else pendingAgents.delete(key);
   }
-});
+}
+function appMessage(app, message, error = false) {
+  const line = $('result-' + app.id);
+  line.textContent = message;
+  line.classList.toggle('failed', error);
+  if (message) log(app.name + ' · ' + message, error);
+}
 let activeTerminal = null;
-function openTerm(a) {
-  closeTerm();
+function terminalInUse() {
+  if (!activeTerminal) return false;
+  const state = activeTerminal.socket.readyState;
+  return state === WebSocket.CONNECTING || state === WebSocket.OPEN;
+}
+async function openTerm(a, magpie) {
+  const [{Terminal}, {FitAddon}] = await Promise.all([
+    import('@xterm/xterm'), import('@xterm/addon-fit'), import('@xterm/xterm/css/xterm.css'),
+  ]);
+  // The server ends the terminal process when its WebSocket closes.
+  if (terminalInUse() && !window.confirm(`切换到「${a.name}」会结束当前终端会话，未保存的工作可能丢失。确认切换吗？`)) return;
+  if (activeTerminal) closeTerm();
   $('term-card').style.display = '';
-  $('term-title').textContent = a.name + ' · guest 内终端';
-  const terminal = new Terminal({cursorBlink:true, fontSize:13, theme:{background:'#000000'}});
+  $('term-title').textContent = (a.id === 'terminal' ? 'Bash' : a.name) + ' · 来宾终端' + (magpie ? ' · Magpie' : '');
+  $('btn-shell').hidden = a.id === 'terminal';
+  showPage('terminal');
+  const style = getComputedStyle(document.documentElement);
+  const terminal = new Terminal({cursorBlink:true, fontSize:14, theme:{
+    background:style.getPropertyValue('--term-bg').trim(), foreground:style.getPropertyValue('--term-fg').trim(),
+  }});
   const fit = new FitAddon();
   terminal.loadAddon(fit);
   terminal.open($('term-box'));
   fit.fit();
+  terminal.focus();
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
   const dims = fit.proposeDimensions() || {cols:80, rows:24};
-  const socket = new WebSocket(`${proto}://${location.host}/api/term?agent=${encodeURIComponent(a.id)}&cols=${dims.cols}&rows=${dims.rows}&token=${encodeURIComponent(creanceToken())}`);
-  activeTerminal = { terminal, socket, fit, agentId: a.id };
+  const socket = new WebSocket(`${proto}://${location.host}/api/term?agent=${encodeURIComponent(a.id)}${magpie ? '&mcp=magpie' : ''}&cols=${dims.cols}&rows=${dims.rows}&token=${encodeURIComponent(creanceToken())}`);
+  activeTerminal = { terminal, socket, fit, agentId: a.id, magpie };
   const current = () => activeTerminal?.socket === socket;
   // WebGL renderer: flood output no longer repaints through the default renderer
   // path. It is lazy-loaded so the workbench shell does not pay the parse
@@ -482,9 +992,10 @@ function openTerm(a) {
   terminal.onResize(resize);
   socket.onopen = () => {
     if (!current()) return;
+    rememberApp(a);
     // The window may have changed size during the handshake.
     if (terminal.cols !== dims.cols || terminal.rows !== dims.rows) resize(terminal);
-    log(a.name + ' 终端已连接（guest 内）');
+    log(a.name + ' 终端通道已连接');
   };
   socket.onmessage = e => {
     if (!current()) return;
@@ -509,51 +1020,99 @@ function openTerm(a) {
   socket.onerror = () => { if (current()) log(a.name + ' 终端连接失败——环境在运行吗？（creance up）', true); };
   const inputEncoder = new TextEncoder();
   terminal.onData(d => { if (current() && socket.readyState === 1) socket.send(inputEncoder.encode(d)); });
-  $('term-card').scrollIntoView({behavior:'smooth'});
 }
-async function openDesk(a) {
+function showDesktopViewer() {
+  const existing = $('desk-card').style.display !== 'none';
+  $('desktop-resume').hidden = true;
+  $('desk-card').style.display = '';
+  $('desk-title').textContent = '来宾桌面';
+  showPage('desktop');
+  viewerInstance = guest;
+  if (!existing) $('desk-frame').src = 'desktop.html#instance=' + encodeURIComponent(viewerInstance);
+  log(existing ? '正在查看来宾桌面' : '正在连接来宾桌面，等待首帧…');
+}
+
+// Re-check the live guest on click. An expired observation must never start
+// a replacement desktop, browser, agent or install operation.
+$('desktop-resume').onclick = async () => {
+  const button = $('desktop-resume');
+  if (button.hidden || !guest || pendingAgents.has(sharedDesktop)) return;
+  const turn = guestTurn;
+  pendingAgents.add(sharedDesktop);
+  button.disabled = true;
   try {
-    log('正在打开桌面通道（guest X 桌面经 noVNC 串流）…');
-    const r = await j('/api/desktop/open', {});
+    await confirmDesktop(guest);
+    if (turn === guestTurn) showDesktopViewer();
+  } catch (_) {
+    if (turn !== guestTurn) return;
+    button.hidden = true;
+    $('component-detail').textContent = '未确认原桌面仍在运行。请重新检查，或从侧栏打开来宾桌面。';
+  } finally {
+    button.disabled = false;
+    await releaseDesktop(turn);
+  }
+};
+async function openDesk(a) {
+  const turn = guestTurn;
+  try {
+    if (!guest) throw Error('请先启动环境并确认当前来宾。');
+    log('正在连接来宾桌面…');
+    const r = await j('/api/desktop/open', {native: !a || a.kind === 'desktop', instance: guest});
+    if (turn !== guestTurn) return;
     if (r.ok !== true) throw Error('未确认桌面通道已打开');
-    $('desk-card').style.display = '';
-    $('desk-title').textContent = (a ? a.name : '桌面') + ' · guest 桌面';
-    // noVNC 宿主内嵌（STRICT-REVIEW §5.3）：同源 desktop.html，
-    // 令牌经 meta 注入，WS 桥接由 serve 完成——不再有转发端口。
-    $('desk-frame').src = 'desktop.html';
-    $('desk-card').scrollIntoView({behavior:'smooth'});
-    log('来宾桌面通道已打开');
+    showDesktopViewer();
+    if (a?.kind === 'web') rememberApp(a);
   } catch (e) {
-    log('桌面通道打开失败，' + e.message, true);
+    if (turn !== guestTurn) return;
+    const message = '桌面通道打开失败，' + e.message;
+    if (a) appMessage(a, message, true);
+    else log(message, true);
     return;
   }
   if (a?.kind === 'desktop') {
     try {
-      const result = await j('/api/agents/launch-desktop', {id: a.id});
+      const result = await j('/api/agents/launch-desktop', {id: a.id, instance: viewerInstance});
+      if (turn !== guestTurn) return;
       if (result.ok !== true) throw Error('未确认启动');
-      log(a.name + ' 启动请求已发送，请在来宾桌面确认窗口');
+      rememberApp(a);
+      appMessage(a, '启动请求已发送，请在来宾桌面确认窗口');
     } catch (e) {
-      log(a.name + ' 启动结果未确认，请先查看来宾桌面。' + e.message, true);
+      if (turn === guestTurn) appMessage(a, '启动结果未确认，请先查看来宾桌面。' + e.message, true);
     }
   }
+}
+// A confirmed VM stop also ends the guest X session. Dropping the local
+// viewer never sends a second stop or closes a running guest.
+function forgetDesktop() {
+  viewerInstance = undefined;
+  $('desktop-resume').hidden = true;
+  $('desk-frame').src = 'about:blank';
+  $('desk-frame').hidden = true;
+  $('desk-card').style.display = 'none';
+  if (!$('desktop-page').hidden) showPage('apps');
 }
 async function closeDesk() {
   if (pendingAgents.has(sharedDesktop)) {
     log('来宾桌面正在处理另一项操作，请稍后再试');
     return;
   }
+  if (!viewerInstance || viewerInstance !== guest) {
+    log('无法确认正在查看的来宾，请重新检查。', true);
+    return;
+  }
   if (!window.confirm('所有应用共用这张来宾桌面。结束会话会关闭所有窗口，未保存的工作可能丢失。确认已保存并结束吗？')) return;
+  const turn = guestTurn;
   pendingAgents.add(sharedDesktop);
   try {
-    const result = await j('/api/desktop/close', {});
+    const result = await j('/api/desktop/close', {instance: viewerInstance});
+    if (turn !== guestTurn) return;
     if (result.ok !== true) throw Error('未确认关闭');
-    $('desk-frame').src = 'about:blank';
-    $('desk-card').style.display = 'none';
+    forgetDesktop();
     log('来宾桌面会话已结束');
   } catch (e) {
-    log('未确认关闭来宾桌面，请先检查窗口。' + e.message, true);
+    if (turn === guestTurn) log('未确认关闭来宾桌面，请先检查窗口。' + e.message, true);
   } finally {
-    pendingAgents.delete(sharedDesktop);
+    await releaseDesktop(turn);
   }
 }
 function closeTerm() {
@@ -565,97 +1124,96 @@ function closeTerm() {
   }
   $('term-card').style.display = 'none';
 }
-window.addEventListener('resize', () => activeTerminal?.fit.fit());
-/* 首期向导：无状态驱动——store 无节点=首配，已应用节点=完成永不再现。
-   三屏：①导入订阅（主机下载勾选随行）②选择节点 ③启动核心+出口检查 */
-let wizStep = 0;
-function wizardShouldShow(status, nodes) {
-  return !status.onboarding_complete && status.store_state === 'empty'
-    && nodes.length === 0 && !status.applied && !sessionStorage.getItem('wiz-dismissed');
-}
-function openWizard() {
-  wizStep = 1;
-  renderWizard();
-  $('wizard').style.display = 'flex';
-}
-function closeWizard() {
-  sessionStorage.setItem('wiz-dismissed', '1');
-  $('wizard').style.display = 'none';
-}
-function renderWizard() {
-  ['ws1','ws2','ws3'].forEach((id, i) => $(id).classList.toggle('on', i < wizStep));
-  $('wiz-err').textContent = '';
-  const b = $('wiz-body');
-  if (wizStep === 1) {
-    $('wiz-title').textContent = '第 1 步 · 导入订阅';
-    $('wiz-sub').textContent = '粘贴你的订阅链接。首次配置还没有代理，勾选主机下载。';
-    b.innerHTML = `<label>订阅 URL</label>
-      <input id="wiz-url" placeholder="https://…" spellcheck="false">
-      <label class="ck"><input type="checkbox" id="wiz-hostdl" checked> 通过主机网络下载（首次配置推荐）</label>
-      <div class="hint">也可以关闭向导，用右侧粘贴/迁移方式导入。</div>`;
-    $('wiz-next').textContent = '导入并继续';
-  } else if (wizStep === 2) {
-    $('wiz-title').textContent = '第 2 步 · 选择出口节点';
-    $('wiz-sub').textContent = '点击一个节点作为出口。';
-    b.innerHTML = '<div class="nodes" id="wiz-nodes" style="max-height:200px"></div>';
-    const list = $('wiz-nodes');
-    j('/api/nodes').then(nodes => {
-      list.innerHTML = nodes.length ? nodes.map(n =>
-        `<div class="node" data-id="${esc(n.id)}"><span class="n">${esc(n.name)}</span><span class="t">${esc(n.type)}</span></div>`).join('')
-        : '<div class="empty">没有节点——返回上一步导入</div>';
-    }).catch(e => {
-      if (list.isConnected) $('wiz-err').textContent = '读取节点失败：' + e.message;
-    });
-    $('wiz-next').textContent = '下一步';
-  } else {
-    $('wiz-title').textContent = '第 3 步 · 启动核心';
-    $('wiz-sub').textContent = '启动代理核心让出口生效，然后验证连通。';
-    b.innerHTML = '<div class="hint">启动后可随时在状态卡做出口检查。向导完成后不再出现。</div>';
-    $('wiz-next').textContent = '启动核心并完成';
+// Hiding chrome must leave both session DOM trees and their transports intact.
+const rail = $('workbench-rail');
+function setRailHidden(hidden) {
+  rail.hidden = hidden;
+  for (const page of ['desktop', 'terminal']) {
+    const button = $('focus-' + page);
+    button.textContent = hidden ? '显示侧栏' : '收起侧栏';
+    button.setAttribute('aria-expanded', String(!hidden));
   }
 }
-document.addEventListener('click', e => {
-  const row = e.target.closest('#wiz-nodes .node');
-  if (!row) return;
-  document.querySelectorAll('#wiz-nodes .node').forEach(n => n.classList.remove('sel'));
-  row.classList.add('sel');
-});
-async function wizNext() {
-  $('wiz-err').textContent = '';
-  const btn = $('wiz-next');
-  btn.disabled = true;
+for (const page of ['desktop', 'terminal']) {
+  $('focus-' + page).onclick = () => {
+    setRailHidden(!rail.hidden);
+    if (page === 'terminal') activeTerminal?.fit.fit();
+  };
+}
+function showPage(page) {
+  if (rail.hidden) setRailHidden(false);
+  for (const name of ['apps', 'network', 'log', 'desktop', 'terminal', 'usage', 'mcp']) {
+    const active = page === name;
+    $(name + '-page').hidden = !active;
+    if (active) $('nav-' + name).setAttribute('aria-current','page');
+    else $('nav-' + name).removeAttribute('aria-current');
+  }
+  const frame = $('desk-frame');
+  if (frame.hidden !== (page !== 'desktop')) {
+    frame.hidden = page !== 'desktop';
+    frame.contentWindow?.dispatchEvent(new Event('creance-pane-change'));
+  }
+  if (page === 'terminal' && activeTerminal) {
+    activeTerminal.fit.fit();
+    activeTerminal.terminal.focus();
+  }
+  if (page === 'network') void refresh();
+}
+
+for (const page of ['apps','log','network','mcp','usage']) {
+  $('nav-' + page).onclick = () => showPage(page);
+}
+$('view-environment').onclick = () => showPage('network');
+$('nav-desktop').onclick = async () => {
+  if ($('desk-card').style.display !== 'none') return showPage('desktop');
+  if (pendingAgents.has(sharedDesktop)) return;
+  const turn = guestTurn;
+  pendingAgents.add(sharedDesktop);
+  try { await openDesk(); } finally { await releaseDesktop(turn); }
+};
+$('nav-terminal').onclick = () => terminalInUse() ? showPage('terminal') : activate('terminal');
+$('btn-shell').onclick = () => activate('terminal');
+$('mcp-terminal').onclick = () => activate('terminal');
+for (const id of ['codex', 'claude-code']) {
+  $('mcp-' + id).onclick = () => activate(id, false, true);
+}
+$('btn-close-desk').onclick = closeDesk;
+$('desk-apps').onclick = () => showPage('apps');
+$('btn-close-term').onclick = () => {
+  if (terminalInUse() && !window.confirm('结束当前来宾终端会断开正在运行的程序，确认结束吗？')) return;
+  if (activeTerminal) closeTerm();
+  showPage('apps');
+};
+$('btn-start').onclick = () => act($('btn-start'), '/api/proxy/start', '核心已启动');
+$('btn-stop').onclick = () => act($('btn-stop'), '/api/proxy/stop', '核心已停止');
+$('btn-check').onclick = () => act($('btn-check'), '/api/check', '出口链路正常', '核心不可达或出口异常');
+$('btn-scan').onclick = () => scanLocal($('btn-scan'));
+$('btn-import').onclick = () => importSub($('btn-import'));
+$('btn-paste').onclick = () => importPaste($('btn-paste'));
+$('btn-file').onclick = () => $('file-pick').click();
+
+$('read-usage').onclick = async () => {
+  const button = $('read-usage');
+  if (button.disabled) return;
+  button.disabled = true;
+  const panel = $('usage-results');
+  panel.innerHTML = '';
+  panel.textContent = '正在读取本机汇总…';
   try {
-    if (wizStep === 1) {
-      const url = $('wiz-url').value.trim();
-      if (!url) { $('wiz-err').textContent = '请粘贴订阅链接（或点"稍后再说"用其他方式导入）'; btn.disabled = false; return; }
-      await j('/api/proxy/import', {name: '我的订阅', url, host_download: $('wiz-hostdl').checked});
-      log('向导：订阅导入成功');
-      wizStep = 2;
-      renderWizard();
-    } else if (wizStep === 2) {
-      const chosen = document.querySelector('#wiz-nodes .node.sel');
-      if (!chosen) { $('wiz-err').textContent = '请先点击选择一个节点'; btn.disabled = false; return; }
-      await j('/api/proxy/select', {node: chosen.dataset.id});
-      log('向导：出口节点已选择');
-      wizStep = 3;
-      renderWizard();
-    } else {
-      await j('/api/proxy/start', {});
-      log('向导：核心已启动——初始配置完成');
-      closeWizard();
-      refresh();
-    }
-  } catch (e) {
-    $('wiz-err').textContent = e.message;
+    const data = await j('/api/magpie/summary', {});
+    panel.innerHTML = usagePanel(data, esc);
+    button.textContent = '重新读取';
+  } catch {
+    panel.textContent = '无法读取统计，请检查控制服务后再试。';
+  } finally {
+    button.disabled = false;
   }
-  btn.disabled = false;
-}
+};
+window.addEventListener('resize', () => {
+  if (!$('terminal-page').hidden) activeTerminal?.fit.fit();
+});
 void readHistory();
 refreshAgents();
-refresh(); setInterval(refresh, 5000);
-
-// 管线迁移桥（阶段 0）：ES module 不写全局——index.html 内联 onclick 引用的
-// 函数显式挂回 window。壳重写（阶段 1）时随内联处理器一起消亡。
-Object.assign(window, {
-  act, closeDesk, closeTerm, closeWizard, importPaste, importSub, scanLocal, wizNext,
-});
+if (needsRecheck) showPage('network');
+else void refresh();
+setInterval(refresh, 5000);

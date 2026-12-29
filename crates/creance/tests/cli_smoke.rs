@@ -1082,3 +1082,89 @@ fn damaged_config_refuses_an_old_setup_request_before_spawning() {
     assert_eq!(post_setup(&profile, addr).0, 409);
     assert!(snapshot(profile.path()) == before);
 }
+
+#[test]
+fn agent_discovery_is_profile_independent_and_lists_real_commands() {
+    let home = Profile::new();
+    let probe = |name: &str| {
+        let output = home
+            .command()
+            .env("HOME", home.path())
+            .env("CLAUDE_CAGE_CONFIG", home.path().join("old.json"))
+            .args(["agent", name])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stderr.is_empty());
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let raw = probe("capabilities");
+    assert_eq!(raw.lines().count(), 1);
+    let json: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(json["protocol"], 1);
+    assert_eq!(json["status"], "completed");
+    let data = &json["data"];
+    assert_eq!(data["product"], "creance");
+    assert_eq!(data["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(data["os"], std::env::consts::OS);
+    assert_eq!(data["arch"], std::env::consts::ARCH);
+    let ops = data["operations"].as_array().unwrap();
+    for op in [
+        "agent capabilities",
+        "agent prompt",
+        "version",
+        "doctor",
+        "list",
+    ] {
+        assert!(ops.iter().any(|v| v == op), "missing {op}");
+    }
+    let guide = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../agent.md"))
+        .expect("the installer guide must ship with the source");
+    for op in ops {
+        let args = op.as_str().unwrap();
+        assert!(guide.contains(&format!("`{args}`")), "undocumented {args}");
+        assert!(
+            home.command()
+                .env("HOME", home.path())
+                .args(args.split_whitespace())
+                .arg("--help")
+                .output()
+                .unwrap()
+                .status
+                .success(),
+            "unsupported command {args}"
+        );
+    }
+    let prompt = probe("prompt");
+    assert_eq!(
+        prompt,
+        include_str!("../../../ui/src/next/install-prompt.txt")
+    );
+    assert!(prompt.contains("从源码构建前"));
+    assert!(prompt.contains("SHA-256"));
+    assert!(fs::read_dir(home.path()).unwrap().next().is_none());
+
+    let path = home.path().join("config.json");
+    fs::write(&path, "invalid JSON with a private marker").unwrap();
+    assert_eq!(probe("capabilities"), raw);
+    assert_eq!(probe("prompt"), prompt);
+    assert_eq!(
+        fs::read_to_string(path).unwrap(),
+        "invalid JSON with a private marker"
+    );
+    for args in [
+        vec!["agent"],
+        vec!["agent", "install"],
+        vec!["agent", "capabilities", "--file", "config.json"],
+    ] {
+        let output = home
+            .command()
+            .env("HOME", home.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+    }
+    assert_eq!(fs::read_dir(home.path()).unwrap().count(), 1);
+}

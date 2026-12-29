@@ -14,6 +14,12 @@
    （PRODUCT-PROMPT §0.3）。
 3. **读对的文档**：见第 5 节导航。
 
+### 工程决策
+
+从用户在真实环境中要完成的一件事开始，先跑通闭环，再按可复现的失败迭代。明确记录已验证的场景、仍未覆盖的边界和下一次验收条件。原型阶段避免为假想问题堆叠防御或提前抽象，保留必要的安全和数据保护边界。充分利用模型的理解、规划与纠错能力，给它可检查的事实、约束和失败反馈。
+
+保持模块职责清楚、可以独立替换。已有投入不决定后续方案，有实证时允许推翻技术路线。重要决定先调研。发现 Bug 后先用脱敏通用问题检索上游和社区，结合本地版本与复现证据比较方案、代价和适用条件，先写回归再修复。没有可靠先例就写明缺口。保护既有资产、共享环境和实机，把不可逆操作与关键产品取舍的最终决定权留给用户。
+
 ### 退役和迁移的五条硬规则
 
 1. **Delete-First**。先固定新合同的回归测试和本轮 Kill List。迁移实现的第一步物理删除待退役文件或符号，用 Rust 编译器、TypeScript 类型检查和全仓搜索列全调用点，迁移到零编译错误。Unity C# 分批迁入的类可先加 `[Obsolete("Retired", error: true)]`，由 Unity 编译器报出所有调用点。禁止新旧并存兜底。范围限于已确认退役的项目代码和文件，保留用户数据、工作区原有改动与有效恢复记录。
@@ -32,6 +38,7 @@
 | UI 类型检查 / 单测 | `cd ui && npm run typecheck && npx vitest run` |
 | UI 开发服务器 | `cd ui && npm run dev` |
 | UI 构建（产物入库） | `cd ui && npm run build`（生成 `ui/dist` 与 `crates/creance/src/ui_assets.rs`） |
+| Linux 桌面编解码与输入 | `sh scripts/check-display-linux.sh`，只用独立 Xvfb，另需 KVM 端到端验收，见 [Linux 验收](docs/LINUX-FIRST.md) |
 | dist 新鲜度门禁 | `sh scripts/check-ui-dist.sh` |
 | 设计稿 WKWebView 截图（macOS） | `sh scripts/screenshot-wkwebview.sh /tmp/shots` |
 | 视觉方向稿对比集（macOS） | `SKINS=1 sh scripts/screenshot-wkwebview.sh /tmp/skin-shots`（不进基线） |
@@ -64,7 +71,7 @@ https_proxy=http://127.0.0.1:7897 http_proxy=http://127.0.0.1:7897 cargo test --
   `token-discipline.test.ts` 拦截。定义处只有 `tokens.css` 与（待评审的）
   `tokens-modern.css`。改表面或文字色要过 `contrast.test.ts`，不许放宽门槛。
 - **界面层四条护栏**（PRODUCT-PROMPT §7）：业务逻辑在 Rust；接口类型从 Rust
-  生成；运行时依赖只有 react/react-dom/xterm/noVNC；非 Rust 部件逐个记档。
+  生成；运行时依赖只有 react/react-dom/xterm，桌面使用 WebCodecs 和来宾显示组件；非 Rust 部件逐个记档。
   不要在 TS 里手写状态机、校验、判定规则，也不要手写接口类型去「先凑合」。
 - **安全地基只隐身不改动**：gate、egress、serve 安全语义、Tauri 配置、桌面通道
   的改动必须过夜审（`docs/REVIEW-PROMPTS-0.10.md` 甲）。

@@ -1,7 +1,7 @@
 //! 声明式 agent 注册表（0.8.5 工作台）：左侧面板的数据源。
 //! 设计原则（PRODUCT-DEEP-0.8）：接入点是数据不是逐 agent 工程——
 //! cli 类 = 安装命令 + 启动命令；desktop 类 = Xvnc 应用通道；
-//! web 类 = 内置浏览器。七个 CLI 可按需安装与更新，三款原生客户端可按需安装。
+//! web 类 = 内置浏览器。八个 CLI 可按需安装与更新，三款原生客户端可按需安装。
 //!
 //! 安全纪律：install/launch 命令在 guest 内执行（经 ssh 通道），
 //! 永远不在 host 执行；命令模板是编译期常量不是用户输入，无注入面。
@@ -16,11 +16,12 @@ use serde::Serialize;
 /// Under the session user's home, in front of the PATH: where every
 /// CLI installer here puts its command except opencode, which has a directory
 /// of its own.
-const LOCAL_BIN: &[&str] = &[creance_vm::toolchain::AGENT_HOME_BIN];
+const AGENT_HOME_BIN: &str = ".local/bin";
+const LOCAL_BIN: &[&str] = &[AGENT_HOME_BIN];
 const OPENCODE_BIN: &str = ".opencode/bin";
 /// Every directory an installer here uses: what the bare terminal is
 /// given, so what the panel installed can be typed there too.
-const EVERY_HOME_BIN: &[&str] = &[creance_vm::toolchain::AGENT_HOME_BIN, OPENCODE_BIN];
+const EVERY_HOME_BIN: &[&str] = &[AGENT_HOME_BIN, OPENCODE_BIN];
 
 #[derive(Clone, Debug, Serialize)]
 pub struct AgentEntry {
@@ -103,6 +104,41 @@ fi"#,
         )
     }
 
+    /// Inspect the same launcher as dispatch. Never execute a desktop app to
+    /// obtain a version. Older guest images have no receipt or update client.
+    pub(crate) fn desktop_inventory_script(&self) -> String {
+        let detect = self.detect_script();
+        if self.install.is_empty() {
+            return format!("( {detect} ) >/dev/null || exit 1\necho system\n");
+        }
+        let available = if self.update.is_empty() {
+            "false"
+        } else {
+            "test -x /usr/local/lib/creance-desktop/update-v1 && test -S /run/creance-desktop.sock"
+        };
+        format!(
+            r#"app=
+{{ {detect}; }} >/dev/null || exit 1
+if [ -z "$app" ]; then
+    echo system
+else
+    version=-
+    capable=no
+    record="$app/.creance-version"
+    if [ -f "$record" ] && [ ! -L "$record" ] &&
+        [ "$(stat -c %a:%u "$record")" = "644:$(stat -c %u "$app")" ] &&
+        [ "$(stat -c %s "$record")" -le 33 ] && IFS= read -r value < "$record" &&
+        [[ "$value" =~ ^[0-9]{{1,10}}\.[0-9]{{1,10}}\.[0-9]{{1,10}}$ ]] &&
+        [ "$(stat -c %s "$record")" -eq "$(( ${{#value}} + 1 ))" ]; then
+        version=$value
+        if {available}; then capable=yes; fi
+    fi
+    printf 'managed %s %s\n' "$version" "$capable"
+fi
+"#
+        )
+    }
+
     /// One guest-side critical section across clients and SSH timeouts.
     /// Keep the directory descriptor open until the installer has returned.
     /// A successful exit without a command on the launch PATH is a failure.
@@ -124,34 +160,67 @@ echo 'ready {}'
                 detect = self.detect_script(),
             );
         }
+        // Keep vendor output off the receipt channel. Only a successful
+        // lookup of this CLI on its launch PATH can emit its receipt.
         format!(
             r#"{}{}
-if ( {} ) >/dev/null; then exit 0; fi
-work="$(mktemp -d "$HOME/.cache/creance/work.XXXXXXXX")"
-trap 'rm -rf -- "$work"' EXIT
-(
-cd "$work"
-{}
-) </dev/null
-( {} ) >/dev/null || {{ echo 'creance: 安装后找不到可执行命令，请检查安装目录' >&2; exit 1; }}
+if ! ( {detect} ) >/dev/null; then
+    work="$(mktemp -d "$HOME/.cache/creance/work.XXXXXXXX")"
+    trap 'rm -rf -- "$work"' EXIT
+    (
+    cd "$work"
+    {}
+    ) >&2 </dev/null
+    ( {detect} ) >/dev/null || {{ echo 'creance: 安装后找不到可执行命令，请检查安装目录' >&2; exit 1; }}
+fi
+echo 'ready {}'
 "#,
             creance_vm::toolchain::TRUSTED_PATH_PREAMBLE,
             AGENT_LOCK,
-            self.detect_script(),
             self.install,
-            self.detect_script()
+            self.id,
+            detect = self.detect_script(),
         )
     }
 
     /// An explicit update shares the install lock and verifies the actual
     /// command before and after. Never attempt an administrator install.
     pub(crate) fn update_script(&self) -> String {
+        if self.kind == "desktop" && !self.update.is_empty() {
+            return format!(
+                r#"{}{}
+[ "$(sh /usr/local/bin/creance-oauth status)" = down ] || {{ echo 'creance: 请先保存工作并结束共享桌面会话再更新' >&2; exit 1; }}
+managed_version() {{
+    local result source version enabled
+    result="$({inventory})" || return 1
+    read -r source version enabled <<< "$result"
+    [ "$source" = managed ] && [ "$enabled" = yes ] || return 1
+    printf '%s\n' "$version"
+}}
+before="$(managed_version)" || {{ echo 'creance: 未确认受管安装或更新服务，保留现有版本' >&2; exit 1; }}
+receipt="$({} </dev/null)"
+after="$(managed_version)" && [ "$receipt" = "$before $after" ] || {{ echo 'creance: 更新结果未确认，请重新检查' >&2; exit 1; }}
+printf '%s\n%s\n' "$before" "$after"
+"#,
+                creance_vm::toolchain::TRUSTED_PATH_PREAMBLE,
+                AGENT_LOCK,
+                self.update,
+                inventory = self.desktop_inventory_script(),
+            );
+        }
         let path = self
             .path_assignment()
             .expect("updatable CLI has a home PATH");
+        // Copilot also prints a second line explaining how to update.
+        // Keep only its banner and preserve the command status via pipefail.
+        let version_filter = if self.id == "copilot" {
+            " | /usr/bin/sed -n '1p'"
+        } else {
+            ""
+        };
         format!(
             r#"{}{}
-if ! ( {} ) >/dev/null; then
+if ! ( {detect} ) >/dev/null; then
     echo 'creance: 请先安装 Agent' >&2; exit 1
 fi
 work="$(mktemp -d "$HOME/.cache/creance/work.XXXXXXXX")"
@@ -159,23 +228,28 @@ trap 'rm -rf -- "$work"' EXIT
 (
 cd "$work"
 {}
-agent="$(command -v {})"
-case "$agent" in
-    "$HOME"/.local/bin/*|"$HOME"/.opencode/bin/*) ;;
-    *) echo 'creance: 仅更新用户目录中的 Agent' >&2; exit 1 ;;
-esac
-before="$("$agent" --version)"
+agent_version() {{
+    local agent
+    agent="$(command -v {})" || return 1
+    case "$agent" in
+        "$HOME"/.local/bin/*|"$HOME"/.opencode/bin/*) "$agent" --version{version_filter} ;;
+        *) echo 'creance: 仅更新用户目录中的 Agent' >&2; return 1 ;;
+    esac
+}}
+before="$(agent_version)"
 ( {} ) >&2 </dev/null
-after="$("$agent" --version)"
+hash -r
+( {detect} ) >/dev/null || {{ echo 'creance: 更新后找不到可执行命令，请检查安装目录' >&2; exit 1; }}
+after="$(agent_version)"
 printf '%s\n%s\n' "$before" "$after"
 )
 "#,
             creance_vm::toolchain::TRUSTED_PATH_PREAMBLE,
             AGENT_LOCK,
-            self.detect_script(),
             path,
             self.launch,
             self.update,
+            detect = self.detect_script(),
         )
     }
 
@@ -186,21 +260,26 @@ printf '%s\n%s\n' "$before" "$after"
             return None;
         }
         Some(format!(
-            r#"{}[ "$(sh /usr/local/bin/creance-oauth status)" = up ] || exit 1
+            r#"{}{}[ "$(sh /usr/local/bin/creance-oauth status)" = up ] || exit 1
 {{ {}; }} >/dev/null || exit 1
-DISPLAY=:99 /usr/bin/setsid {} </dev/null >/dev/null 2>&1 &
+set --
+{desktop_session}
+{utf8}DISPLAY=:99 /usr/bin/setsid {} "$@" 9<&- </dev/null >/dev/null 2>&1 &
 pid=$!
 /bin/sleep 1 || exit 1
 kill -0 "$pid" 2>/dev/null || wait "$pid" || exit 1
 echo dispatched
 "#,
             creance_vm::toolchain::TRUSTED_PATH_PREAMBLE,
+            AGENT_LOCK,
             self.detect_script(),
             if self.install.is_empty() {
                 self.launch
             } else {
                 r#""$desktop_exec""#
             },
+            desktop_session = self.session_setup(),
+            utf8 = creance_vm::provision::SESSION_UTF8,
         ))
     }
 
@@ -209,17 +288,38 @@ echo dispatched
     pub fn start(&self) -> String {
         // Official, per-process preferences. Do not change the user's
         // settings, managed policy, security checks or update channel.
-        let privacy = if self.id == "claude-code" {
-            "export DISABLE_TELEMETRY=1 DISABLE_ERROR_REPORTING=1 DISABLE_FEEDBACK_COMMAND=1 CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1 CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1; "
-        } else {
-            ""
-        };
         // Recheck at exec time too. The system OpenCode may be the GUI.
         format!(
-            "{{ {}; }} >/dev/null || exit 1; {privacy}exec {}",
+            "{{ {}; }} >/dev/null || exit 1; {}exec {}",
             self.detect_script(),
+            self.session_setup(),
             self.launch
         )
+    }
+
+    fn session_setup(&self) -> String {
+        match self.id {
+            "claude-desktop" => include_str!("claude-session.sh").into(),
+            "claude-code" => "export DISABLE_TELEMETRY=1 DISABLE_ERROR_REPORTING=1 DISABLE_FEEDBACK_COMMAND=1 CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1 CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1; ".into(),
+            "opencode" | "opencode-desktop" => crate::serve::local_models::session_setup(),
+            _ => String::new(),
+        }
+    }
+
+    /// These options are interpreted by the guest's own CLI, after SSH.
+    /// No host bridge, persistent settings, or caller-supplied arguments.
+    pub(crate) fn start_with_magpie(&self) -> Option<String> {
+        let args = match self.id {
+            "claude-code" => {
+                r#"--strict-mcp-config --mcp-config '{"mcpServers":{"creance_magpie":{"type":"http","url":"http://127.0.0.1:3425/mcp/magpie/hub/claude"}}}'"#
+            }
+            "codex" => {
+                r#"-c 'mcp_servers.creance_magpie.url="http://127.0.0.1:3425/mcp/magpie/hub/codex"'"#
+            }
+            _ => return None,
+        };
+        let local = r#"export NO_PROXY="127.0.0.1${NO_PROXY:+,$NO_PROXY}" no_proxy="127.0.0.1${no_proxy:+,$no_proxy}""#;
+        Some(format!("{local}; {} {args}", self.start()))
     }
 }
 
@@ -242,17 +342,21 @@ flock -n 9 || { echo 'creance: 安装或更新忙，稍后重新检查' >&2; exi
 /// The download itself takes no setting from the session user (F-172):
 /// no `~/.curlrc`, no proxy variable. The panel reads the installer's last
 /// words for its hint, and a curlrc pointing at a dead port used to let
-/// the session user choose which network error it was shown. What the
-/// installer script runs inside itself is that script's own business and
-/// cannot be sealed from here.
+/// the session user choose which network error it was shown. Vendor code
+/// can make further requests of its own.
 macro_rules! download {
     ($url:literal) => {
+        download!($url, "67108864")
+    };
+    ($url:literal, $max_bytes:literal) => {
         concat!(
             "mkdir -p \"$HOME/.cache/creance\" && ",
             "f=\"$(mktemp \"$HOME/.cache/creance/install.XXXXXXXX\")\" && ",
             "trap 'rm -f \"$f\"' EXIT && ",
             "curl -q --noproxy '*' -fsSL --proto '=https' --proto-redir '=https' ",
-            "--max-filesize 67108864 --connect-timeout 30 -m 120 -o \"$f\" ",
+            "--max-filesize ",
+            $max_bytes,
+            " --connect-timeout 30 -m 120 -o \"$f\" ",
             $url
         )
     };
@@ -260,13 +364,49 @@ macro_rules! download {
 
 macro_rules! shell_installer {
     ($url:literal) => {
+        shell_installer!($url, r#"bash "$f""#)
+    };
+    ($url:literal, $run:expr) => {
         concat!(
             download!($url),
             r#" && { head -n 1 "$f" | grep -Eq '^#![[:blank:]]*(/bin/(ba)?sh|/usr/bin/env (ba)?sh)[[:space:]]*$' ||
-{ echo 'creance: 安装地址返回的不是 shell 脚本，已拒绝执行' >&2; false; }; } && bash "$f""#
+{ echo 'creance: 安装地址返回的不是 shell 脚本，已拒绝执行' >&2; false; }; } && "#,
+            $run
         )
     };
 }
+
+// Official @github/copilot Linux platform packages. SHA-512 pins are the
+// decoded dist.integrity values for 1.0.129 from registry.npmjs.org.
+// These packages include their runtime and need a larger download budget
+// than the JS bundle. Never invoke a package manager or change shell files.
+const COPILOT_INSTALL: &str = concat!(
+    r#"case "$(uname -m)" in
+    x86_64) arch=x64; sha=d4b70314bcdf91c2118462b89f268f2da0128dbdbc4c7c2577e43564b2e28552f5a24d408d1934cbb051cef56f69e7d09ddd670d30326c0baaffafd71aac3c47 ;;
+    aarch64|arm64) arch=arm64; sha=e649309e7116c339f3682e8173fef9f9af4ae8a417b366cf9a2df481ae1c762ca9f400229e5ba1ddec2740babb42ceb9535302f11a3c1d0139ebe2f00ccbe664 ;;
+    *) echo 'creance: Copilot CLI 仅支持 Linux x64 和 arm64' >&2; exit 1 ;;
+esac
+link="$HOME/.local/bin/copilot"
+test ! -e "$link" && test ! -L "$link" ||
+{ echo 'creance: 已有 copilot 入口，请检查后再安装' >&2; exit 1; }
+"#,
+    download!(
+        r#""https://registry.npmjs.org/@github/copilot-linux-$arch/-/copilot-linux-$arch-1.0.129.tgz""#,
+        "268435456"
+    ),
+    r#" && printf '%s  %s\n' "$sha" "$f" | sha512sum -c - ||
+{ echo 'creance: Copilot 下载或校验失败，已拒绝执行' >&2; exit 1; }
+mkdir -p "$HOME/.local/bin" "$HOME/.local/share/creance"
+d="$(mktemp -d "$HOME/.local/share/creance/copilot.XXXXXXXX")"
+bin="$d/package/copilot"
+if tar --no-same-owner -xzf "$f" -C "$d" && test ! -L "$d/package" &&
+   test ! -L "$bin" && test -f "$bin" && chmod 700 "$bin" &&
+   COPILOT_HOME="$work" COPILOT_AUTO_UPDATE=false timeout 30 "$bin" --version &&
+   ln -sT "$bin" "$link"; then exit 0; fi
+rm -rf -- "$d"
+echo 'creance: Copilot 解包或启动检查失败，请检查来宾的 OpenSSL 运行库及安装目录' >&2
+exit 1"#
+);
 
 // Official npm bundle, including its JS chunks. No package manager or
 // postinstall hooks. Publish one link only after verifying the entire tarball.
@@ -305,8 +445,8 @@ pub const REGISTRY: &[AgentEntry] = &[
         kind: "desktop",
         detect: r#"test -f "/usr/bin/claude-desktop" && test -x "/usr/bin/claude-desktop" && test "/usr/bin/claude-desktop" -ef "/usr/lib/claude-desktop/claude-desktop" && test -f "/usr/share/applications/com.anthropic.Claude.desktop""#,
         install: "/usr/local/lib/creance-desktop/request claude-desktop",
-        note: "验证 Anthropic 软件源签名后安装 Linux 测试版。CLI 的隐私设置不适用于桌面版。",
-        update: "",
+        update: "/usr/local/lib/creance-desktop/update-v1 claude-desktop",
+        note: "Linux 测试版 · 不沿用 CLI 隐私设置\n安装前验证 Anthropic 软件源签名。",
         launch: "/usr/bin/claude-desktop",
         home_bins: &[],
     },
@@ -316,8 +456,8 @@ pub const REGISTRY: &[AgentEntry] = &[
         kind: "desktop",
         detect: r#"test -f "/usr/bin/chatgpt" && test -x "/usr/bin/chatgpt" && test "/usr/bin/chatgpt" -ef "/usr/lib/chatgpt/codex-launcher" && test -f "/usr/lib/chatgpt/ChatGPT" && test -x "/usr/lib/chatgpt/ChatGPT" && test -f "/usr/share/applications/chatgpt.desktop""#,
         install: "/usr/local/lib/creance-desktop/request chatgpt",
-        note: "验证 OpenAI 软件源签名后安装 ChatGPT Linux 预览版，在应用内选择 Codex。",
-        update: "",
+        update: "/usr/local/lib/creance-desktop/update-v1 chatgpt",
+        note: "Linux 预览版 · 在应用内选择 Codex\n安装前验证 OpenAI 软件源签名。",
         launch: "/usr/bin/chatgpt",
         home_bins: &[],
     },
@@ -328,7 +468,7 @@ pub const REGISTRY: &[AgentEntry] = &[
         // The official stable DEB shares its command name with the CLI.
         detect: r#"test -f "/usr/bin/opencode" && test -x "/usr/bin/opencode" && test -f "/usr/share/opencode/opencode-cli" && test -x "/usr/share/opencode/opencode-cli" && { grep -Fxq 'Exec=/usr/bin/opencode %u' "/usr/share/applications/ai.opencode.desktop.desktop" 2>/dev/null || grep -Fxq 'Exec=/usr/bin/opencode %u' "/usr/share/applications/ai.opencode.desktop" 2>/dev/null; }"#,
         install: "/usr/local/lib/creance-desktop/request opencode-desktop",
-        note: "核对 GitHub 不可变发布签名后安装 OpenCode Desktop 2.6.7。",
+        note: "版本 2.6.7 · GitHub 签名发布\n安装前核对 GitHub 不可变发布签名。",
         update: "",
         launch: "/usr/bin/opencode",
         home_bins: &[],
@@ -337,11 +477,11 @@ pub const REGISTRY: &[AgentEntry] = &[
         id: "antigravity",
         name: "Antigravity",
         kind: "desktop",
-        detect: "which antigravity",
+        detect: "command -v antigravity",
         install: "",
         update: "",
         launch: "antigravity",
-        note: "来宾需有可执行的 antigravity 桌面入口，可放在 ~/.local/bin。",
+        note: "手动管理安装与更新\n来宾需有可执行的 antigravity 桌面入口，可放在 ~/.local/bin。",
         home_bins: LOCAL_BIN,
     },
     AgentEntry {
@@ -352,7 +492,7 @@ pub const REGISTRY: &[AgentEntry] = &[
         install: shell_installer!("https://claude.ai/install.sh"),
         update: "claude update",
         launch: "claude",
-        note: "面板启动默认关闭可选遥测、错误报告与反馈。模型请求仍会外发。",
+        note: "模型请求仍会外发\n从工作台启动时默认关闭可选遥测、错误报告与反馈。",
         home_bins: LOCAL_BIN,
     },
     AgentEntry {
@@ -360,7 +500,10 @@ pub const REGISTRY: &[AgentEntry] = &[
         name: "Codex CLI",
         kind: "cli",
         detect: "which codex",
-        install: shell_installer!("https://chatgpt.com/codex/install.sh"),
+        install: shell_installer!(
+            "https://chatgpt.com/codex/install.sh",
+            include_str!("codex-install.sh")
+        ),
         update: "codex update",
         launch: "codex",
         note: "OpenAI 官方独立安装器，无需 npm",
@@ -371,14 +514,11 @@ pub const REGISTRY: &[AgentEntry] = &[
         name: "OpenCode CLI",
         kind: "cli",
         detect: r#"which opencode && { test ! -f "/usr/share/applications/ai.opencode.desktop" && test ! -f "/usr/share/applications/ai.opencode.desktop.desktop" || ! test "$(command -v opencode)" -ef "/usr/bin/opencode"; }"#,
-        install: concat!(
-            shell_installer!("https://opencode.ai/install"),
-            " --no-modify-path"
-        ),
+        install: include_str!("opencode-install.sh"),
+        note: "官方 CLI 2.6.7 · 断点续传并验证 SHA-512，优先使用 ~/.opencode/bin。",
         update: "opencode upgrade",
         launch: "opencode",
-        note: "官方 CLI 安装器，优先使用 ~/.opencode/bin。",
-        home_bins: &[OPENCODE_BIN, creance_vm::toolchain::AGENT_HOME_BIN],
+        home_bins: &[OPENCODE_BIN, AGENT_HOME_BIN],
     },
     AgentEntry {
         id: "gemini-cli",
@@ -388,7 +528,7 @@ pub const REGISTRY: &[AgentEntry] = &[
         install: GEMINI_INSTALL,
         update: GEMINI_UPDATE,
         launch: "gemini",
-        note: "Google 官方 CLI 0.74.1，校验下载摘要。需要 Node.js 20+，不含可选原生扩展。",
+        note: "Google 官方 CLI 0.74.1，校验下载摘要。\n需要 Node.js 20+，不含可选原生扩展。",
         home_bins: LOCAL_BIN,
     },
     AgentEntry {
@@ -433,7 +573,20 @@ pub const REGISTRY: &[AgentEntry] = &[
         ),
         update: "kiro-cli update",
         launch: "kiro-cli",
-        note: "亚马逊官方 CLI；Linux glibc 2.34+ / musl 有官方安装器（2026-12 核实）",
+        note: "亚马逊官方 CLI\nLinux glibc 2.34+ / musl 有官方安装器（2026-12 核实）",
+        home_bins: LOCAL_BIN,
+    },
+    AgentEntry {
+        id: "copilot",
+        name: "GitHub Copilot CLI",
+        kind: "cli",
+        // VS Code can own /usr/bin/copilot even before the real CLI exists.
+        // Inspect its target without launching the interactive bootstrapper.
+        detect: r#"cli="$(command -v copilot)" && target="$(readlink -f "$cli")" && case "$target" in */bin/copilot-shim/copilot) false ;; *) test -f "$target" && test -x "$target" ;; esac"#,
+        install: COPILOT_INSTALL,
+        update: "copilot update",
+        launch: "copilot",
+        note: "GitHub 官方 Linux x64/arm64 包 1.0.129，校验 SHA-512。\n需要 glibc 和 OpenSSL 运行库。",
         home_bins: LOCAL_BIN,
     },
     AgentEntry {
@@ -447,7 +600,7 @@ pub const REGISTRY: &[AgentEntry] = &[
         install: "",
         update: "",
         launch: "chromium",
-        note: "内置浏览器通道——OAuth 授权与网页访问",
+        note: "在来宾中浏览网页和完成登录授权",
         home_bins: &[],
     },
     AgentEntry {
@@ -464,15 +617,13 @@ pub const REGISTRY: &[AgentEntry] = &[
 ];
 
 pub fn registry_json() -> serde_json::Value {
-    serde_json::json!(
-        REGISTRY
-            .iter()
-            .map(|a| serde_json::json!({
-                "id": a.id, "name": a.name, "kind": a.kind,
-                "installable": !a.install.is_empty(), "updatable": !a.update.is_empty(), "note": a.note,
-            }))
-            .collect::<Vec<_>>()
-    )
+    serde_json::json!(REGISTRY
+        .iter()
+        .map(|a| serde_json::json!({
+            "id": a.id, "name": a.name, "kind": a.kind,
+            "installable": !a.install.is_empty(), "updatable": !a.update.is_empty(), "note": a.note,
+        }))
+        .collect::<Vec<_>>())
 }
 
 /// Two bounded human-readable version lines, never arbitrary installer output.
@@ -496,10 +647,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_installable_cli_has_an_explicit_update_and_non_agents_do_not() {
+    fn only_installable_clis_and_managed_apt_desktops_offer_updates() {
         for a in REGISTRY {
             assert_eq!(
-                a.kind == "cli" && !a.install.is_empty(),
+                (a.kind == "cli" && !a.install.is_empty())
+                    || matches!(a.id, "claude-desktop" | "chatgpt"),
                 !a.update.is_empty(),
                 "{}",
                 a.id
@@ -508,6 +660,10 @@ mod tests {
                 let script = a.update_script();
                 assert!(script.starts_with(creance_vm::toolchain::TRUSTED_PATH_PREAMBLE));
                 assert!(script.contains(AGENT_LOCK));
+                if a.kind == "desktop" {
+                    assert!(script.contains("update-v1"));
+                    continue;
+                }
                 assert!(script.contains("--version"));
                 assert!(script.contains("仅更新用户目录中的 Agent"));
             }
@@ -559,7 +715,73 @@ esac
             update_versions(&answer.stdout),
             Some(("1.0.0".into(), "1.1.0".into()))
         );
+        // Resolving the old path still succeeds after an update can change
+        // which program the panel will actually launch.
+        executable(
+            &home.join("bin/which"),
+            "#!/bin/sh\ntest ! -e \"$HOME/changed\" && command -v \"$1\"\n",
+        );
+        executable(
+            &personal.join("codex"),
+            "#!/bin/sh\ncase \"$1\" in --version) echo 1.2;; update) touch \"$HOME/changed\";; esac\n",
+        );
+        let changed = run();
+        assert!(home.join("changed").is_file());
+        assert!(!changed.status.success());
+        assert!(changed.stdout.is_empty());
         assert!(leftovers(&home).is_empty());
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn update_reads_the_version_on_the_new_launch_path_and_rejects_a_system_fallback() {
+        let home = scratch("update-path");
+        let local = home.join(".local/bin/opencode");
+        let preferred = home.join(".opencode/bin/opencode");
+        for command in [&local, &preferred] {
+            std::fs::create_dir_all(command.parent().unwrap()).unwrap();
+        }
+        executable(
+            &local,
+            r#"#!/bin/sh
+case "$1" in
+  --version) echo 1.0;;
+  upgrade) mv "$HOME/new" "$HOME/.opencode/bin/opencode";;
+  *) exit 4;;
+esac
+"#,
+        );
+        executable(
+            &home.join("new"),
+            r#"#!/bin/sh
+case "$1" in
+  --version) echo 2.0;;
+  upgrade) rm "$HOME/.opencode/bin/opencode" "$HOME/.local/bin/opencode";;
+  *) exit 4;;
+esac
+"#,
+        );
+        executable(
+            &home.join("bin/opencode"),
+            "#!/bin/sh\ntouch \"$HOME/system-ran\"\necho 3.0\n",
+        );
+        let script = find("opencode").unwrap().update_script().replace(
+            creance_vm::toolchain::TRUSTED_PATH_PREAMBLE,
+            "export PATH=\"$HOME/bin:/usr/bin:/bin\"\n",
+        );
+        let run = || {
+            start_install(&home, "", &script)
+                .wait_with_output()
+                .unwrap()
+        };
+        let moved = run();
+        assert!(moved.status.success(), "{moved:?}");
+        assert!(local.is_file() && preferred.is_file());
+        assert_eq!(said(&moved), "1.0\n2.0\n");
+        let fallback = run();
+        assert!(!fallback.status.success());
+        assert!(fallback.stdout.is_empty());
+        assert!(!home.join("system-ran").exists());
         std::fs::remove_dir_all(home).unwrap();
     }
 
@@ -613,7 +835,7 @@ esac
         {
             assert_eq!(a.kind, "cli", "{}", a.id);
             assert!(
-                a.home_bins.contains(&creance_vm::toolchain::AGENT_HOME_BIN),
+                a.home_bins.contains(&AGENT_HOME_BIN),
                 "{}: installed, but not looked for under the home directory",
                 a.id
             );
@@ -625,17 +847,6 @@ esac
             find("opencode").unwrap().home_bins.first(),
             Some(&".opencode/bin")
         );
-        // The audit names one agent by its command; the panel looks for it
-        // where the audit does.
-        let audited = REGISTRY
-            .iter()
-            .find(|a| a.launch == creance_vm::toolchain::AGENT)
-            .expect("the audited agent is in the registry");
-        assert!(
-            audited
-                .home_bins
-                .contains(&creance_vm::toolchain::AGENT_HOME_BIN)
-        );
     }
 
     const INSTALLABLE: &[&str] = &[
@@ -646,10 +857,11 @@ esac
         "aider",
         "goose",
         "kiro",
+        "copilot",
     ];
 
     #[test]
-    fn panel_keeps_all_seven_cli_installers() {
+    fn panel_keeps_all_eight_cli_installers() {
         let ids: Vec<_> = REGISTRY
             .iter()
             .filter(|a| a.kind == "cli" && !a.install.is_empty())
@@ -660,6 +872,102 @@ esac
             let a = find(id).unwrap();
             assert!(!a.update.is_empty(), "{id} cannot update");
             assert!(a.install.contains("https://"), "{id} is unavailable");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn claude_link_handlers_are_scoped_to_the_managed_process() {
+        let home = scratch_home("xdg");
+        let root = home.to_str().unwrap();
+        let launch = find("claude-desktop").unwrap().desktop_script().unwrap();
+        let block = launch
+            .split_once("\nset --\n")
+            .unwrap()
+            .1
+            .split_once(creance_vm::provision::SESSION_UTF8)
+            .unwrap()
+            .0
+            .replace("/usr/local/bin/creance-oauth", &format!("{root}/channel"))
+            .replace(
+                "/var/lib/creance-desktops/claude-desktop/launch",
+                &format!("{root}/claude"),
+            )
+            .replace("/usr/local/bin/creance-browser", &format!("{root}/chrome"));
+        executable(&home.join("channel"), "#!/bin/sh\necho gnome-libsecret\n");
+        for app in ["chrome", "claude", "user"] {
+            executable(
+                &home.join(app),
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.args\"\n",
+            );
+        }
+        let run = |binary: &str, check: &str| {
+            let cmd = format!("set -eu\ndesktop_exec={root}/{binary}\n{block}\n{check}");
+            let out = std::process::Command::new("sh")
+                .args(["-c", &cmd])
+                .env_clear()
+                .env("HOME", root)
+                .env("XDG_RUNTIME_DIR", root)
+                .env("XDG_CONFIG_DIRS", root)
+                .env("XDG_DATA_DIRS", root)
+                .env("PATH", "/usr/bin:/bin")
+                .env("DISPLAY", ":9999")
+                .env("BROWSER", "/bin/false")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+        };
+        run("user", r#"test "$XDG_DATA_DIRS" = "$HOME""#);
+        run(
+            "claude",
+            r#"
+            xdg-open 'https://example.invalid/?a=1&b=x'
+            xdg-open 'claude://fixture/test'
+            gio mime x-scheme-handler/https | grep -F creance-browser.desktop
+            gio mime x-scheme-handler/claude | grep -F creance-claude.desktop
+        "#,
+        );
+        assert_eq!(
+            std::fs::read_to_string(home.join("chrome.args")).unwrap(),
+            "https://example.invalid/?a=1&b=x\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(home.join("claude.args")).unwrap(),
+            "--password-store=gnome-libsecret\nclaude://fixture/test\n"
+        );
+        assert!(!home.join(".config/mimeapps.list").exists());
+        let existing = home.join(".config/mimeapps.list");
+        std::fs::create_dir_all(existing.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(home.join("applications")).unwrap();
+        std::fs::write(home.join("applications/user.desktop"),format!("[Desktop Entry]\nType=Application\nName=User\nExec={root}/user %u\nMimeType=x-scheme-handler/https;\n")).unwrap();
+        let prefs = "[Default Applications]\nx-scheme-handler/https=user.desktop;\n";
+        std::fs::write(&existing, prefs).unwrap();
+        run("claude", "xdg-open https://example.invalid/user");
+        assert!(home.join("user.args").exists());
+        assert_eq!(std::fs::read_to_string(existing).unwrap(), prefs);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn openbox_claude_uses_the_guest_secret_service_when_provisioned() {
+        for id in [
+            "claude-desktop",
+            "chatgpt",
+            "opencode-desktop",
+            "antigravity",
+        ] {
+            let cmd = find(id).unwrap().desktop_script().unwrap();
+            assert!(!cmd.contains("--password-store=basic"));
+            assert_eq!(
+                cmd.contains("--password-store=gnome-libsecret"),
+                id == "claude-desktop"
+            );
+            if id == "claude-desktop" {
+                assert!(cmd.contains(
+                    r#"[ "$desktop_exec" = /var/lib/creance-desktops/claude-desktop/launch ]"#
+                ));
+                assert!(cmd.contains("creance-oauth keyring"));
+            }
         }
     }
 
@@ -681,8 +989,14 @@ esac
         );
         for (id, _) in desktop {
             let a = find(id).unwrap();
-            assert!(a.update.is_empty());
+            assert_eq!(
+                a.update.is_empty(),
+                matches!(id, "antigravity" | "opencode-desktop")
+            );
             assert_eq!(a.install.is_empty(), id == "antigravity");
+            if id == "antigravity" {
+                assert!(a.note.starts_with("手动管理"));
+            }
             assert!(a.detect.contains(a.launch));
         }
         assert_eq!(find("kiro").unwrap().kind, "cli");
@@ -754,6 +1068,93 @@ esac
             symlink(&moved, &dir).unwrap();
             assert!(!found(), "{id} substituted application directory");
         }
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn managed_desktop_inventory_and_update_bind_the_live_version_and_worker() {
+        let home = scratch_home("desktop-update");
+        let a = find("claude-desktop").unwrap();
+        let local = |s: String| {
+            s.replace("/var/lib/creance-desktops/", "$HOME/apps/")
+                .replace("\"/usr/bin/", "\"$HOME/empty/")
+                .replace(
+                    "/usr/local/lib/creance-desktop/update-v1",
+                    r#""$HOME/update-v1""#,
+                )
+                .replace("/usr/local/bin/creance-oauth", r#""$HOME/channel""#)
+                .replace("-S /run/creance-desktop.sock", r#"-f "$HOME/socket""#)
+        };
+        let manual = find("antigravity").unwrap();
+        let manual_query = manual
+            .desktop_inventory_script()
+            .replace("antigravity", "fixture-manual");
+        let manual_bin = home.join(".local/bin");
+        std::fs::create_dir_all(&manual_bin).unwrap();
+        executable(&manual_bin.join("fixture-manual"), "#!/bin/sh\nexit 1\n");
+        executable(&manual_bin.join("which"), "#!/bin/sh\nexit 77\n");
+        let run = |script: &str| asked(script, &home, &a_path_with_no_agent_on_it());
+        assert_eq!(said(&run(&manual_query)), "system\n");
+        let query = local(a.desktop_inventory_script());
+        let update = local(a.update_script());
+        assert_eq!(run(&query).status.code(), Some(1));
+        let primary = MANAGED_DESKTOPS[0].1;
+        let dir = home.join("apps/claude-desktop");
+        managed_program(&dir, primary);
+        std::os::unix::fs::symlink(primary, dir.join("launch")).unwrap();
+        let receipt = dir.join(".creance-version");
+        assert_eq!(said(&run(&query)), "managed - no\n");
+        std::fs::write(&receipt, "1.2.3\n").unwrap();
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&receipt, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(said(&run(&query)), "managed 1.2.3 no\n");
+        executable(
+            &home.join("update-v1"),
+            "#!/bin/sh\necho requested > \"$HOME/call\"\necho 1.2.3 1.2.5\n",
+        );
+        std::fs::write(home.join("socket"), "").unwrap();
+        for &(id, main, sidecar) in &MANAGED_DESKTOPS[1..] {
+            let root = home.join("apps").join(id);
+            managed_program(&root, main);
+            managed_program(&root, sidecar.unwrap());
+            std::os::unix::fs::symlink(main, root.join("launch")).unwrap();
+            std::fs::copy(&receipt, root.join(".creance-version")).unwrap();
+            let probe = local(find(id).unwrap().desktop_inventory_script());
+            let enabled = if id == "chatgpt" { "yes" } else { "no" };
+            assert_eq!(said(&run(&probe)), format!("managed 1.2.3 {enabled}\n"));
+        }
+        assert_eq!(said(&run(&query)), "managed 1.2.3 yes\n");
+        executable(&home.join("channel"), "#!/bin/sh\necho up\n");
+        assert!(!run(&update).status.success());
+        assert!(!home.join("call").exists());
+        executable(&home.join("channel"), "#!/bin/sh\necho down\n");
+        let wrong = run(&update);
+        assert!(
+            !wrong.status.success() && wrong.stdout.is_empty(),
+            "{wrong:?}"
+        );
+        assert!(home.join("call").exists());
+        executable(
+            &home.join("update-v1"),
+            r#"#!/bin/sh
+test "$1" = claude-desktop || exit 1
+echo 1.2.5 > "$HOME/apps/$1/.creance-version"
+echo 1.2.3 1.2.5
+"#,
+        );
+        let ok = run(&update);
+        assert!(ok.status.success(), "{ok:?}");
+        assert_eq!(said(&ok), "1.2.3\n1.2.5\n");
+        let external = AgentEntry {
+            detect: "true",
+            ..a.clone()
+        };
+        assert_eq!(
+            said(&run(&local(external.desktop_inventory_script()))),
+            "system\n"
+        );
+        assert!(!run(&local(external.update_script())).status.success());
         std::fs::remove_dir_all(home).unwrap();
     }
 
@@ -963,8 +1364,86 @@ esac
         assert!(receipt.status.success(), "{receipt:?}");
         assert_eq!(said(&receipt).trim(), "dispatched");
         assert_eq!(std::fs::read_to_string(home.join("seen")).unwrap(), ":99\n");
+        #[cfg(target_os = "linux")]
+        {
+            executable(
+                &program,
+                "#!/bin/sh\n/usr/bin/locale charmap > \"$HOME/charset\"\n",
+            );
+            for locale in ["C", "missing.UTF-8", "C.UTF-8"] {
+                let launch = format!("export LC_ALL={locale}\n{script}");
+                assert!(asked(&launch, &home, home.as_os_str()).status.success());
+                assert_eq!(
+                    std::fs::read_to_string(home.join("charset")).unwrap(),
+                    "UTF-8\n"
+                );
+            }
+        }
         for a in REGISTRY {
             assert_eq!(a.desktop_script().is_some(), a.kind == "desktop");
+        }
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn guest_magpie_uses_fixed_argv_and_keeps_guest_process_preferences() {
+        let home = scratch_home("guest-magpie");
+        let bin = home.join(".local/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        for (id, args) in [
+            (
+                "claude-code",
+                &[
+                    "--strict-mcp-config",
+                    "--mcp-config",
+                    r#"{"mcpServers":{"creance_magpie":{"type":"http","url":"http://127.0.0.1:3425/mcp/magpie/hub/claude"}}}"#,
+                ][..],
+            ),
+            (
+                "codex",
+                &[
+                    "-c",
+                    r#"mcp_servers.creance_magpie.url="http://127.0.0.1:3425/mcp/magpie/hub/codex""#,
+                ][..],
+            ),
+        ] {
+            let a = find(id).unwrap();
+            executable(
+                &bin.join(a.launch),
+                r#"#!/bin/sh
+printf '%s\n' "$NO_PROXY" "$no_proxy" "$DISABLE_TELEMETRY" "$#"
+for arg do printf '%s\n' "$arg"; done
+"#,
+            );
+            for mcp in [false, true] {
+                let cmd = if mcp {
+                    a.start_with_magpie().unwrap()
+                } else {
+                    a.start()
+                };
+                let output = std::process::Command::new("/bin/sh")
+                    .args(["-c", &cmd])
+                    .env_clear()
+                    .env("HOME", &home)
+                    .env("PATH", "/usr/bin:/bin")
+                    .env("NO_PROXY", "upper.invalid")
+                    .env("no_proxy", "lower.invalid")
+                    .output()
+                    .unwrap();
+                assert!(output.status.success(), "{output:?}");
+                let stdout = said(&output);
+                let mut lines = stdout.lines();
+                let prefix = if mcp { "127.0.0.1," } else { "" };
+                assert_eq!(lines.next().unwrap(), format!("{prefix}upper.invalid"));
+                assert_eq!(lines.next().unwrap(), format!("{prefix}lower.invalid"));
+                assert_eq!(
+                    lines.next().unwrap(),
+                    if id == "claude-code" { "1" } else { "" }
+                );
+                let expected = if mcp { args } else { &[] };
+                assert_eq!(lines.next().unwrap(), expected.len().to_string());
+                assert_eq!(lines.collect::<Vec<_>>(), expected);
+            }
         }
         std::fs::remove_dir_all(home).unwrap();
     }
@@ -1006,9 +1485,204 @@ esac
     }
 
     #[test]
+    fn opencode_resumes_a_partial_package_and_publishes_only_verified_bytes() {
+        use sha2::Digest;
+        let home = scratch("opencode-resume");
+        let entry = home.join(".opencode/bin/opencode");
+        std::fs::create_dir_all(home.join("package/bin")).unwrap();
+        executable(
+            &home.join("package/bin/opencode"),
+            "#!/bin/sh\necho 2.6.7\n",
+        );
+        assert!(
+            std::process::Command::new("tar")
+                .current_dir(&home)
+                .args(["-czf", "pkg.tgz", "package/bin/opencode"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let sha = hex::encode(sha2::Sha512::digest(
+            std::fs::read(home.join("pkg.tgz")).unwrap(),
+        ));
+        executable(&home.join("bin/sleep"), "#!/bin/sh\nexit 0\n");
+        executable(
+            &home.join("bin/curl"),
+            r#"#!/bin/sh
+set -eu
+resume= out= url=
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -o) shift; out=$1 ;;
+        -C) shift; resume=$1 ;;
+        https://*) url=$1 ;;
+    esac
+    shift
+done
+case "$url" in https://registry.npmjs.org/@opencode/cli-linux-*/-/cli-linux-*-2.6.7.tgz) ;; *) exit 2;; esac
+test "$resume" = -
+printf D >> "$HOME/count"
+case "$CREANCE_TEST_PAYLOAD" in
+    bad) printf damaged > "$out"; exit 0;;
+    cert) exit 60;;
+    never) exit 18;;
+    range) if [ -s "$out" ]; then exit 33; fi
+           if [ "$(cat "$HOME/count")" = DDD ]; then cp "$HOME/pkg.tgz" "$out"; exit 0; fi;;
+esac
+if [ -s "$out" ]; then tail -c +11 "$HOME/pkg.tgz" >> "$out"; exit 0; fi
+head -c 10 "$HOME/pkg.tgz" > "$out"; exit 18
+"#,
+        );
+        let command = find("opencode").unwrap().install_script().replace(
+            creance_vm::toolchain::TRUSTED_PATH_PREAMBLE,
+            "export PATH=\"$HOME/bin:/usr/bin:/bin\"\n",
+        );
+        let mut valid = command.clone();
+        let pins: Vec<_> = command
+            .split(|c: char| !c.is_ascii_hexdigit())
+            .filter(|s| s.len() == 128)
+            .collect();
+        assert_eq!(pins.len(), 3);
+        for pin in pins {
+            valid = valid.replace(pin, &sha);
+        }
+        for (mode, count, success) in [
+            ("cert", "D", false),
+            ("bad", "D", false),
+            ("never", "DDDDD", false),
+            ("range", "DDD", true),
+            ("partial", "DD", true),
+        ] {
+            std::fs::write(home.join("count"), "").unwrap();
+            let run = || {
+                start_install(&home, mode, &valid)
+                    .wait_with_output()
+                    .unwrap()
+            };
+            let out = run();
+            assert_eq!(out.status.success(), success, "{mode}: {out:?}");
+            assert_eq!(entry.exists(), success);
+            if success {
+                assert_eq!(said(&out), "ready opencode\n");
+                assert!(run().status.success());
+                std::fs::remove_file(&entry).unwrap();
+            }
+            assert_eq!(std::fs::read_to_string(home.join("count")).unwrap(), count);
+            assert!(leftovers(&home).is_empty());
+        }
+        std::os::unix::fs::symlink("personal", &entry).unwrap();
+        assert!(
+            !start_install(&home, "partial", &valid)
+                .wait_with_output()
+                .unwrap()
+                .status
+                .success()
+        );
+        assert_eq!(
+            std::fs::read_link(&entry).unwrap(),
+            std::path::Path::new("personal")
+        );
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn codex_resumes_only_the_current_asset_and_never_replays_the_installer() {
+        let script = find("codex").unwrap().install_script().replace(
+            creance_vm::toolchain::TRUSTED_PATH_PREAMBLE,
+            "export PATH=\"$HOME/bin:/usr/bin:/bin\"\n",
+        );
+        // Match the upstream installer's two curl forms. Metadata goes to
+        // stdout. The primary and fallback archives share an output path.
+        let vendor = r#"#!/bin/sh
+set -eu
+echo started >> "$HOME/starts"
+[ "$(curl -fsSL --connect-timeout 10 --max-time 30 https://fixture/meta)" = release ]
+archive="$PWD/test archive"
+if ! curl -fsSL --connect-timeout 10 --max-time 300 https://fixture/asset -o "$archive"; then
+    [ "$(cat "$HOME/mode")" = fallback ] || exit 1
+    curl -fsSL https://fixture/other -o "$archive"
+fi
+[ "$(cat "$archive")" = complete ] || exit 1
+mkdir -p "$HOME/.local/bin"
+touch "$HOME/.local/bin/codex"
+chmod +x "$HOME/.local/bin/codex"
+"#;
+        for (mode, calls, success) in [
+            ("partial", "MAA", true),
+            ("no-range", "MAAA", true),
+            ("fallback", "MABB", true),
+            ("certificate", "MA", false),
+            ("exhausted", "MAAAAA", false),
+            ("bad-digest", "MAA", false),
+            ("metadata", "M", false),
+        ] {
+            let home = scratch("codex-partial");
+            std::fs::write(home.join("mode"), mode).unwrap();
+            executable(&home.join("bin/sleep"), "#!/bin/sh\nexit 0\n");
+            // macOS also runs this suite with BSD mv.
+            executable(
+                &home.join("bin/mv"),
+                "#!/bin/sh\n[ \"$1\" != -T ] && exec /bin/mv \"$@\"\n",
+            );
+            executable(
+                &home.join("bin/curl"),
+                r#"#!/bin/sh
+set -eu
+out= resume= url=
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -o) shift; out=$1 ;;
+        -C) shift; resume=$1 ;;
+        https://*) url=$1 ;;
+    esac
+    shift
+done
+mode=$(cat "$HOME/mode")
+case "$url" in
+    https://chatgpt.com/codex/install.sh) printf "%s\n" "$CREANCE_TEST_PAYLOAD" > "$out"; exit 0 ;;
+    https://fixture/meta)
+        printf M >> "$HOME/calls"
+        [ -z "$out$resume" ] || exit 2
+        if [ "$mode" = metadata ]; then printf rel; exit 18; fi
+        printf release; exit 0 ;;
+    https://fixture/asset) printf A >> "$HOME/calls" ;;
+    https://fixture/other) printf B >> "$HOME/calls" ;;
+    *) exit 2 ;;
+esac
+[ "$mode" != certificate ] || exit 60
+[ "$mode" != exhausted ] || exit 18
+if [ "$resume" = - ] && [ -s "$out" ]; then
+    [ "$mode" != no-range ] || exit 33
+    [ "$(cat "$out")" = com ] || exit 2
+    if [ "$mode" = bad-digest ]; then printf wrong; else printf plete; fi >> "$out"
+    exit 0
+fi
+case "$(cat "$HOME/calls"):$mode" in
+    MA:fallback) printf unrelated > "$out"; exit 22 ;;
+    MAAA:no-range) printf complete > "$out"; exit 0 ;;
+esac
+printf com > "$out"; exit 18
+"#,
+            );
+            let out = start_install(&home, vendor, &script)
+                .wait_with_output()
+                .unwrap();
+            assert_eq!(out.status.success(), success, "{mode}: {out:?}");
+            assert_eq!(said(&out), if success { "ready codex\n" } else { "" });
+            assert_eq!(std::fs::read_to_string(home.join("calls")).unwrap(), calls);
+            assert_eq!(
+                std::fs::read_to_string(home.join("starts")).unwrap(),
+                "started\n"
+            );
+            assert!(leftovers(&home).is_empty(), "{mode}");
+            std::fs::remove_dir_all(home).unwrap();
+        }
+    }
+
+    #[test]
     fn agent_install_requires_a_real_command_and_preserves_personal_installs() {
         let home = scratch("postcondition");
-        let agent = find("claude-code").unwrap();
+        let agent = find("codex").unwrap();
         let script = agent.install_script().replace(
             creance_vm::toolchain::TRUSTED_PATH_PREAMBLE,
             "export PATH=\"$HOME/bin:/usr/bin:/bin\"\n",
@@ -1018,17 +1692,23 @@ esac
                 .wait_with_output()
                 .unwrap()
         };
-        let empty = run("#!/bin/sh\nexit 0");
-        assert!(!empty.status.success(), "no installed command");
+        let other = run(
+            "#!/bin/sh\nmkdir -p \"$HOME/.local/bin\"\ntouch \"$HOME/.local/bin/claude\"\nchmod +x \"$HOME/.local/bin/claude\"\necho 'ready codex'",
+        );
+        assert!(!other.status.success(), "the selected CLI is still absent");
+        assert!(other.stdout.is_empty(), "installer output is not a receipt");
         let ok = run(
-            "#!/bin/sh\nmkdir -p \"$HOME/.local/bin\"\ntouch \"$HOME/.local/bin/claude\"\nchmod +x \"$HOME/.local/bin/claude\"",
+            "#!/bin/sh\necho 'vendor message'\ntouch \"$HOME/.local/bin/codex\"\nchmod +x \"$HOME/.local/bin/codex\"",
         );
         assert!(
             ok.status.success(),
             "{:?}",
             String::from_utf8_lossy(&ok.stderr)
         );
-        assert!(run("FAIL").status.success(), "must skip a second download");
+        assert_eq!(said(&ok), "ready codex\n");
+        let existing = run("FAIL");
+        assert!(existing.status.success(), "must skip a second download");
+        assert_eq!(said(&existing), "ready codex\n");
         std::fs::remove_dir_all(home).unwrap();
     }
 
@@ -1090,6 +1770,112 @@ esac
         std::fs::remove_dir_all(home).unwrap();
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn copilot_checks_each_platform_archive_and_handles_multiline_versions() {
+        use sha2::Digest;
+        let agent = find("copilot").expect("GitHub Copilot CLI");
+        let home = scratch("copilot");
+        let link = home.join(".local/bin/copilot");
+        // VS Code's system command bootstraps Copilot. It must never
+        // satisfy detection or intercept the first launch.
+        let shim = home.join("code/bin/copilot-shim/copilot");
+        std::fs::create_dir_all(shim.parent().unwrap()).unwrap();
+        executable(&shim, "#!/bin/sh\ntouch \"$HOME/ran-shim\"\n");
+        std::os::unix::fs::symlink(&shim, home.join("bin/copilot")).unwrap();
+        let path = std::ffi::OsString::from(format!("{}/bin:/usr/bin:/bin", home.display()));
+        assert!(!asked(&agent.detect_script(), &home, &path).status.success());
+        assert!(!started(&agent.start(), &home, &path, "").status.success());
+        assert!(!home.join("ran-shim").exists());
+        std::fs::create_dir_all(home.join("package")).unwrap();
+        // npm marks bin entries executable on extraction. Exercise an
+        // archive where the published mode does not already include +x.
+        std::fs::write(
+            home.join("package/copilot"),
+            r#"#!/bin/sh
+case "$1" in
+  --version)
+    v=1.0.129
+    test ! -e "$HOME/updated" || v=1.0.130
+    printf 'GitHub Copilot CLI %s.\nRun copilot update to check for updates.\n' "$v";;
+  update) touch "$HOME/updated";;
+  *) exit 3;;
+esac
+"#,
+        )
+        .unwrap();
+        assert!(
+            std::process::Command::new("tar")
+                .current_dir(&home)
+                .args(["-czf", "fixture.tgz", "package"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let sha = hex::encode(sha2::Sha512::digest(
+            std::fs::read(home.join("fixture.tgz")).unwrap(),
+        ));
+        executable(
+            &home.join("bin/curl"),
+            r#"#!/bin/sh
+while [ $# -gt 0 ] && [ "$1" != -o ]; do shift; done
+test "$3" = "https://registry.npmjs.org/@github/copilot-linux-$CREANCE_TEST_PAYLOAD/-/copilot-linux-$CREANCE_TEST_PAYLOAD-1.0.129.tgz" || exit 2
+cp "$HOME/fixture.tgz" "$2"
+"#,
+        );
+        let run = |arch: &str, script: &str| {
+            let command = script.replace(
+                creance_vm::toolchain::TRUSTED_PATH_PREAMBLE,
+                "export PATH=\"$HOME/bin:/usr/bin:/bin\"\n",
+            );
+            start_install(&home, arch, &command)
+                .wait_with_output()
+                .unwrap()
+        };
+        let install = agent.install_script();
+        let pins: Vec<_> = install
+            .split(|c: char| !c.is_ascii_hexdigit())
+            .filter(|part| part.len() == 128)
+            .collect();
+        assert_eq!(pins.len(), 2);
+        assert_ne!(pins[0], pins[1]);
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        for ((machine, arch), pin) in [("x86_64", "x64"), ("aarch64", "arm64")]
+            .into_iter()
+            .zip(pins)
+        {
+            executable(
+                &home.join("bin/uname"),
+                &format!("#!/bin/sh\necho {machine}\n"),
+            );
+            assert!(!run(arch, &install).status.success());
+            assert!(!link.exists());
+            let valid = install.replace(pin, &sha);
+            std::os::unix::fs::symlink("personal", &link).unwrap();
+            assert!(!run(arch, &valid).status.success());
+            assert_eq!(
+                std::fs::read_link(&link).unwrap(),
+                std::path::Path::new("personal")
+            );
+            std::fs::remove_file(&link).unwrap();
+            let installed = run(arch, &valid);
+            assert!(installed.status.success(), "{installed:?}");
+            assert_eq!(said(&installed), "ready copilot\n");
+            assert!(link.is_file());
+            assert!(run("no-second-download", &install).status.success());
+            let updated = run(arch, &agent.update_script());
+            assert!(updated.status.success(), "{updated:?}");
+            assert_eq!(
+                said(&updated),
+                "GitHub Copilot CLI 1.0.129.\nGitHub Copilot CLI 1.0.130.\n"
+            );
+            std::fs::remove_file(home.join("updated")).unwrap();
+            std::fs::remove_file(&link).unwrap();
+            assert!(leftovers(&home).is_empty());
+        }
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
     #[test]
     fn nothing_the_guest_cannot_install_is_offered_for_install() {
         // F-153: the guest has node but no npm, and no pip, pipx or uv
@@ -1113,11 +1899,14 @@ esac
         // looks on the channel's PATH again (F-153).
         let production = |source: &str| source.split("#[cfg(test)]").next().unwrap().to_owned();
         let serve = production(include_str!("serve.rs"));
-        assert!(serve.contains("launch: agent.start(),"));
-        assert!(serve.contains("&& agent.kind == \"cli\""));
+        assert!(serve.contains("&& let Some(launch) = terminal_launch(query)"));
+        assert!(serve.contains("if agent.kind != \"cli\""));
         assert!(serve.contains("agent.desktop_script()"));
         assert!(!serve.contains("agent.launch.to_owned()"));
-        assert!(serve.contains("guest_exec(ctx, &agent.detect_script(), GUEST_EXEC_BUDGET, None)"));
+        assert!(
+            serve
+                .contains("guest_exec(ctx, &agent.detect_script(), GUEST_EXEC_BUDGET, None, None)")
+        );
         assert!(!serve.contains("guest_exec(ctx, agent.detect,"));
         let term = production(include_str!("term.rs"));
         assert!(term.contains("stty rows {} cols {} 2>/dev/null; {}\","));
@@ -1211,7 +2000,14 @@ esac
         let home = scratch_home("lookup");
         let decoys = home.join("decoys");
         std::fs::create_dir_all(&decoys).unwrap();
-        let bare = a_path_with_no_agent_on_it();
+        // Host tools such as VS Code can add a "copilot" to /usr/bin.
+        // Nothing except the guest's lookup tools belongs on this PATH.
+        let tools = home.join("tools");
+        std::fs::create_dir(&tools).unwrap();
+        for tool in ["which", "readlink"] {
+            std::os::unix::fs::symlink(format!("/usr/bin/{tool}"), tools.join(tool)).unwrap();
+        }
+        let bare = tools.into_os_string();
         let with_decoys: std::ffi::OsString = {
             let mut path: std::ffi::OsString = decoys.clone().into();
             path.push(":");
@@ -1285,6 +2081,7 @@ esac
             ("opencode", ".opencode/bin"),
             ("goose", ".local/bin"),
             ("kiro", ".local/bin"),
+            ("copilot", ".local/bin"),
         ];
         let home = scratch_home("installers");
         let bare = a_path_with_no_agent_on_it();
@@ -1531,13 +2328,13 @@ chmod +x "$HOME/.local/bin/goose""#,
                 page.stderr
             );
             assert!(!marker.exists(), "{} ran what it was handed", agent.id);
-            // Only a pinned archive can install Gemini. Even a shell script
+            // Only a pinned archive can install these CLIs. Even a shell script
             // must fail and must not leave a download or a command behind.
-            if agent.id == "gemini-cli" {
+            if matches!(agent.id, "gemini-cli" | "copilot" | "opencode") {
                 let bad = run(&format!("#!/bin/sh\ntouch '{}'", marker.display()));
                 assert!(!bad.status.success() && !marker.exists());
                 assert!(leftovers(&dir).is_empty());
-                assert!(!dir.join(".local/bin/gemini").exists());
+                assert!(!dir.join(".local/bin").join(agent.launch).exists());
                 continue;
             }
             assert!(!run("#!/usr/bin/python3\nexit 0").status.success());
@@ -1641,11 +2438,36 @@ chmod +x "$HOME/.local/bin/goose""#,
             "one per fetched installer"
         );
         for agent in fetched {
-            assert_eq!(agent.install.matches("curl ").count(), 1, "{}", agent.id);
+            // Only Codex also supplies a private curl function to the
+            // vendor script. Both invocations must ignore guest settings.
+            let calls = if agent.id == "codex" { 2 } else { 1 };
+            assert_eq!(
+                agent.install.matches("curl ").count(),
+                calls,
+                "{}",
+                agent.id
+            );
+            assert_eq!(
+                agent.install.matches("curl -q --noproxy ").count(),
+                calls,
+                "{}",
+                agent.id
+            );
+            if agent.id == "opencode" {
+                assert!(agent.install.contains(
+                    "if curl -q --noproxy '*' -fsSL --proto '=https' --proto-redir '=https' --max-filesize 268435456 --connect-timeout 30 -m 120 -o \"$f\" -C - \"$url\""
+                ));
+                continue;
+            }
+            let limit = if agent.id == "copilot" {
+                268435456
+            } else {
+                67108864
+            };
             assert!(
-                agent.install.contains(
-                    "&& curl -q --noproxy '*' -fsSL --proto '=https' --proto-redir '=https' --max-filesize 67108864 --connect-timeout 30 -m 120 -o \"$f\" "
-                ),
+                agent.install.contains(&format!(
+                    "&& curl -q --noproxy '*' -fsSL --proto '=https' --proto-redir '=https' --max-filesize {limit} --connect-timeout 30 -m 120 -o \"$f\" "
+                )),
                 "{}: {}",
                 agent.id,
                 agent.install

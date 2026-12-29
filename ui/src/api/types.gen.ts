@@ -80,7 +80,7 @@ boot_network_mode?: string, boot_control_transport?: string, boot_network_owners
 
 export type ReadinessState = "ok" | "attention" | "unknown" | "down";
 
-export type ReadinessActionId = "refresh_status" | "start_setup" | "create_environment" | "start_environment" | "rebuild_environment" | "open_agents" | "connect" | "reconnect" | "reauthorize" | "run_security_check";
+export type ReadinessActionId = "refresh_status" | "start_setup" | "create_environment" | "start_environment" | "rebuild_environment" | "connect" | "reconnect" | "reauthorize" | "run_security_check";
 
 export type ReadinessAction = { id: ReadinessActionId, label: string, };
 
@@ -217,11 +217,13 @@ core_restarted: boolean, };
 
 export type SourceFailure = { name: string, error: string, };
 
+export type RefreshStatus = "no_sources" | "completed" | "partial" | "failed";
+
 export type RefreshResponse = {
 /**
- * The request ran; whether every source came back is in `failed`.
+ * The batch finished. Read `status` for the outcome across subscriptions.
  */
-ok: boolean, refreshed: number, failed: Array<SourceFailure>, };
+ok: boolean, status: RefreshStatus, refreshed: number, failed: Array<SourceFailure>, };
 
 export type SecurityCheckStateResponse = {
 /**
@@ -240,17 +242,79 @@ export type NetworkVerifyResponse = { ok: boolean, selected: string, ip: string,
 
 export type ExitBindResponse = { ip: string, country: string, bound: string, };
 
+export type DesktopOpenRequest = { instance: string,
+/**
+ * Browser mode is the default when native is omitted.
+ */
+native: boolean, };
+
+export type DesktopLaunchRequest = { id: string, instance: string, };
+
+export type DesktopCloseRequest = { instance: string, };
+
 export type DesktopOpenResponse = { ok: boolean, port: number, };
 
-export type DesktopStatusResponse = { open: boolean, };
+export type DesktopStatusResponse = { instance: string, open: boolean, };
+
+export type DisplayState = "current" | "outdated" | "missing" | "unavailable";
+
+export type DesktopSource = "system" | "managed" | "absent";
+
+export type DesktopAppStatus = { id: string, installed: boolean, source: DesktopSource, version: string | null, updatable: boolean, };
+
+export type DesktopInstaller = "current" | "legacy" | "unavailable";
+
+export type DesktopComponentsResponse = {
+/**
+ * A failed X connection is distinct from a confirmed absent display.
+ */
+desktop_open: boolean | null, installer: DesktopInstaller, revision: string, display: DisplayState, can_update: boolean, message: string, apps: Array<DesktopAppStatus>, };
+
+export type DesktopUpdateRequest = { revision: string, };
 
 export type AgentInfo = { id: string, name: string, kind: string, installable: boolean, updatable: boolean, note: string, };
 
 export type AgentIdRequest = { id: string, };
 
+export type LocalModelRequest = { id: string, };
+
+export type HostDirectDownload = Record<symbol, never>;
+
+export type HostLoopbackDownload = { port: number, };
+
+export type HostInstallRequest = { "route": "direct" } & HostDirectDownload | { "route": "loopback" } & HostLoopbackDownload;
+
+export type HostWeightReview = "missing" | "partial" | "verified" | "mismatch";
+
+export type HostModelStatus = { total_mib: number, free_mib: number, runtime: boolean, weight: boolean, cached_mib: number, busy: boolean, recommendation: string, };
+
+export type CodeChange = { name: string, diff: string, sha256: string, };
+
+export type CodeAdoptRequest = { instance: string, folder: string, name: string, sha256: string, };
+
+export type CodeAdoptResponse = { file: string, };
+
+export type LocalCodeRequest = { instance: string, files: Array<string>, task: string, };
+
+export type LocalCodeResponse = { folder: string, changes: Array<CodeChange>, gpu_mib: number, edits: number, };
+
+export type LocalModelInfo = { id: string, name: string, size: string, installed: boolean, acceleration: string, };
+
+export type LocalModelsResponse = { runtime: boolean, runtime_cached_mib: number, selected: string, models: Array<LocalModelInfo>, };
+
 export type AgentDetectResponse = { installed: boolean, };
 
 export type AgentUpdateResponse = { ok: boolean, before: string, after: string, changed: boolean, };
+
+export type MagpieState = "available" | "partial" | "empty" | "unavailable" | "unsupported";
+
+export type MagpieUsage = { requests: number | null, tokens: number | null, };
+
+export type MagpieWindow = { name: string, used_percent: number | null, resets_at: string | null, };
+
+export type MagpieQuota = { provider: string, windows: Array<MagpieWindow>, };
+
+export type MagpieSummaryResponse = { usage_state: MagpieState, quota_state: MagpieState, usage: MagpieUsage | null, quotas: Array<MagpieQuota>, };
 
 export type DoctorStatus = "ok" | "warn" | "fail";
 

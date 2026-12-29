@@ -53,7 +53,7 @@ fn cleanup(stage: Stage, action: impl FnOnce() -> Result<(), String>) -> Result<
 // runner::stop treats a failed pid read as an absent VM and removes the
 // boot contract. Preserve evidence until we can identify the process.
 #[cfg(target_os = "linux")]
-fn check_pid(profile: &str, instance: &str) -> Result<(), Failure> {
+fn needs_backend_stop(profile: &str, instance: &str) -> Result<bool, Failure> {
     let dir = paths::join(&vm::instances_root(profile), instance);
     let path = paths::join(&dir, "qemu.pid");
     let known = match std::fs::symlink_metadata(&path) {
@@ -80,7 +80,10 @@ fn check_pid(profile: &str, instance: &str) -> Result<(), Failure> {
         _ => false,
     };
     if known {
-        Ok(())
+        Ok(true)
+    } else if creance_vm::qemu::retire_interrupted_boot(profile, instance) {
+        // Never invoke the signalling path for a dead PID, even on PID reuse.
+        Ok(false)
     } else {
         Err(Failure::new(
             Stage::Stop,
@@ -102,7 +105,9 @@ fn execute_with(
     let instance = &target.instance;
     let stopped = attempt(Stage::Stop, || {
         #[cfg(target_os = "linux")]
-        check_pid(profile, instance)?;
+        if !needs_backend_stop(profile, instance)? {
+            return Ok(());
+        }
         let code = stop_vm(profile, instance);
         if code == 0 {
             Ok(())
@@ -338,6 +343,75 @@ mod tests {
         assert_eq!(backend.get(), 2);
         assert_eq!(gates.get(), 5);
         assert_eq!(shared.get(), 4);
+        finish(target);
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn explicit_stop_recovers_only_a_proven_interrupted_boot_without_signalling() {
+        use std::{fs, os::unix::net::UnixListener, path::PathBuf};
+        let target = target();
+        let dir = PathBuf::from(creance_vm::qemu::instance_dir(
+            &target.profile,
+            &target.instance,
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("instance.json"),
+            serde_json::json!({
+                "version":1, "name":target.instance, "instance_id":"test", "ssh_local_port":1,
+                "memory_gib":8, "cpus":4, "disk_gib":24, "arch":"amd64",
+                "workspace":target.workspace, "created":"test"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let disk = dir.join("disk.qcow2");
+        fs::write(&disk, b"existing data").unwrap();
+        let pid = dir.join("qemu.pid");
+        let contract = dir.join("boot-contract.json");
+        let records =
+            |process: i32, token: &str| {
+                fs::write(
+                    &pid,
+                    serde_json::json!({"pid":process,"started":"100"}).to_string(),
+                )
+                .unwrap();
+                fs::write(&contract, serde_json::json!({
+                "version":1,"backend":"qemu-kvm","network_mode":"nat","control_transport":"ip",
+                "pid":process,"started":token,"recorded_at":1
+            }).to_string()).unwrap();
+            };
+        let stop = || {
+            execute_with(
+                &target,
+                true,
+                |_, _| panic!("never stop another process"),
+                |_, _| Ok(()),
+                |_| panic!("shared gates"),
+                |_| panic!("proxy"),
+            )
+        };
+        records(i32::MAX, "100");
+        assert!(stop().is_err(), "no startup lock evidence");
+        fs::File::create(dir.join(".up.lock")).unwrap();
+        records(std::process::id() as i32, "100");
+        assert!(stop().is_err(), "reused pid");
+        records(i32::MAX, "101");
+        assert!(stop().is_err(), "unpaired contract");
+        records(i32::MAX, "100");
+        let socket = dir.join("qmp.sock");
+        let _listener = UnixListener::bind(&socket).unwrap();
+        assert!(stop().is_err(), "active QMP");
+        assert!(pid.exists() && contract.exists());
+        // Simulate a host reboot with no socket path. A concurrent fork may
+        // keep a listener reference alive even after we close our own.
+        fs::remove_file(socket).unwrap();
+        assert_eq!(vm::instance_facts(&target.profile, &target.instance), None);
+        assert!(stop().is_ok(), "dead pid, valid boot pair and inactive QMP");
+        assert!(!pid.exists() && !contract.exists());
+        assert_eq!(fs::read(&disk).unwrap(), b"existing data");
+        assert!(vm::instance_stopped(&target.profile, &target.instance));
         finish(target);
     }
 

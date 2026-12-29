@@ -1,9 +1,10 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { Boxes, Check, ShieldCheck } from '../ui/icons';
+import { Check, ShieldCheck } from '../ui/icons';
 import type { ConfigResetResponse, DoctorCheck, FirstRunView, ImportedResponse, NodeInfo, NetworkVerifyResponse, ScanLocalResponse, StatusResponse } from '../api/types.gen';
 import { apiGet, apiPost } from '../api/client';
-import { dismissOperation, pendingOperation, provision, readWithTimeout, recentHistory, type HistoryView } from '../api/operations';
-import { readNodes, readStatus, readinessText } from '../api/status';
+import { dismissOperation, pendingOperation, submitOperation, readWithTimeout, recentHistory, type HistoryView } from '../api/operations';
+import { readNodes, readStatus, readinessText, workbenchCommand } from '../api/status';
+import setupPrompt from './install-prompt.txt?raw';
 
 type CheckResult = DoctorCheck;
 export type Step = FirstRunView['resume_step' | 'after_proxy_step'] | 'doctor' | 'done';
@@ -27,8 +28,39 @@ const STEP_META: Record<Exclude<Step, 'done'>, { title: string; desc: string }> 
   recovery: { title: '请先检查已有环境', desc: '暂时无法确认环境状态。请保留已有文件，等待其他操作结束后重新检查。' },
   creating: { title: '正在创建环境', desc: '已有创建任务在运行。请等待任务完成，再点“重新检查”查看结果。' },
   proxy: { title: '接入代理节点', desc: '粘贴订阅链接即可导入；首次配置还没有代理时，可以勾选通过主机网络下载订阅文本。' },
-  up: { title: '启动环境', desc: '首次启动会下载镜像并初始化，可能需要 10–20 分钟。' },
+  up: { title: '启动环境', desc: '首次启动会下载基础组件并初始化。慢网下可能超过一小时，可稍后回来查看结果。' },
 };
+
+function SetupHelp() {
+  const [copy, setCopy] = useState<'ready' | 'copied' | 'manual'>('ready');
+  async function copyPrompt() {
+    try {
+      await navigator.clipboard.writeText(setupPrompt);
+      setCopy('copied');
+    } catch {
+      setCopy('manual');
+    }
+  }
+  return (
+    <div className="fr__panel">
+      <h2 className="fr__paneltitle">让本机 AI 助手协助配置</h2>
+      <p className="fr__hint">复制后粘贴给能操作这台电脑的助手。提示词不含你的配置和登录信息。</p>
+      <div className="fr__row">
+        <button type="button" className="fr__btn" onClick={copyPrompt}>复制 AI 配置提示词</button>
+        <span className="fr__hint" role="status">
+          {copy === 'copied' ? '已复制' : copy === 'manual' ? '请手动复制下方文字' : ''}
+        </span>
+      </div>
+      <details className="fr__hint" open={copy === 'manual' || undefined}>
+        <summary>查看提示词</summary>
+        <label className="fr__field">
+          <textarea className="fr__textarea" readOnly aria-label="AI 配置提示词"
+            onFocus={event => event.currentTarget.select()} value={setupPrompt} />
+        </label>
+      </details>
+    </div>
+  );
+}
 
 function Stepper({ current }: { current: number }) {
   return (
@@ -85,10 +117,7 @@ export function ConfigRepair({ error }: { error: string }) {
   return (
     <div className="fr">
       <aside className="fr__left">
-        <div className="fr__brand">
-          <span className="fr__mark"><Boxes size={16} /></span>
-          creance
-        </div>
+        <div className="wordmark">Creance</div>
         <div className="fr__foot">
           <div className="fr__assure">
             <span className="fr__assureicon"><ShieldCheck size={16} /></span>
@@ -183,6 +212,11 @@ export function OperationReview({ summary, recent }: { summary: string; recent: 
   );
 }
 
+// The CLI can finish onboarding while first_run.resume_step still says "proxy".
+export function onboardingComplete(status: StatusResponse | null) {
+  return status?.onboarding_complete === true && !status.config_error;
+}
+
 export function FirstRun({ view, recent }: { view: FirstRunView; recent?: HistoryView }) {
   const [step, setStep] = useState<Step>(view.resume_step);
   const [checks, setChecks] = useState<CheckResult[]>([]);
@@ -204,8 +238,52 @@ export function FirstRun({ view, recent }: { view: FirstRunView; recent?: Histor
   const [proxyNotice, setProxyNotice] = useState('');
   const [setupPhase, setSetupPhase] = useState('idle');
   const provisionWait = useRef<AbortController | null>(null);
+  const edited = useRef(false);
+  const [externalReady, setExternalReady] = useState(false);
 
   useEffect(() => () => provisionWait.current?.abort(), []);
+
+  function handoff(status: StatusResponse | null) {
+    if (!onboardingComplete(status)) return false;
+    if (edited.current) setExternalReady(true);
+    else window.location.replace('/');
+    return true;
+  }
+
+  useEffect(() => {
+    if (busy || error || externalReady || step === 'done' || step === 'creating' || step === 'recovery') return;
+    const controller = new AbortController();
+    let checking = false;
+    async function check() {
+      if (checking || document.hidden || pendingOperation()) return;
+      checking = true;
+      const status = await readWithTimeout<StatusResponse>('/api/status', controller.signal);
+      checking = false;
+      if (!controller.signal.aborted && !document.hidden && !pendingOperation()) handoff(status);
+    }
+    const timer = setInterval(check, 8000);
+    window.addEventListener('focus', check);
+    document.addEventListener('visibilitychange', check);
+    return () => {
+      controller.abort();
+      clearInterval(timer);
+      window.removeEventListener('focus', check);
+      document.removeEventListener('visibilitychange', check);
+    };
+  }, [busy, error, externalReady, step]);
+
+  // Close the gap before the next poll, including after a long network check.
+  async function nextStep(signal?: AbortSignal) {
+    const status = await readWithTimeout<StatusResponse>('/api/status', signal);
+    if (signal?.aborted) return;
+    if (pendingOperation() || status?.config_error || typeof status?.onboarding_complete !== 'boolean') {
+      setError('暂时无法确认首启状态，请重新检查。');
+      return;
+    }
+    if (handoff(status)) return;
+    if (!status.first_run?.after_proxy_step) setError('首启状态响应不完整');
+    return status.first_run?.after_proxy_step;
+  }
 
   async function start() {
     setBusy(true);
@@ -232,7 +310,13 @@ export function FirstRun({ view, recent }: { view: FirstRunView; recent?: Histor
     setError('');
     if (action === 'setup') setSetupPhase('starting');
     try {
-      const failure = await provision(action === 'setup' ? { memory, cpus } : 'up', {
+      const next = await nextStep(controller.signal);
+      if (!next) return;
+      if (next !== action) {
+        setStep(next);
+        return;
+      }
+      const failure = await submitOperation(action === 'setup' ? { memory, cpus } : 'up', {
         signal: controller.signal, onSetupPhase: setSetupPhase,
       });
       if (controller.signal.aborted) return;
@@ -373,14 +457,15 @@ export function FirstRun({ view, recent }: { view: FirstRunView; recent?: Histor
     }
     setBusy(true);
     setError('');
-    setProxyNotice(verify ? '正在启动代理核心、绑定出口地区并验证联网；可能需要 30 秒…' : '');
     try {
-      if (verify) await apiPost<NetworkVerifyResponse>('/api/network-verify', { node: selectedNode });
-      setProxyNotice('');
-      // Another window may have started setup since this page opened.
-      const first_run = (await readWithTimeout<StatusResponse>('/api/status'))?.first_run;
-      if (!first_run?.after_proxy_step) throw new Error('首启状态响应不完整');
-      setStep(first_run.after_proxy_step);
+      let next = await nextStep();
+      if (verify && (next === 'setup' || next === 'up')) {
+        setProxyNotice('正在启动代理核心、绑定出口地区并验证联网；可能需要 30 秒…');
+        await apiPost<NetworkVerifyResponse>('/api/network-verify', { node: selectedNode });
+        setProxyNotice('');
+        next = await nextStep();
+      }
+      if (next) setStep(next);
     } catch (e) {
       setProxyNotice('');
       setError(String(e));
@@ -393,18 +478,17 @@ export function FirstRun({ view, recent }: { view: FirstRunView; recent?: Histor
   const provisionError = (step === 'setup' || step === 'up') && !!error;
   const idx = provisionError ? null : STEP_INDEX[step];
   const completion = readinessText(completed);
+  const command = workbenchCommand(completion.action?.id);
   const meta = provisionError
     ? { title: '请重新检查环境状态', desc: '重新检查只会读取当前状态，不会重复提交请求。' }
     : step === 'done' ? completion : STEP_META[step];
+  const proxyLocked = busy || externalReady;
   const hasBlockingCheck = checks.some((c) => c.status === 'fail');
 
   return (
-    <div className="fr">
+    <div className="fr" onChangeCapture={() => { edited.current = true; }}>
       <aside className="fr__left">
-        <div className="fr__brand">
-          <span className="fr__mark"><Boxes size={16} /></span>
-          creance
-        </div>
+        <div className="wordmark">Creance</div>
         {idx !== null && <Stepper current={idx} />}
         <div className="fr__foot">
           <div className="fr__assure">
@@ -432,8 +516,9 @@ export function FirstRun({ view, recent }: { view: FirstRunView; recent?: Histor
             {recent && step === view.resume_step && <History initial={recent} />}
             <div className="fr__body">
               {step === 'welcome' && (
-                <p className="fr__hint">需要约 10–20 分钟；环境磁盘约 25 GB，不会立刻占满。</p>
+                <p className="fr__hint">创建时下载系统镜像，首次启动后按需安装 Agent。磁盘约 25 GB，按使用量占用。</p>
               )}
+              {(step === 'welcome' || (step === 'doctor' && hasBlockingCheck)) && <SetupHelp />}
               {step === 'doctor' && (
                 <div className="fr__checks">
                   {checks.length === 0 && (
@@ -469,11 +554,11 @@ export function FirstRun({ view, recent }: { view: FirstRunView; recent?: Histor
                   <div className="fr__row">
                     <label className="fr__field">
                       内存（GB）
-                      <input className="fr__input" type="number" min={4} max={32} value={memory} onChange={(e) => setMemory(Number(e.target.value) || 8)} />
+                      <input className="fr__input" type="number" min={4} max={32} readOnly={externalReady} value={memory} onChange={(e) => setMemory(Number(e.target.value) || 8)} />
                     </label>
                     <label className="fr__field">
                       CPU
-                      <input className="fr__input" type="number" min={2} max={16} value={cpus} onChange={(e) => setCpus(Number(e.target.value) || 4)} />
+                      <input className="fr__input" type="number" min={2} max={16} readOnly={externalReady} value={cpus} onChange={(e) => setCpus(Number(e.target.value) || 4)} />
                     </label>
                   </div>
                 )
@@ -488,6 +573,7 @@ export function FirstRun({ view, recent }: { view: FirstRunView; recent?: Histor
                         className="fr__input"
                         type="url"
                         placeholder="https://…"
+                        readOnly={externalReady}
                         value={subUrl}
                         onChange={(e) => setSubUrl(e.target.value)}
                       />
@@ -495,12 +581,12 @@ export function FirstRun({ view, recent }: { view: FirstRunView; recent?: Histor
                     <div className="fr__row fr__row--align">
                       <label className="fr__field fr__field--compact">
                         名称
-                        <input className="fr__input" value={subName} onChange={(e) => setSubName(e.target.value)} />
+                        <input className="fr__input" readOnly={externalReady} value={subName} onChange={(e) => setSubName(e.target.value)} />
                       </label>
-                      <button className="fr__btn fr__btn--primary" type="button" disabled={busy || !subUrl.trim()} onClick={importSubscription}>导入订阅</button>
+                      <button className="fr__btn fr__btn--primary" type="button" disabled={proxyLocked || !subUrl.trim()} onClick={importSubscription}>导入订阅</button>
                     </div>
                     <label className="fr__checkline">
-                      <input type="checkbox" checked={hostDownload} onChange={(e) => setHostDownload(e.target.checked)} />
+                      <input type="checkbox" disabled={proxyLocked} checked={hostDownload} onChange={(e) => setHostDownload(e.target.checked)} />
                       <span>通过主机网络下载订阅文本（只用于首次拿到订阅，不改变之后流量的出口规则）</span>
                     </label>
                   </section>
@@ -515,6 +601,7 @@ export function FirstRun({ view, recent }: { view: FirstRunView; recent?: Histor
                         className="fr__textarea"
                         rows={4}
                         placeholder="proxies: … 或 ss:// / vmess:// / vless:// 每行一条"
+                        readOnly={externalReady}
                         value={pasteContent}
                         onChange={(e) => setPasteContent(e.target.value)}
                       />
@@ -522,19 +609,19 @@ export function FirstRun({ view, recent }: { view: FirstRunView; recent?: Histor
                     <div className="fr__row fr__row--align">
                       <label className="fr__field fr__field--compact">
                         名称
-                        <input className="fr__input" value={pasteName} onChange={(e) => setPasteName(e.target.value)} />
+                        <input className="fr__input" readOnly={externalReady} value={pasteName} onChange={(e) => setPasteName(e.target.value)} />
                       </label>
-                      <button className="fr__btn" type="button" disabled={busy || !pasteContent.trim()} onClick={importPaste}>导入粘贴内容</button>
+                      <button className="fr__btn" type="button" disabled={proxyLocked || !pasteContent.trim()} onClick={importPaste}>导入粘贴内容</button>
                     </div>
                   </section>
 
                   <section className="fr__panel">
                     <div className="fr__paneltitle">从本机 Clash / Clash Verge 迁移</div>
-                    <button className="fr__btn" type="button" disabled={busy} onClick={scanLocal}>扫描本机配置</button>
+                    <button className="fr__btn" type="button" disabled={proxyLocked} onClick={scanLocal}>扫描本机配置</button>
                     {localConfigs.length > 0 && (
                       <div className="fr__files">
                         {localConfigs.map((f) => (
-                          <button className="fr__file" type="button" key={f.path} disabled={busy} onClick={() => importLocal(f.path)}>
+                          <button className="fr__file" type="button" key={f.path} disabled={proxyLocked} onClick={() => importLocal(f.path)}>
                             <span className="fr__filepath">{f.path}</span>
                             <span className="fr__filesize">{Math.max(1, Math.round(f.size / 1024))} KB</span>
                           </button>
@@ -550,7 +637,7 @@ export function FirstRun({ view, recent }: { view: FirstRunView; recent?: Histor
                     {nodes === undefined ? (
                       <p className="fr__hint">正在读取节点列表…</p>
                     ) : nodes === null ? (
-                      <button className="fr__btn" type="button" disabled={busy} onClick={refreshProxy}>暂无法读取节点，重新检查</button>
+                      <button className="fr__btn" type="button" disabled={proxyLocked} onClick={refreshProxy}>暂无法读取节点，重新检查</button>
                     ) : nodes.length === 0 ? (
                       <p className="fr__hint">还没有节点。导入订阅、粘贴配置，或从本机 Clash 配置迁移。</p>
                     ) : (
@@ -565,7 +652,7 @@ export function FirstRun({ view, recent }: { view: FirstRunView; recent?: Histor
                               type="radio"
                               name={proxyNodeGroup}
                               checked={selectedNode === n.id}
-                              disabled={busy}
+                              disabled={proxyLocked}
                               onChange={() => setSelectedNode(n.id)}
                             />
                             <span className="fr__nodename">{n.name}</span>
@@ -582,12 +669,19 @@ export function FirstRun({ view, recent }: { view: FirstRunView; recent?: Histor
                   <div className="fr__feedrow"><span className="fr__dot" /><span className="fr__feedaction">{busy ? '正在等待启动结果…' : '等待启动…'}</span></div>
                 </div>
               )}
+              {step === 'done' && (command === 'check' || command === 'security-check') && (
+                <p className="fr__hint">进入工作台后，点击「{command === 'check' ? completion.action?.label : '运行安全检查'}」。</p>
+              )}
               {step === 'done' && completion.reminders.map(text => <p key={text} className="fr__hint">{text}</p>)}
             </div>
           </div>
         </div>
         <div className="fr__bar">
-          <div className="fr__barinner">
+          {externalReady ? <div className="fr__barinner">
+            <span className="fr__hint" role="status">环境已在其他地方完成配置。离开后会丢弃未提交的输入。</span>
+            <div className="fr__barspacer" />
+            <button className="fr__btn fr__btn--primary" onClick={() => window.location.reload()}>进入工作台</button>
+          </div> : <div className="fr__barinner">
             {error && !provisionError && <span className="fr__error" role="alert">{error}</span>}
             <div className="fr__barspacer" />
             {step === 'doctor' && (
@@ -630,7 +724,7 @@ export function FirstRun({ view, recent }: { view: FirstRunView; recent?: Histor
             {step === 'done' && (
               <button className="fr__btn fr__btn--primary" onClick={() => window.location.reload()}>进入工作台</button>
             )}
-          </div>
+          </div>}
         </div>
       </div>
     </div>

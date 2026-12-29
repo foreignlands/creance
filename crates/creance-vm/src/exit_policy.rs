@@ -161,12 +161,12 @@ impl Policy {
             if p.mode == "dynamic" && p.country_code.is_empty() {
                 return (
                     State::Unknown,
-                    "动态 IP 的允许国家或地区尚未绑定，外网保持关闭。请在网络与代理设置中确认出口地区".to_owned(),
+                    "动态 IP 的允许国家或地区尚未绑定，外网保持关闭。请在工作台点击“出口检查”，再点击“观测并绑定出口地区”".to_owned(),
                 );
             }
             return (
                 State::Unknown,
-                "尚未绑定出口规则，请在设置中确认检测到的 IP 或地区".to_owned(),
+                "尚未绑定出口规则，请在工作台点击“出口检查”，再确认检测到的 IP 或地区".to_owned(),
             );
         }
         if p.mode == "static" {
@@ -625,6 +625,12 @@ mod tests {
         assert_eq!(p.evaluate("8.8.8.8", Some(&loc8)).0, State::Failed);
         assert_eq!(p.evaluate("8.8.8.8", Some(&loc)).0, State::Unknown);
         assert_eq!(p.evaluate("8.8.4.4", Some(&loc8)).0, State::Unknown);
+        assert!(
+            Policy::default()
+                .evaluate("8.8.4.4", Some(&loc))
+                .1
+                .contains("观测并绑定出口地区")
+        );
         // Before binding, evaluation stays unknown.
         assert_eq!(
             Policy {

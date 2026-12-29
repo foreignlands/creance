@@ -1,3 +1,5 @@
+import './theme';
+import './ui/components/base.css';
 import './legacy/workbench.css';
-import '@xterm/xterm/css/xterm.css';
+import './workbench/launcher.css';
 import './legacy/workbench-app.js';

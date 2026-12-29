@@ -6,7 +6,6 @@ export default defineConfig({
   base: './',
   plugins: [react()],
   build: {
-    // es2022：noVNC 内部使用顶层 await；WKWebView/Chromium 现代版本均支持。
     target: 'es2022',
     outDir: 'dist',
     assetsInlineLimit: 0,

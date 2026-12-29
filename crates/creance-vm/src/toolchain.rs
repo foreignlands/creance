@@ -16,37 +16,26 @@
 pub const TRUSTED_PATH_PREAMBLE: &str =
     "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\nexport PATH\n";
 
-/// The one agent CLI the audit names.
-pub const AGENT: &str = "claude";
-
-/// Where an agent CLI installed from the workbench is put: under the home
-/// directory of whoever ran the installer, in a directory no shell's PATH
-/// carries (F-153). The audit looks there for [`AGENT`] by that one path.
-/// It is never put on the PATH: that one is the administrator's, because
-/// the product's own parts are looked up on it too (F-149).
-pub const AGENT_HOME_BIN: &str = ".local/bin";
-
 /// The audit, as `sh` source for `sh -s`: one `missing <what>` line per
 /// thing that is not there, nothing when the toolchain is complete. It
 /// needs no administrator rights — after provisioning there are none. The
 /// second lookup keeps it true whatever PATH the caller's shell hands over;
 /// a caller speaking for the session user puts it on
-/// [`TRUSTED_PATH_PREAMBLE`] first. The third is the agent CLI the
-/// workbench installed, which is on no PATH at all. It spells [`AGENT`]
-/// and [`AGENT_HOME_BIN`] out — `concat!` takes literals only — and a test
-/// keeps the three from drifting apart.
-pub const AUDIT: &str = "for tool in node creance-egress claude creance-browser Xvnc openbox; do type \"$tool\" >/dev/null 2>&1 || [ -x \"/usr/local/bin/$tool\" ] || { [ \"$tool\" = claude ] && [ -x \"$HOME/.local/bin/claude\" ]; } || echo \"missing $tool\"; done\n    \
+/// [`TRUSTED_PATH_PREAMBLE`] first. User-installed agents are checked
+/// individually by the workbench and never affect the system audit.
+pub const AUDIT: &str = "for tool in node creance-egress creance-browser Xvnc openbox; do type \"$tool\" >/dev/null 2>&1 || [ -x \"/usr/local/bin/$tool\" ] || echo \"missing $tool\"; done\n    \
+    display_user=; if [ \"$(/usr/bin/id -u || echo 0)\" = 0 ]; then display_user=\"/usr/bin/timeout 5 /usr/bin/setpriv --reuid=65534 --regid=65534 --clear-groups --no-new-privs\"; fi\n    \
+    if ! /usr/bin/env -i PATH=/usr/bin:/bin $display_user /usr/local/bin/creance-display --check >/dev/null 2>&1; then echo \"missing creance-display\"; fi\n    \
     [ \"$(ldd /usr/local/lib/creance-chrome/chrome 2>/dev/null | grep -c \"not found\")\" = 0 ] || echo \"missing creance-browser runtime libraries\"";
 
-/// What the product itself needs to work. None of it can be added after
-/// provisioning. Anything else the audit lists is an agent CLI: optional,
-/// and installable later from the workbench.
+/// System requirements. A verified user build can also supply the display helper.
 pub const REQUIRED: &[&str] = &[
     "node",
     "creance-egress",
     "creance-browser",
     "Xvnc",
     "openbox",
+    "creance-display",
     "creance-browser runtime libraries",
 ];
 
@@ -55,13 +44,11 @@ pub const REQUIRED: &[&str] = &[
 pub struct Missing {
     /// Parts the product itself needs.
     pub required: Vec<String>,
-    /// Agent CLIs.
-    pub agents: Vec<String>,
 }
 
 impl Missing {
     pub fn is_complete(&self) -> bool {
-        self.required.is_empty() && self.agents.is_empty()
+        self.required.is_empty()
     }
 }
 
@@ -75,8 +62,6 @@ pub fn classify(output: &str) -> Missing {
     {
         if REQUIRED.contains(&what) {
             missing.required.push(what.to_owned());
-        } else {
-            missing.agents.push(what.to_owned());
         }
     }
     missing
@@ -110,7 +95,10 @@ mod tests {
             .and_then(|rest| rest.split("; do type").next())
             .expect("the audit looks tools up by name");
         for part in REQUIRED {
-            let audited = if *part == "creance-browser runtime libraries" {
+            let audited = if matches!(
+                *part,
+                "creance-browser runtime libraries" | "creance-display"
+            ) {
                 AUDIT.contains(&format!("echo \"missing {part}\""))
             } else {
                 tools.split(' ').any(|tool| tool == *part)
@@ -129,23 +117,10 @@ mod tests {
     }
 
     #[test]
-    fn only_the_agent_cli_is_looked_for_under_the_home_directory() {
-        // F-153: the agent CLI the workbench installs is under $HOME, on no
-        // PATH, so the audit looks there for it — by that one path, never
-        // by putting the directory on the PATH the product's own parts are
-        // looked up on (F-149).
-        let under_home = AUDIT
-            .split("{ [ \"$tool\" = ")
-            .nth(1)
-            .and_then(|rest| rest.split(" } ||").next())
-            .expect("the audit looks the agent up under $HOME");
-        assert_eq!(
-            under_home,
-            format!("{AGENT} ] && [ -x \"$HOME/{AGENT_HOME_BIN}/{AGENT}\" ];")
-        );
-        assert_eq!(AUDIT.matches("$HOME").count(), 1, "{AUDIT}");
+    fn the_toolchain_audit_only_checks_system_components() {
+        assert!(!AUDIT.contains("$HOME"));
+        assert!(!AUDIT.contains("claude"));
         assert!(!TRUSTED_PATH_PREAMBLE.contains("HOME"));
-        assert!(!REQUIRED.contains(&AGENT));
     }
 
     #[test]
@@ -154,7 +129,7 @@ mod tests {
             "missing creance-egress\nmissing claude\nincomplete 2026-12-13T08:16:14Z\nmissing Xvnc\ncreance-toolchain-audit v1\n",
         );
         assert_eq!(missing.required, ["creance-egress", "Xvnc"]);
-        assert_eq!(missing.agents, ["claude"]);
+        assert!(classify("missing claude\n").is_complete());
         assert!(!missing.is_complete());
         assert!(classify("").is_complete());
         assert!(classify("incomplete 2026-12-13T08:16:14Z\n").is_complete());
@@ -165,15 +140,19 @@ mod tests {
         // Executed, not pinned: the audit is handed to `sh -s` in the guest,
         // so it has to run under a stock POSIX shell with nothing installed.
         // What the host has installed decides nothing — the second lookup
-        // is pointed at an empty directory for the run, and HOME at one too:
-        // the third looks under it.
+        // is pointed at an empty directory for the run, and HOME at one too.
         let root = std::env::temp_dir().join(format!("creance-audit-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let bin = root.join("bin");
         let home = root.join("home");
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::create_dir_all(&home).unwrap();
-        let audit = AUDIT.replace("/usr/local/bin/", "/nonexistent/");
+        let audit = AUDIT
+            .replace(
+                "/usr/local/bin/creance-display",
+                &bin.join("creance-display").to_string_lossy(),
+            )
+            .replace("/usr/local/bin/", "/nonexistent/");
         let run = |path: std::ffi::OsString| {
             std::process::Command::new("/bin/sh")
                 .arg("-s")
@@ -202,22 +181,11 @@ mod tests {
         assert!(absent.status.success(), "{:?}", absent.stderr);
         assert_eq!(
             String::from_utf8_lossy(&absent.stdout),
-            "missing node\nmissing creance-egress\nmissing claude\nmissing creance-browser\nmissing Xvnc\nmissing openbox\nmissing creance-browser runtime libraries\n",
+            "missing node\nmissing creance-egress\nmissing creance-browser\nmissing Xvnc\nmissing openbox\nmissing creance-display\nmissing creance-browser runtime libraries\n",
         );
-        // The agent CLI installed from the workbench: under the home
-        // directory, on no PATH. The audit stops listing it (F-153).
-        let home_bin = home.join(AGENT_HOME_BIN);
+        // The session user's installations never count as system parts (F-149).
+        let home_bin = home.join(".local/bin");
         std::fs::create_dir_all(&home_bin).unwrap();
-        executable(&home_bin.join(AGENT));
-        let installed = run(bin.clone().into_os_string());
-        assert!(installed.status.success(), "{:?}", installed.stderr);
-        assert_eq!(
-            String::from_utf8_lossy(&installed.stdout),
-            "missing node\nmissing creance-egress\nmissing creance-browser\nmissing Xvnc\nmissing openbox\nmissing creance-browser runtime libraries\n",
-            "the agent CLI the workbench installed is still called missing"
-        );
-        // A part the product needs, put there by the session user, is not
-        // an installed part (F-149): only the agent is looked for there.
         for part in ["node", "creance-egress"] {
             executable(&home_bin.join(part));
         }
@@ -234,7 +202,6 @@ mod tests {
         for tool in [
             "node",
             "creance-egress",
-            "claude",
             "creance-browser",
             "Xvnc",
             "openbox",
@@ -244,6 +211,12 @@ mod tests {
         let mut path = bin.clone().into_os_string();
         path.push(":");
         path.push(std::env::var_os("PATH").unwrap());
+        let display = bin.join("creance-display");
+        executable(&display);
+        std::fs::write(&display, "#!/bin/sh\nexit 1\n").unwrap();
+        let broken = run(path.clone());
+        assert_eq!(broken.stdout, b"missing creance-display\n");
+        std::fs::write(&display, "#!/bin/sh\n[ \"$1\" = --check ]\n").unwrap();
         let present = run(path);
         assert!(present.status.success(), "{:?}", present.stderr);
         assert_eq!(

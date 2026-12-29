@@ -107,6 +107,20 @@ const themes: Array<[string, string]> = [
 // tokens.css 里声明过的皮肤；新增皮肤要登记在这里才会被检查。
 const SKINS = ['mac', 'soft'] as const;
 
+describe.each(themes)('workbench palette %s', (_,selector) => {
+  const vars = scopeVars(selector);
+  it('uses warm reading surfaces, with legible shortcut labels and navigation', () => {
+    for (const s of SURFACES) {
+      const [r, , b] = hexChannels(solid(vars,s));
+      expect(r).toBeGreaterThan(b);
+    }
+    for (const s of ['--bg-sidebar', '--bg-panel']) {
+      const selected = blend(vars.get('--bg-selected')!, solid(vars,s));
+      expect(contrast(solid(vars,'--accent-text'),selected)).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+});
+
 const cases: Array<[string, Map<string, string>]> = [
   ...themes.map(([name, selector]) => [`theme ${name}`, scopeVars(selector)] as [string, Map<string, string>]),
   ...SKINS.flatMap((skin) =>

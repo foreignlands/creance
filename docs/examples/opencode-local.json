@@ -1,0 +1,62 @@
+{
+  "share": "disabled",
+  "autoupdate": false,
+  "compaction": {
+    "auto": false
+  },
+  "agents": {
+    "probe": {
+      "mode": "primary",
+      "description": "Isolated text-only acceptance",
+      "system": "You are a helpful chat assistant. Answer each user in a complete sentence. Keep replies brief. No tools are available.",
+      "permissions": [
+        {
+          "action": "*",
+          "resource": "*",
+          "effect": "deny"
+        }
+      ]
+    },
+    "title": {
+      "disabled": true
+    },
+    "summary": {
+      "disabled": true
+    },
+    "compaction": {
+      "disabled": true
+    }
+  },
+  "model": "local/coder",
+  "default_agent": "probe",
+  "providers": {
+    "local": {
+      "name": "Local",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "http://127.0.0.1:11434/v1"
+      },
+      "models": {
+        "coder": {
+          "modelID": "qwen2.5:7b-instruct",
+          "capabilities": {
+            "tools": false,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ],
+            "reasoning": {
+              "supported": false
+            }
+          },
+          "limit": {
+            "context": 8192,
+            "output": 256
+          }
+        }
+      }
+    }
+  }
+}
