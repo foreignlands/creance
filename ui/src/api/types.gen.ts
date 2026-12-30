@@ -250,7 +250,11 @@ native: boolean, };
 
 export type DesktopLaunchRequest = { id: string, instance: string, };
 
-export type DesktopCloseRequest = { instance: string, };
+export type HostUpdatePlan = { "state": "manual" } | { "state": "unconfirmed" } | { "state": "unchanged" } | { "state": "upgrade", candidate: string, } | { "state": "restart", installed: string, };
+
+export type HostUpdateResponse = { version: string, plan: HostUpdatePlan, };
+
+export type DesktopInstanceRequest = { instance: string, };
 
 export type DesktopOpenResponse = { ok: boolean, port: number, };
 

@@ -86,14 +86,19 @@ pub static ASSETS: &[(&str, &str, &[u8])] = &[
         include_bytes!("../../../ui/dist/assets/kiro-CaUC_9k6.png"),
     ),
     (
-        "assets/main-C5lUQXJu.css",
+        "assets/main-BD9b3QBB.css",
         "text/css; charset=utf-8",
-        include_bytes!("../../../ui/dist/assets/main-C5lUQXJu.css"),
+        include_bytes!("../../../ui/dist/assets/main-BD9b3QBB.css"),
     ),
     (
-        "assets/main-vvyKe0Vz.js",
+        "assets/main-D3uQgJg1.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../../ui/dist/assets/main-vvyKe0Vz.js"),
+        include_bytes!("../../../ui/dist/assets/main-D3uQgJg1.js"),
+    ),
+    (
+        "assets/next-BiKCtvUh.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../../../ui/dist/assets/next-BiKCtvUh.js"),
     ),
     (
         "assets/next-DOfi_mmk.css",
@@ -101,24 +106,19 @@ pub static ASSETS: &[(&str, &str, &[u8])] = &[
         include_bytes!("../../../ui/dist/assets/next-DOfi_mmk.css"),
     ),
     (
-        "assets/next-cw8GPL7i.js",
-        "text/javascript; charset=utf-8",
-        include_bytes!("../../../ui/dist/assets/next-cw8GPL7i.js"),
-    ),
-    (
         "assets/opencode-D9ICsh3G.png",
         "image/png",
         include_bytes!("../../../ui/dist/assets/opencode-D9ICsh3G.png"),
     ),
     (
-        "assets/status-Bew5r2mM.js",
-        "text/javascript; charset=utf-8",
-        include_bytes!("../../../ui/dist/assets/status-Bew5r2mM.js"),
-    ),
-    (
         "assets/status-BndqtmP5.css",
         "text/css; charset=utf-8",
         include_bytes!("../../../ui/dist/assets/status-BndqtmP5.css"),
+    ),
+    (
+        "assets/status-D2rlJgN-.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../../../ui/dist/assets/status-D2rlJgN-.js"),
     ),
     (
         "assets/theme-Ba4Lx2A1.css",

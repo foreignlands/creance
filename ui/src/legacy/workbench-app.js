@@ -1,3 +1,5 @@
+import updatesMarkup from '../workbench/updates.html?raw';
+import { hostPreview, verifyInstaller } from '../workbench/updates';
 import { usagePanel } from '../workbench/usage';
 import { adoptCode, hostModel, reviewHostWeight, localCode, localModels, modelRows } from '../workbench/local-models';
 import { agentRows, launcherTiles, desktopComponents, confirmDesktop, sourceLabel } from '../workbench/launcher';
@@ -730,6 +732,7 @@ function renderApp(a, installed) {
   $('update-' + a.id).hidden = !mayUpdate(a);
 }
 function renderInventory() {
+  renderService();
   for (const a of agentsCache) {
     if (a.kind === 'desktop') renderApp(a, appStatus(a)?.installed);
   }
@@ -742,6 +745,8 @@ function observeGuest(status) {
   if (viewerInstance && current && viewerInstance !== current) forgetDesktop();
   guest = current;
   ++guestTurn;
+  $('verify-result').hidden = true;
+  $('verify-result').textContent = '';
   setModelsBusy(false);
   modelPanel.hidden = true;
   $('code-controls').hidden = guest === null;
@@ -754,6 +759,7 @@ function observeGuest(status) {
   $('models-toggle').setAttribute('aria-expanded', 'false');
   showModels(null);
   inventory = null;
+  renderService();
   $('guest-components').hidden = guest === null;
   $('component-check').disabled = guest === null;
   $('component-update').hidden = true;
@@ -777,6 +783,7 @@ function canUpdateComponents() {
 // deferred read now, after releasing the lock, never replay the old action.
 function releaseDesktop(turn, recheck = false) {
   pendingAgents.delete(sharedDesktop);
+  renderService();
   if (guest != null && (recheck || turn !== guestTurn)) return checkComponents();
 }
 async function checkComponents(updating = false) {
@@ -1140,9 +1147,93 @@ for (const page of ['desktop', 'terminal']) {
     if (page === 'terminal') activeTerminal?.fit.fit();
   };
 }
+// Static markup is bundled locally. All API data is inserted as text.
+$('updates-page').innerHTML = updatesMarkup;
+async function checkHost() {
+  const button = $('check-host');
+  if (button.disabled) return;
+  button.disabled = true;
+  $('host-plan').textContent = '正在检查本地安装记录…';
+  try {
+    const data = await hostPreview();
+    $('running-version').textContent = data.version;
+    $('install-channel').textContent = data.channel;
+    $('host-plan').textContent = data.detail;
+    $('channel-help').textContent = data.help;
+  } catch {
+    $('running-version').textContent = '';
+    $('install-channel').textContent = '版本未确认';
+    $('host-plan').textContent = '无法读取本地版本。请重新检查，或重新打开 Creance。';
+    $('channel-help').textContent = '请保留原有的安装方式和数据目录。';
+  } finally {
+    button.disabled = false;
+  }
+}
+function renderService() {
+  const apps = $('update-apps');
+  apps.replaceChildren();
+  for (const item of inventory?.apps || []) {
+    if (!item.installed) continue;
+    const row = document.createElement('div');
+    const version = document.createElement('span');
+    version.textContent = sourceLabel(item);
+    row.append(agentsCache.find(a => a.id === item.id)?.name || item.id, version);
+    apps.append(row);
+  }
+  apps.hidden = !apps.childElementCount;
+  $('service-guide').hidden = !inventory || inventory.installer === 'current';
+  $('verify-service').hidden = !guest;
+  $('verify-service').disabled = !guest || pendingAgents.has(sharedDesktop);
+  $('update-environment').hidden = !!guest;
+  $('update-guest-state').textContent = !guest ? '确认环境正在运行后，即可核验服务。'
+    : inventory?.installer === 'legacy' ? '检测到旧版。先保留原盘，再按下方步骤升级。'
+    : inventory?.installer === 'current' ? '检测到更新组件。核验可确认服务能否实际响应。'
+    : '尚未确认服务状态。已有应用可从启动台打开。';
+}
+$('check-host').onclick = checkHost;
+$('verify-service').onclick = async () => {
+  if (!guest || pendingAgents.has(sharedDesktop)) return;
+  const turn = guestTurn;
+  const result = $('verify-result');
+  result.hidden = false;
+  result.textContent = '正在核对服务文件、出口锁和实际响应…';
+  pendingAgents.add(sharedDesktop);
+  renderService();
+  let state;
+  try {
+    state = await verifyInstaller(guest);
+  } catch (error) {
+    if (turn === guestTurn) result.textContent = error.message;
+  } finally {
+    // An offline upgrade or rollback can keep the same instance name.
+    await releaseDesktop(turn, true);
+  }
+  if (!state || turn !== guestTurn) return;
+  result.textContent = inventory?.installer !== state
+    ? '服务响应与组件清单无法相互确认。请重新核验，暂时保留原盘。'
+    : state === 'current'
+      ? '当前版服务已响应。请打开原应用，核对项目和设置。'
+      : '旧版服务已响应。此版本支持安装，暂不支持在线更新。';
+};
+$('service-guide').onclick = () => {
+  $('service-steps').open = true;
+  showPage('updates');
+  $('service-steps').querySelector('summary').focus();
+};
+$('copy-kit').onclick = async () => {
+  try {
+    await navigator.clipboard.writeText($('export-kit').textContent);
+    $('copy-result').textContent = '已复制';
+  } catch {
+    $('copy-result').textContent = '请选中上方命令后复制';
+  }
+};
+$('update-environment').onclick = () => showPage('network');
+$('review-apps').onclick = () => showPage('apps');
+
 function showPage(page) {
   if (rail.hidden) setRailHidden(false);
-  for (const name of ['apps', 'network', 'log', 'desktop', 'terminal', 'usage', 'mcp']) {
+  for (const name of ['apps', 'network', 'log', 'desktop', 'terminal', 'usage', 'mcp', 'updates']) {
     const active = page === name;
     $(name + '-page').hidden = !active;
     if (active) $('nav-' + name).setAttribute('aria-current','page');
@@ -1158,9 +1249,10 @@ function showPage(page) {
     activeTerminal.terminal.focus();
   }
   if (page === 'network') void refresh();
+  if (page === 'updates') { renderService(); void checkHost(); }
 }
 
-for (const page of ['apps','log','network','mcp','usage']) {
+for (const page of ['apps','log','network','mcp','usage','updates']) {
   $('nav-' + page).onclick = () => showPage(page);
 }
 $('view-environment').onclick = () => showPage('network');

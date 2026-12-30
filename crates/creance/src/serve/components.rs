@@ -214,6 +214,29 @@ pub(super) fn check(ctx: &ServeCtx, body: &serde_json::Value) -> (u16, serde_jso
     }
 }
 
+/// Reopening the workbench must not itself activate the installer. This is
+/// an explicit same-instance check, including a real socket round trip.
+pub(super) fn verify_installer(ctx: &ServeCtx, instance: &str) -> (u16, serde_json::Value) {
+    let probe = creance_vm::provision::desktop_service_probe();
+    let Ok(result) = run(ctx, &probe, Some(instance)) else {
+        return conflict("无法确认安装服务。请核对原环境、出口锁和服务配置，保留原盘。");
+    };
+    let same = running_instance(&ctx.profile).is_ok_and(|current| current == instance);
+    verified(&result, same)
+}
+
+fn verified(output: &[u8], same: bool) -> (u16, serde_json::Value) {
+    if !same {
+        return conflict("环境已变化，请重新检查");
+    }
+    let service = match output {
+        b"current\n" => DesktopInstaller::Current,
+        b"legacy\n" => DesktopInstaller::Legacy,
+        _ => return conflict("安装服务响应异常，请保留原盘"),
+    };
+    (200, api::json(&service))
+}
+
 pub(super) fn update(
     ctx: &ServeCtx,
     request: &api::DesktopUpdateRequest,
@@ -245,6 +268,31 @@ pub(super) fn update(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn verification_accepts_only_a_single_matching_live_reply() {
+        for valid in ["current", "legacy"] {
+            let output = format!("{valid}\n");
+            assert_eq!(
+                verified(output.as_bytes(), true),
+                (200, serde_json::json!(valid))
+            );
+            assert_eq!(verified(output.as_bytes(), false).0, 409);
+        }
+        for bad in [
+            "",
+            "current",
+            "legacy\ncurrent\n",
+            "unavailable\n",
+            "current \n",
+        ] {
+            assert_eq!(verified(bad.as_bytes(), true).0, 409);
+        }
+        let script = creance_vm::provision::desktop_service_probe();
+        assert!(script.contains("verify_live("));
+        assert!(!script.contains("renameat2"));
+        assert!(!script.contains("def maintain("));
+    }
 
     #[test]
     fn inventory_requires_one_complete_ordered_reply_with_known_versions() {

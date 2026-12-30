@@ -28,6 +28,14 @@ fn main() {
     let cli = Cli::parse();
     std::process::exit(match cli.command {
         Commands::Agent(command) => installer_agent::run(command),
+        #[cfg(target_os = "linux")]
+        Commands::DesktopServiceKit => cmd_simple(|| {
+            use std::io::Write;
+            std::io::stdout()
+                .lock()
+                .write_all(creance_vm::provision::desktop_service_kit().as_bytes())
+                .map_err(|e| format!("cannot write offline maintenance kit: {e}"))
+        }),
         Commands::Init => cmd_init(),
         Commands::ControlStdio { cid, port } => {
             match creance_vm::vsockctl::stdio_bridge(cid, port) {
@@ -163,6 +171,9 @@ enum Commands {
     /// Inspect installer capabilities or print the static AI setup prompt.
     #[command(subcommand)]
     Agent(installer_agent::Command),
+    /// Print the offline installer maintenance tool for a separate Linux rescue VM.
+    #[cfg(target_os = "linux")]
+    DesktopServiceKit,
     /// Create a private profile configuration.
     Init,
     /// Experimental ssh ProxyCommand stdio bridge over AF_VSOCK.

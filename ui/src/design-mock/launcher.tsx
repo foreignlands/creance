@@ -1,6 +1,8 @@
 // Workbench direction. Sample layout only, no service connections.
 import { AppWindow, Boxes, Terminal, Globe, Settings, Bot, UserRound } from '../ui/icons';
 import '../workbench/launcher.css';
+import '../workbench/updates.css';
+import guide from '../workbench/updates.html?raw';
 
 import { agentRows, launcherTiles } from '../workbench/launcher';
 import type { AgentInfo } from '../api/types.gen';
@@ -15,12 +17,16 @@ const samples: AgentInfo[] = [
 }));
 const fixed = (s: string) => s;
 
-export function Launcher() {
+export function UpdateSample() {
+  return <Launcher updates />;
+}
+
+export function Launcher({updates=false}={}) {
   return <div className="wb">
     <aside className="rail">
       <div className="wordmark">Creance</div>
       <h3>工作区</h3>
-      <button aria-current="page"><Boxes size={18}/>应用</button>
+      <button aria-current={updates?undefined:"page"}><Boxes size={18}/>应用</button>
       <button><AppWindow size={18}/>来宾桌面</button>
       <button><Terminal size={18}/>来宾终端</button>
       <h3>管理</h3>
@@ -28,9 +34,14 @@ export function Launcher() {
       <button><Bot size={18}/>MCP 工具</button>
       <button><UserRound size={18}/>用量与额度</button>
       <button><Settings size={18}/>操作记录</button>
+      <button aria-current={updates?"page":undefined}><Settings size={18}/>版本与更新</button>
       <div className="rail-foot">界面预览 · 示例环境</div>
     </aside>
-    <main><section className="pane">
+    <main>{updates && <section className="pane updates" dangerouslySetInnerHTML={{__html:guide
+      .replace('正在读取版本…','Ubuntu · 系统安装包')
+      .replace('正在检查本地安装记录…','本地索引中有 0.10.1 可用。请通过系统更新器核对来源与版本。')
+      .replace('id="running-version">','id="running-version">0.10.0')
+      .replace(' disabled','')}}/>}<section className="pane" hidden={updates}>
       <div className="apps-heading">
         <h1>应用</h1>
         <div className="search-box"><input type="search" aria-label="搜索应用" placeholder="搜索应用" /></div>

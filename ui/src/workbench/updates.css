@@ -1,0 +1,37 @@
+.wb .pane.updates { max-width:872px; line-height:1.55 }
+.updates .update-lede,.updates .update-tail,.updates p,.updates #copy-result { font:400 13px/1.65 var(--font-ui); color:var(--text-2) }
+.updates .update-lede { margin-top:6px; font-size:14px }
+.updates .update-tail { margin:12px 4px }
+.updates h2 { font:620 16px/1.4 var(--font-ui); margin:28px 2px 10px }
+.updates .update-box {
+  background:var(--bg-elevated); border:1px solid var(--border); border-radius:var(--radius-panel);
+  box-shadow:var(--shadow-control); padding:0 20px; overflow-wrap:anywhere;
+}
+.updates .update-line { display:flex; align-items:center; gap:14px; padding:18px 0; flex-wrap:wrap }
+.updates .update-copy { flex:1 1 210px }
+.updates strong { font:620 15px/1.5 var(--font-ui) }
+.updates .update-copy p { margin-top:2px }
+.updates .version-icon { width:52px; height:52px; border-radius:13px; background:center/cover url(../creance.png); box-shadow:var(--shadow-control) }
+.updates .update-note {
+  margin:0 0 16px; border-radius:var(--radius-control); padding:11px 14px;
+  background:color-mix(in srgb,var(--accent) 7%,var(--bg-elevated)); color:var(--text);
+  font:460 14px/1.6 var(--font-ui)
+}
+.updates details { border-top:1px solid var(--border); padding:0 }
+.updates details[open] { padding-bottom:16px }
+.updates summary { font:560 14px/1.5 var(--font-ui); cursor:pointer; padding:14px 0; color:var(--text) }
+.updates summary::marker { color:var(--accent-text) }
+.updates details p + p { margin-top:7px }
+.updates ol { list-style:none; counter-reset:stage; padding:0; margin:18px 0 0 }
+.updates li { position:relative; padding:0 0 20px 36px; counter-increment:stage }
+.updates li::before {
+  position:absolute; top:0; left:0; content:counter(stage); display:grid; place-items:center;
+  width:24px; height:24px; border-radius:50%; background:var(--rail-fill); color:var(--accent-text);
+  font:640 13px/1 var(--font-ui)
+}
+.updates li p { margin:5px 0 8px }
+.updates pre { font:13px/1.7 var(--font-mono); padding:10px 12px; white-space:pre-wrap; overflow-wrap:anywhere; user-select:text; margin:8px 0; background:var(--bg-bar); border-radius:var(--radius-control) }
+.updates .recovery-note summary { color:var(--accent-text); padding-bottom:0 }
+.updates .recovery-note[open] summary { padding-bottom:8px }
+.updates .update-apps div { display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap; border-top:1px solid var(--border); font-size:13px; padding:12px 0 }
+.updates .update-apps span { color:var(--text-2) }

@@ -1,3 +1,4 @@
+import { hostPreview } from '../workbench/updates';
 import { useEffect, useId, useRef, useState } from 'react';
 import { Check, ShieldCheck } from '../ui/icons';
 import type { ConfigResetResponse, DoctorCheck, FirstRunView, ImportedResponse, NodeInfo, NetworkVerifyResponse, ScanLocalResponse, StatusResponse } from '../api/types.gen';
@@ -62,6 +63,37 @@ function SetupHelp() {
   );
 }
 
+function SetupUpdates() {
+  const [preview, setPreview] = useState<Awaited<ReturnType<typeof hostPreview>>>();
+  const [failed, setFailed] = useState(false);
+  const [checking, setChecking] = useState(false);
+  async function check() {
+    if (checking) return;
+    setChecking(true);
+    setFailed(false);
+    try {
+      setPreview(await hostPreview());
+    } catch {
+      setPreview(undefined);
+      setFailed(true);
+    } finally {
+      setChecking(false);
+    }
+  }
+  return (
+    <details className="fr__help" onToggle={e => { if (e.currentTarget.open) void check(); }}>
+      <summary id="setup-updates">版本与更新</summary>
+      <div role="status">
+        {checking ? '正在检查本地版本…' : failed ? '未能读取版本。请重新展开检查。' : preview && <>
+          <strong>Creance {preview.version}</strong>
+          <p>{preview.channel}</p>
+          <p>{preview.detail}</p>
+        </>}
+      </div>
+    </details>
+  );
+}
+
 function Stepper({ current }: { current: number }) {
   return (
     <ol className="fr__steps">
@@ -119,6 +151,7 @@ export function ConfigRepair({ error }: { error: string }) {
       <aside className="fr__left">
         <div className="wordmark">Creance</div>
         <div className="fr__foot">
+          <SetupUpdates />
           <div className="fr__assure">
             <span className="fr__assureicon"><ShieldCheck size={16} /></span>
             <span>
@@ -491,6 +524,7 @@ export function FirstRun({ view, recent }: { view: FirstRunView; recent?: Histor
         <div className="wordmark">Creance</div>
         {idx !== null && <Stepper current={idx} />}
         <div className="fr__foot">
+          <SetupUpdates />
           <div className="fr__assure">
             <span className="fr__assureicon"><ShieldCheck size={16} /></span>
             <span>

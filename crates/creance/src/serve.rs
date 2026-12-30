@@ -10,6 +10,7 @@ mod components;
 mod local_code;
 pub(crate) mod local_models;
 mod operations;
+mod updates;
 
 use crate::api;
 use crate::cmds;
@@ -972,6 +973,17 @@ fn route(
                 Err(e) => (409, api::error_json(e)),
             }
         }),
+        ("POST", "/api/updates/preview") => {
+            typed_action::<serde_json::Value>(body, updates::preview)
+        }
+        ("POST", "/api/desktop/verify-installer") => {
+            if !body.trim_ascii_start().starts_with(b"{") {
+                return api_bytes(400, &api::error_json("请指定当前环境"));
+            }
+            typed_action::<api::DesktopInstanceRequest>(body, |v| {
+                components::verify_installer(ctx, &v.instance)
+            })
+        }
         ("POST", "/api/desktop/components") => {
             typed_action::<serde_json::Value>(body, |v| components::check(ctx, v))
         }
@@ -1015,7 +1027,7 @@ fn route(
                 }
             })
         }
-        ("POST", "/api/desktop/close") => typed_action::<api::DesktopCloseRequest>(body, |v| {
+        ("POST", "/api/desktop/close") => typed_action::<api::DesktopInstanceRequest>(body, |v| {
             match set_desktop(ctx, &v.instance, None) {
                 Ok(()) => (200, api::json(&api::OkResponse { ok: true })),
                 Err(e) => (409, api::error_json(e)),
@@ -4281,6 +4293,34 @@ mod tests {
                 assert!(script.contains("/creance/models/selected"));
             }
         }
+    }
+
+    #[test]
+    fn update_previews_are_private_and_cannot_install_or_retarget() {
+        let (profile, ctx) = own_ctx("preview-only");
+        let preview = "/api/updates/preview";
+        let verify = "/api/desktop/verify-installer";
+        for path in [preview, verify] {
+            assert!(token_required("POST", path));
+            assert_eq!(route(&ctx, "GET", path, &[], None).0, 404);
+            for body in [
+                r#"{"action":"upgrade"}"#,
+                r#"{"instance":"test","cmd":"anything"}"#,
+                r#"["test"]"#,
+                "null",
+                "[]",
+            ] {
+                assert_eq!(posted(&ctx, path, body).0, 400);
+            }
+        }
+        assert_eq!(posted(&ctx, verify, "{}").0, 400);
+        assert_eq!(posted(&ctx, verify, r#"{"instance":"stopped"}"#).0, 409);
+        let (code, body) = posted(&ctx, preview, "{}");
+        assert_eq!(code, 200);
+        assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(body["plan"]["state"], "manual");
+        assert_eq!(posted(&ctx, "/api/updates/install", "{}").0, 404);
+        std::fs::remove_dir_all(profile).unwrap();
     }
 
     #[test]

@@ -90,6 +90,57 @@ pub struct FirstBoot<'a> {
 /// Shell fragment shared by the guest desktop and interactive SSH launches.
 pub const SESSION_UTF8: &str = include_str!("display/utf8.sh");
 
+fn desktop_setup(username: &str) -> String {
+    include_str!("desktop/setup.sh")
+        .replace("@SESSION@", username)
+        .replace("@INSTALLER@", include_str!("desktop/installer.py"))
+        .replace("@REQUEST@", include_str!("desktop/request"))
+        .replace("@TRUST@", include_str!("desktop/trust.json"))
+}
+
+/// A live check runs with the existing session UID. Only the read-only
+/// verifier, template fragments and digests are sent through guest stdin.
+pub fn desktop_service_probe() -> String {
+    use sha2::{Digest, Sha256};
+    let source = include_str!("desktop/service_read.py");
+    let raw = include_str!("desktop/setup.sh");
+    let mut units = String::new();
+    for tag in ["SERVICE", "SOCKET", "DESKTOP_ARMOR"] {
+        let start = format!("<<'{tag}'\n");
+        let end = format!("\n{tag}\n");
+        let Some((section, _)) = raw
+            .split_once(&start)
+            .and_then(|(_, rest)| rest.split_once(&end))
+        else {
+            return "exit 1\n".into();
+        };
+        units.push_str(&start);
+        units.push_str(section);
+        units.push_str(&end);
+    }
+    // Same trailing newline as the first-boot heredocs.
+    let digest = |text: &str| hex::encode(Sha256::digest(format!("{text}\n")));
+    let expected = serde_json::json!({
+        "request": digest(include_str!("desktop/request")),
+        "installer.py": digest(include_str!("desktop/installer.py")),
+        "trust.json": digest(include_str!("desktop/trust.json")),
+    });
+    let setup = serde_json::Value::String(units);
+    format!(
+        "/usr/bin/python3 -IB - <<'CREANCE_VERIFY'\n{source}\nprint(verify_live(Path('/'), {setup}, {expected}))\nCREANCE_VERIFY\n"
+    )
+}
+
+/// Emit a self-contained recovery tool. No profile, live SSH or root credentials.
+#[cfg(target_os = "linux")]
+pub fn desktop_service_kit() -> String {
+    use base64::Engine as _;
+    let frozen = base64::engine::general_purpose::STANDARD.encode(desktop_setup("@SESSION@"));
+    include_str!("desktop/maintenance.py")
+        .replace("# @SERVICE_READ@", include_str!("desktop/service_read.py"))
+        .replace("@PAYLOAD@", &frozen)
+}
+
 pub fn guest_bootstrap(
     locale: &str,
     timezone: &str,
@@ -137,11 +188,7 @@ pub fn guest_bootstrap(
     use base64::Engine as _;
     let display_build =
         base64::engine::general_purpose::STANDARD.encode(crate::display::first_boot());
-    let desktop_setup = include_str!("desktop/setup.sh")
-        .replace("@SESSION@", username)
-        .replace("@INSTALLER@", include_str!("desktop/installer.py"))
-        .replace("@REQUEST@", include_str!("desktop/request"))
-        .replace("@TRUST@", include_str!("desktop/trust.json"));
+    let desktop_setup = desktop_setup(username);
     format!(
         r#"#!/bin/sh
 set -e

@@ -36,6 +36,7 @@ Linux/x86_64)
         "$stage/usr/share/doc/creance" "$work/debian"
     install -m 0755 target/release/creance app/target/release/creance-app target/proxy-core/mihomo "$lib/"
     install -m 0755 scripts/import-boot-component.sh "$lib/import-boot-component"
+    install -m 0755 scripts/plan-apt-upgrade.sh "$lib/plan-apt-upgrade"
     sizes="16 32 48 64 128 256 512"
     for size in $sizes; do
         install -Dm0644 "app/icons/$size.png" "$stage/usr/share/icons/hicolor/${size}x${size}/apps/creance.png"
@@ -104,6 +105,8 @@ CONTROL
     test "$(readlink "$work/check/usr/bin/creance")" = ../lib/creance/creance
     test -x "$work/check/usr/lib/creance/creance-app"
     test -x "$work/check/usr/lib/creance/import-boot-component"
+    test -x "$work/check/usr/lib/creance/plan-apt-upgrade"
+    cmp scripts/plan-apt-upgrade.sh "$work/check/usr/lib/creance/plan-apt-upgrade"
     for size in $sizes; do
         icon="usr/share/icons/hicolor/${size}x${size}/apps/creance.png"
         cmp "$stage/$icon" "$work/check/$icon"

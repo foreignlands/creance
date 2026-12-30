@@ -18,7 +18,15 @@ Use **来宾终端** for a guest Bash session or **来宾桌面** for the shared
 The [embedded viewer](docs/LINUX-FIRST.md#来宾桌面) needs WebCodecs with
 lossless H.264 RGB decoding. Use **应用 → 来宾显示组件 → 更新组件** to build
 the helper offline on compatible guests. Updating the host alone leaves
-existing guest disks unchanged. Terminal access and native OAuth work independently.
+existing guest disks unchanged. For supported Linux guests, administrators can
+[service a stopped copy](docs/LINUX-FIRST.md#旧来宾安装服务维护) before switching over.
+Open **版本与更新** during setup or in the workbench to review the running version.
+The Ubuntu package checks the local APT index only. The workbench also guides
+offline guest maintenance and can verify the service after a restart.
+The [signed APT and GitHub Pages tools](docs/LINUX-FIRST.md#ubuntu-宿主更新) stage files locally.
+For Ubuntu 24.04 amd64, follow the [signed update instructions](docs/LINUX-FIRST.md#接入稳定源)
+and check the [release record](https://github.com/foreignlands/creance/releases/tag/v0.10.1).
+Terminal access and native OAuth work independently.
 Optional [Magpie integration](docs/QUICKSTART.md#可选的-magpie-集成) separates guest-local
 MCP sessions from on-demand usage summaries for the host gateway.
 For OpenCode, choose guest-local chat or [authorize one GPU coding task](docs/QUICKSTART.md#在来宾里试用-gpu-编程).
@@ -168,7 +176,7 @@ config-valid / env-no-host-credentials / mounts-workspace-only / gate-record-pri
 
 ## Status
 
-The workspace manifests target 0.10.0. For setup, development checks,
+The workspace manifests target 0.10.1. For setup, development checks,
 platform-specific acceptance and historical reports, see the [documentation index](docs/README.md).
 
 | Host | VM backend | Proxy supervision |

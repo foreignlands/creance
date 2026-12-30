@@ -610,6 +610,26 @@ describe('OpenCode local models', () => {
 });
 
 describe('guest components and desktop applications', () => {
+  it('refreshes service inventory after same-instance upgrade and rollback, refusing conflicting results', async () => {
+    let installer = 'legacy';
+    const snapshot = () => Response.json({...inventory,installer,
+      apps: inventory.apps.map(a => ({...a, updatable: a.updatable && installer === 'current'}))});
+    const {get,fetch} = await mount(running,undefined,undefined,undefined,snapshot);
+    for (installer of ['current','legacy']) {
+      fetch.mockClear().mockResolvedValueOnce(Response.json(installer));
+      await get('verify-service').onclick();
+      expect(fetch.mock.calls.map(([path]) => path)).toEqual(['/api/desktop/verify-installer',componentsPath]);
+      expect(get('service-guide').hidden).toBe(installer === 'current');
+      expect(get('verify-result').textContent).toContain(installer === 'current' ? '当前版服务已响应' : '旧版服务已响应');
+    }
+    for (const next of [snapshot(),new Response('',{status:500})]) {
+      fetch.mockResolvedValueOnce(Response.json('current')).mockResolvedValueOnce(next);
+      await get('verify-service').onclick();
+      expect(get('verify-result').textContent).toContain('重新核验');
+      expect(get('verify-result').textContent).not.toContain('已响应');
+    }
+  });
+
   it('reattaches to a live guest on demand without launching, creating or storing a session', async () => {
     const {get,fetch} = await mount(running,undefined,undefined,undefined,
       () => Response.json({...inventory,desktop_open:true}));

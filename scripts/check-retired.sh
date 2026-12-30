@@ -252,4 +252,29 @@ absent 'guestprofile::Profile::load_or_create\(profile\)' crates/creance/src/esc
 absent 'run_bridge\(raw, &key, &ctx[.]profile\)|set_desktop\(ctx, (None|Some)|/api/agents/launch-desktop.*api::AgentIdRequest' crates/creance/src/serve.rs
 absent "src = 'desktop[.]html'|desktop/close', [{][}]|launch-desktop', [{]id: a[.]id[}]|desktop/open'.*'desktop'[}]" ui/src/legacy/workbench-app.js
 absent 'desktop-ws[?]token=.*token\(\)\)[}]`' ui/src/desktop.ts
+
+# One source for first boot and offline servicing. No rerunning setup on a
+# populated disk, no desktop or identity writes, no execution of guest files.
+absent '旧版安装服务仅支持安装。请保留现有应用，升级显示组件不会更新安装服务' ui/src/workbench/launcher.ts
+absent 'subprocess|os[.](system|popen|exec)|/var/lib/creance-desktops|guest-profile[.]json|[.]creance-version|/home/' crates/creance-vm/src/desktop/maintenance.py
+absent 'let desktop_setup = include_str!' crates/creance-vm/src/provision.rs
+absent 'def build\(deb, fingerprint, destination\)|len\(sys.argv\) != 4|packages\(root, deb\)' scripts/build-apt-repository.py
+absent 'b"\[a-z_\]\[a-z0-9_-\]\{0,31\}"|rename\(live, slot\)' crates/creance-vm/src/desktop/maintenance.py crates/creance-vm/src/desktop/service_read.py
+absent '/bin/bash' crates/creance-vm/src/desktop/maintenance.py crates/creance-vm/src/desktop/service_read.py
+absent 'sudo|pkexec|apt-get (update|install)|--allow-downgrades|--reinstall' scripts/plan-apt-upgrade.sh
+absent 'plan = self[.]command\("apt-get"' scripts/test-apt-repository.py
+# Host update preview has no install route. Guest verification sends no install command.
+absent 'DesktopCloseRequest|/api/updates/install' crates/creance/src/api.rs ui/src/api/types.gen.ts ui/src/legacy/workbench-app.js
+absent 'shutil|renameat2|os[.](system|popen|exec)|shell=True|/var/lib/creance-desktops|/home/|[.]creance-version|sudo|pkexec|apt-get' crates/creance-vm/src/desktop/service_read.py
+absent 'if len\(sys.argv\) != 5:|def build\(deb, expected_sha256, fingerprint, destination\):' scripts/build-apt-repository.py
+absent 'copytree|--export-secret|git push|curl |wget |os[.](system|popen)' scripts/prepare-apt-pages.py
+absent 'exec apt-get|sudo|pkexec|apt-key|--allow-unauthenticated' scripts/plan-apt-upgrade.sh crates/creance/src/serve/updates.rs
+absent 'DesktopCloseRequest|\("POST", "/api/updates/install"\)' crates/creance/src/serve.rs
+# Installer verification must refresh inventory even for same-name guest restarts.
+absent "result[.]textContent = state === 'current'" ui/src/legacy/workbench-app.js
+absent 'exe[.]as_deref[(][)][.]and_then[(][|]p[|] p[.]to_str[(][)][)],' crates/creance/src/serve/updates.rs
+# A local renewal may change InRelease only, never fetch signing code or pass secrets as arguments.
+absent 'shell=True|git push|--export-secret|--passphrase"|--allow-unauthenticated|--insecure|--no-check-certificate|sudo |apt-get ' scripts/renew-apt.py scripts/build-apt-repository.py
+absent 'Pin-Priority: (500|99[0-9]|1[0-9]{3})|Trusted: yes|trusted=yes' scripts/prepare-apt-pages.py
+absent '^ {8,}return pending$|^ {8,}record\(pin, pending\)$' scripts/renew-apt.py
 echo 'Retirement checks passed.'

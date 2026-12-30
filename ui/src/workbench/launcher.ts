@@ -39,7 +39,7 @@ const componentLabels = {
 
 const installerLabels: Record<DesktopInstaller, string> = {
   current: '',
-  legacy: '旧版安装服务仅支持安装。请保留现有应用，升级显示组件不会更新安装服务。',
+  legacy: '旧版服务仅支持安装。已有应用仍可打开。请在关机副本上离线升级安装服务。',
   unavailable: '桌面安装服务不可用。已有应用和终端仍可使用。请保留旧环境，重新检查服务。',
 };
 
@@ -74,6 +74,7 @@ export async function desktopComponents(update?: DesktopUpdateRequest) {
 export function sourceLabel(app?: DesktopAppStatus) {
   if (!app?.installed) return '';
   const source = app.source === 'managed' ? 'Creance 管理' : '来宾系统';
+  if (app.source === 'managed' && !app.version) return 'Creance 管理 · 版本未知，保留原版';
   return app.version ? `${source} · ${app.version}` : source;
 }
 

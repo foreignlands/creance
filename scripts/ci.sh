@@ -17,7 +17,10 @@ sh scripts/check-retired.sh
 if [ "$(uname -s)" = Linux ]; then
     sh scripts/test-install.sh
     sh scripts/check-display-linux.sh
-    python3 -IB crates/creance-vm/tests/desktop_install.py
+    (umask 077; python3 -IB crates/creance-vm/tests/desktop_install.py)
+    python3 -IB crates/creance-vm/tests/desktop_maintenance.py
+    python3 -IB scripts/test-apt-repository.py
+    python3 -IB scripts/test-apt-preview.py
     python3 -IB crates/creance/tests/local_models.py
     python3 -IB crates/creance/tests/gpu_host.py
     python3 -IB crates/creance/tests/gpu_guest.py

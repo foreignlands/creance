@@ -764,8 +764,25 @@ pub struct DesktopLaunchRequest {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
-pub struct DesktopCloseRequest {
+#[serde(deny_unknown_fields)]
+pub struct DesktopInstanceRequest {
     pub instance: String,
+}
+
+#[derive(Clone, Debug, Serialize, TS)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum HostUpdatePlan {
+    Manual,
+    Unconfirmed,
+    Unchanged,
+    Upgrade { candidate: String },
+    Restart { installed: String },
+}
+
+#[derive(Clone, Debug, Serialize, TS)]
+pub struct HostUpdateResponse {
+    pub version: String,
+    pub plan: HostUpdatePlan,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
@@ -1104,7 +1121,9 @@ pub fn typescript_declarations() -> String {
     decl::<ExitBindResponse>(&mut out, &cfg);
     decl::<DesktopOpenRequest>(&mut out, &cfg);
     decl::<DesktopLaunchRequest>(&mut out, &cfg);
-    decl::<DesktopCloseRequest>(&mut out, &cfg);
+    decl::<HostUpdatePlan>(&mut out, &cfg);
+    decl::<HostUpdateResponse>(&mut out, &cfg);
+    decl::<DesktopInstanceRequest>(&mut out, &cfg);
     decl::<DesktopOpenResponse>(&mut out, &cfg);
     decl::<DesktopStatusResponse>(&mut out, &cfg);
     decl::<DisplayState>(&mut out, &cfg);

@@ -1,0 +1,66 @@
+<h1>版本与更新</h1>
+<p class="update-lede">分别管理这台电脑和来宾环境的更新。</p>
+<h2>这台电脑</h2>
+<div class="update-box">
+  <div class="update-line">
+    <span class="version-icon" aria-hidden="true"></span>
+    <div class="update-copy">
+      <strong>Creance <span id="running-version"></span></strong>
+      <p id="install-channel">正在读取版本…</p>
+    </div>
+    <button class="ghost" id="check-host">重新检查</button>
+  </div>
+  <div class="update-note" role="status" id="host-plan">正在检查本地安装记录…</div>
+  <details>
+    <summary>如何安全更新</summary>
+    <p>先保存工作，等待安装和备份完成，从托盘退出 Creance。升级后重新打开，核对版本、原环境和项目。</p>
+    <p id="channel-help">请保留原有的安装方式和数据目录。</p>
+  </details>
+</div>
+<h2>来宾环境</h2>
+<div class="update-box">
+  <div class="update-line">
+    <div class="update-copy">
+      <strong>桌面应用安装服务</strong>
+      <p id="update-guest-state">启动环境后，可以检查服务和已装应用。</p>
+    </div>
+    <button id="verify-service" disabled>核验服务</button>
+    <button class="ghost" id="update-environment" hidden>查看环境</button>
+  </div>
+  <div class="update-note" id="verify-result" role="status" hidden></div>
+  <div class="update-apps" id="update-apps" hidden></div>
+  <details id="service-steps">
+    <summary>旧环境升级与恢复</summary>
+    <p>适用于已识别的旧版 Linux 安装服务。维护时只操作关机副本，已有应用可继续保留。</p>
+    <ol>
+      <li><strong>保留原盘，准备副本</strong>
+        <p>保存工作并关闭环境。制作完整可恢复的磁盘副本，保留所有底盘、账户和工作区映射。不要在宿主机挂载来宾磁盘。</p>
+      </li>
+      <li><strong>在 Linux 主机导出维护工具</strong>
+        <p>用新版 CLI 在空目录执行。将工具交给独立、断网的维护虚拟机，在其中核对摘要后放到 /root/kit.py。</p>
+        <pre id="export-kit">creance desktop-service-kit &gt; kit.py &amp;&amp; sha256sum kit.py</pre>
+        <button id="copy-kit" class="ghost">复制导出命令</button>
+        <span id="copy-result" role="status"></span>
+      </li>
+      <li><strong>由管理员升级副本</strong>
+        <p>只在维护虚拟机内，将副本的根分区以 nodev,nosuid,noexec 挂载到 /mnt/creance-guest。检查返回 legacy 才可升级。</p>
+        <pre>python3 -IB /root/kit.py check</pre>
+        <p>升级后再次检查，确认返回 current。同步、卸载，再关停维护虚拟机。</p>
+        <pre>python3 -IB /root/kit.py upgrade
+python3 -IB /root/kit.py check</pre>
+      </li>
+      <li><strong>重启并核对原应用</strong>
+        <p>隔离启动副本，回到此页点「核验服务」。逐一打开原应用，核对项目、设置和身份后，再决定是否采用副本。</p>
+        <button id="review-apps" class="ghost">前往应用</button>
+      </li>
+    </ol>
+    <details class="recovery-note">
+      <summary>升级未确认，如何回滚？</summary>
+      <p>保留原盘，停用副本。需要撤回服务变更时，在维护虚拟机重新挂载副本。检查确认是刚升级的 current 后再回滚，复查应返回 legacy。</p>
+      <pre>python3 -IB /root/kit.py rollback
+python3 -IB /root/kit.py check</pre>
+      <p>同步并卸载后再启动。状态不明时停止操作。服务回滚不会撤销项目或应用里的修改。</p>
+    </details>
+  </details>
+</div>
+<p class="update-tail">核验会唤醒安装服务，不下载应用，不替换虚拟磁盘。显示组件可在「应用」中单独更新。</p>

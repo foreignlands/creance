@@ -89,6 +89,7 @@ class Installation(unittest.TestCase):
         shutil.copyfile("/bin/true",exe)
         exe.chmod(0o755)
         (tree/"DEBIAN").mkdir()
+        (tree/"DEBIAN").chmod(0o755)  # dpkg-deb enforces this even with a private umask.
         (tree/"DEBIAN/control").write_text(
             f"Package: {self.app}\nVersion: {version}\nArchitecture: {desktop.architecture()}\n"
             "Maintainer: Test <test@example.invalid>\nDescription: Test\n")
