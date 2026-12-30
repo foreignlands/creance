@@ -4701,7 +4701,13 @@ mod tests {
 
     #[test]
     fn a_security_check_runs_once_at_a_time_and_its_report_is_asked_for() {
+        use std::os::unix::fs::PermissionsExt;
+
         let (profile, ctx) = two_sources("security-check");
+        // Make exactly the fixture config fail the permissions probe, regardless
+        // of umask. Keep the parent private. Skipped guest probes don't fail a run.
+        std::fs::set_permissions(&profile, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::set_permissions(&ctx.config_path, std::fs::Permissions::from_mode(0o640)).unwrap();
         let asked = |ctx: &ServeCtx| -> serde_json::Value {
             let (code, _, body) = route(ctx, "GET", "/api/security-check", b"", None);
             assert_eq!(code, 200);
@@ -4757,11 +4763,11 @@ mod tests {
                 .find(|e| e.action == "security-check" && e.run_id == Some(run_id))
                 .map(|e| e.ok)
         };
-        assert_eq!(
-            event,
-            Some(false),
-            "no environment, so the guest probes are not enforced"
-        );
+        let report = crate::escape::load_report(&profile).unwrap();
+        assert!(report.items.iter().any(|item| {
+            item.id == "access-perms-locked" && item.outcome == api::SecurityOutcome::Escaped
+        }));
+        assert_eq!(event, Some(false), "the config permission check failed");
         assert!(!ctx.check_state.lock().unwrap().in_flight);
         let summary = operation_get(
             &ctx,
@@ -4771,7 +4777,6 @@ mod tests {
         assert_eq!(summary["state"], "failed");
         assert!(summary.get("report").is_none());
         assert!(!summary.to_string().contains("guest-probes"));
-        assert!(crate::escape::load_report(&profile).is_some());
         let v = asked(&ctx);
         assert_eq!(v["running"], false);
         assert!(v.get("run_id").is_none());

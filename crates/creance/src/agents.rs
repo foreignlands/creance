@@ -1334,6 +1334,12 @@ echo 1.2.3 1.2.5
 
     #[test]
     fn desktop_dispatch_checks_display_executable_and_early_failure() {
+        check_desktop_dispatch(true);
+        #[cfg(target_os = "linux")]
+        check_desktop_dispatch(false);
+    }
+
+    fn check_desktop_dispatch(portable: bool) {
         let home = scratch_home("desktop dispatch");
         let bin = home.join(".local/bin");
         std::fs::create_dir_all(&bin).unwrap();
@@ -1342,14 +1348,13 @@ echo 1.2.3 1.2.5
         let program = bin.join("fixture-creance-desktop");
         let launcher = home.join("setsid");
         executable(&launcher, "#!/bin/sh\nexec \"$@\"\n");
-        let script = agent
-            .desktop_script()
-            .unwrap()
+        let script = guest_fixture(&home, &agent.desktop_script().unwrap(), portable)
             .replace("antigravity", "fixture-creance-desktop")
             .replace("/usr/local/bin/creance-oauth", r#""$HOME/channel""#)
             .replace("/usr/bin/setsid", r#""$HOME/setsid""#)
             .replace("sleep 1", "sleep 0.2");
-        let run = || asked(&script, &home, home.as_os_str());
+        let tools = home.join("bin");
+        let run = || asked(&script, &home, tools.as_os_str());
         executable(&channel, "#!/bin/sh\necho up\n");
         std::fs::write(&program, "not executable").unwrap();
         assert!(!run().status.success());
@@ -1360,6 +1365,13 @@ echo 1.2.3 1.2.5
         assert!(!run().status.success());
         assert!(!home.join("seen").exists());
         executable(&channel, "#!/bin/sh\necho up\n");
+        let lock = std::fs::File::open(home.join(".cache/creance")).unwrap();
+        fs4::FileExt::try_lock(&lock).unwrap();
+        let busy = run();
+        assert!(!busy.status.success());
+        assert!(String::from_utf8_lossy(&busy.stderr).contains("安装或更新忙"));
+        assert!(!home.join("seen").exists());
+        drop(lock);
         let receipt = run();
         assert!(receipt.status.success(), "{receipt:?}");
         assert_eq!(said(&receipt).trim(), "dispatched");
@@ -1372,7 +1384,7 @@ echo 1.2.3 1.2.5
             );
             for locale in ["C", "missing.UTF-8", "C.UTF-8"] {
                 let launch = format!("export LC_ALL={locale}\n{script}");
-                assert!(asked(&launch, &home, home.as_os_str()).status.success());
+                assert!(asked(&launch, &home, tools.as_os_str()).status.success());
                 assert_eq!(
                     std::fs::read_to_string(home.join("charset")).unwrap(),
                     "UTF-8\n"
@@ -1486,8 +1498,15 @@ for arg do printf '%s\n' "$arg"; done
 
     #[test]
     fn opencode_resumes_a_partial_package_and_publishes_only_verified_bytes() {
+        check_opencode_resume(true);
+        #[cfg(target_os = "linux")]
+        check_opencode_resume(false);
+    }
+
+    fn check_opencode_resume(portable: bool) {
         use sha2::Digest;
-        let home = scratch("opencode-resume");
+        let home = scratch_home("opencode-resume");
+        let command = guest_fixture(&home, &find("opencode").unwrap().install_script(), portable);
         let entry = home.join(".opencode/bin/opencode");
         std::fs::create_dir_all(home.join("package/bin")).unwrap();
         executable(
@@ -1533,10 +1552,6 @@ if [ -s "$out" ]; then tail -c +11 "$HOME/pkg.tgz" >> "$out"; exit 0; fi
 head -c 10 "$HOME/pkg.tgz" > "$out"; exit 18
 "#,
         );
-        let command = find("opencode").unwrap().install_script().replace(
-            creance_vm::toolchain::TRUSTED_PATH_PREAMBLE,
-            "export PATH=\"$HOME/bin:/usr/bin:/bin\"\n",
-        );
         let mut valid = command.clone();
         let pins: Vec<_> = command
             .split(|c: char| !c.is_ascii_hexdigit())
@@ -1546,6 +1561,14 @@ head -c 10 "$HOME/pkg.tgz" > "$out"; exit 18
         for pin in pins {
             valid = valid.replace(pin, &sha);
         }
+        // A valid tarball with the wrong digest must fail before extraction.
+        let rejected = start_install(&home, "partial", &command)
+            .wait_with_output()
+            .unwrap();
+        assert!(!rejected.status.success());
+        assert!(String::from_utf8_lossy(&rejected.stderr).contains("OpenCode 校验失败"));
+        assert!(!entry.exists());
+        assert!(leftovers(&home).is_empty());
         for (mode, count, success) in [
             ("cert", "D", false),
             ("bad", "D", false),
@@ -1927,6 +1950,44 @@ cp "$HOME/fixture.tgz" "$2"
         std::fs::write(path, text).unwrap();
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    // Both hosts exercise the guest scripts without Linux tools. Linux also
+    // runs the same cases with the native utilities, including real flock.
+    fn guest_fixture(home: &std::path::Path, script: &str, portable: bool) -> String {
+        let body = script
+            .strip_prefix(creance_vm::toolchain::TRUSTED_PATH_PREAMBLE)
+            .unwrap();
+        let bin = home.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let mut prefix = String::from("export PATH=\"$HOME/bin:/usr/bin:/bin\"\n");
+        if portable {
+            // Fail on accidental fallthrough even on hosts with GNU coreutils.
+            for name in ["flock", "sha512sum", "timeout", "ln"] {
+                executable(
+                    &bin.join(name),
+                    "#!/bin/sh\necho \"unavailable: $0\" >&2\nexit 127\n",
+                );
+            }
+            prefix.push_str(
+                r#"
+flock() {
+    [ "$#" = 2 ] && [ "$1" = -n ] && [ "$2" = 9 ] || return 2
+    perl -MFcntl=:flock -e 'open my $fd, "<&=", 9 or die $!; flock($fd, LOCK_EX|LOCK_NB) or exit 1'
+}
+sha512sum() { shasum -a 512 "$@"; }
+timeout() {
+    [ "$1" = 30 ] || return 2
+    perl -e 'alarm shift; exec @ARGV or die $!' "$@"
+}
+ln() {
+    [ "$#" = 3 ] && [ "$1" = -T ] || return 2
+    perl -e 'link $ARGV[0], $ARGV[1] or die $!' "$2" "$3"
+}
+"#,
+            );
+        }
+        prefix + body
     }
 
     fn said(output: &std::process::Output) -> String {

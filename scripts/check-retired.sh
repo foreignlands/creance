@@ -194,6 +194,11 @@ absent 'libc::flock|IntoRawFd::into_raw_fd|flock\(&guard, FlockOperation|flock\(
 absent 'signal_alive\(' crates/creance-vm/src/pidfile.rs
 absent '"qemu/mod.rs" => [(]4, 0[)]' crates/creance-vm/src/qemu/mod.rs
 absent 'opencode[.]ai/(v2/)?install|官方 CLI 安装器，优先使用' crates/creance/src/agents.rs
+# Guest command tests must not use the home itself as PATH or the generic
+# installer fixture (which stubs flock with unconditional success).
+absent 'asked\(.*&home, home\.as_os_str\(\)|scratch\("opencode-resume"\)|find\("opencode"\)\.unwrap\(\)\.install_script\(\)\.replace\(' crates/creance/src/agents.rs
+# Skipped probes cannot be the reason for a failed operation. Never set process-wide umask in tests.
+absent 'no environment, so the guest probes are not enforced|\bumask\(' crates/creance/src/serve.rs
 # Local models: no blind dispatch, browser-to-Ollama traffic, or unverified runtime installers.
 absent 'if self.id == "claude-desktop" \{|\{privacy\}exec \{\}' crates/creance/src/agents.rs
 absent 'localhost:11434|127[.]0[.]0[.]1:11434|/api/(pull|tags|ps)|fetch\(' ui/src/workbench/local-models.ts
